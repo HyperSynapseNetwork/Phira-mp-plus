@@ -927,10 +927,10 @@ impl PhiraRetryClient {
                 return None;
             }
         };
-        let Some(data_start) = raw_base.checked_add(30)
+        let data_start = raw_base.checked_add(30)
             .and_then(|v| v.checked_add(lh_fn_len as usize))
-            .and_then(|v| v.checked_add(lh_extra_len as usize)) else { return None; };
-        let Some(data_end) = data_start.checked_add(entry.compressed_size as usize) else { return None; };
+            .and_then(|v| v.checked_add(lh_extra_len as usize))?;
+        let data_end = data_start.checked_add(entry.compressed_size as usize)?;
         let Some(compressed) = raw.get(data_start..data_end) else {
             tracing::debug!(file_url, raw_len = raw.len(), data_start, need = data_start + entry.compressed_size as usize, audio_status, "chart_duration: audio download truncated");
             return None;
