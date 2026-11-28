@@ -1999,8 +1999,8 @@ impl RoomCommandHandler {
                 if let ReadyCheckOutcome::Waiting = &start_outcome {
                     // 全员未满但 transition 已发生? HostStart 总是把发起者加入
                     // started 并立即 check；正常情况下应是 Started 或 StartFailed。
-                    // Waiting 属异常，保守返回成功但记录。
-                    tracing::warn!("HostStart: unexpected Waiting outcome");
+                    // Waiting is expected while other room members prepare.
+                    tracing::debug!("HostStart: waiting for other players");
                 }
                 // PMP44 P0-M: GameStart 插件事件是 response-after——绝不阻塞 Actor reply。
                 let srv = lc.server_state_arc();

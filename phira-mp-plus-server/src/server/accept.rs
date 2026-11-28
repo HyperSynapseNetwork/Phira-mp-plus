@@ -252,7 +252,11 @@ impl PlusServer {
                 // `insert(id, session)` 结束。
                 let active_wait = session.active_notify.notified();
                 match tokio::time::timeout(active_wait_timeout, active_wait).await {
-                    Ok(()) => {}
+                    Ok(()) if session.activation_state.load(std::sync::atomic::Ordering::Acquire) == 1 => {}
+                    Ok(()) => {
+                        session.stream.close();
+                        return;
+                    }
                     Err(_) => {
                         // 认证未能在预算内达到 Active——不发布；传输已由认证
                         // 回滚路径或此处关闭，Session 的 Drop 会释放容量 permit。

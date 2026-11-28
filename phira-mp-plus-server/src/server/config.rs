@@ -916,7 +916,7 @@ impl Default for IdleConfig {
     }
 }
 
-fn default_heartbeat_timeout() -> u64 { 15 }
+fn default_heartbeat_timeout() -> u64 { 30 }
 fn default_auth_timeout() -> u64 { 15 }
 fn default_dangle_grace_secs() -> u64 { 10 }
 fn default_playing_reconnect_grace_secs() -> u64 { 15 }

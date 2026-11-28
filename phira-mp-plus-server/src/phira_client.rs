@@ -34,6 +34,11 @@ struct ZipEntry {
     local_offset: u32,
 }
 
+fn zip_eocd(tail: &[u8]) -> Option<&[u8]> {
+    let position = tail.windows(4).rposition(|window| window == b"PK\x05\x06")?;
+    tail.get(position..)?.get(..22)
+}
+
 /// MPEG Layer III 比特率表（kbps）。index 0/15 = free/bad。
 const MP3_BITRATES_V1: [u32; 16] = [0,32,40,48,56,64,80,96,112,128,160,192,224,256,320,0];
 const MP3_BITRATES_V2: [u32; 16] = [0,8,16,24,32,40,48,56,64,80,96,112,128,144,160,0];
@@ -146,8 +151,11 @@ fn probe_audio_duration(audio: &[u8]) -> Option<f64> {
     // MP3：跳过 ID3v2 标签头后手动扫描帧（VBR 准确）。
     let mut offset = 0usize;
     if audio.len() >= 10 && &audio[0..3] == b"ID3" {
-        let tag_size = u32::from_be_bytes([audio[6], audio[7], audio[8], audio[9]]) as usize;
-        offset = 10 + (tag_size & 0x7f) + ((tag_size >> 8) & 0x7f) + ((tag_size >> 16) & 0x7f) + ((tag_size >> 24) & 0x7f);
+        let tag_size = ((audio[6] as usize & 0x7f) << 21)
+            | ((audio[7] as usize & 0x7f) << 14)
+            | ((audio[8] as usize & 0x7f) << 7)
+            | (audio[9] as usize & 0x7f);
+        offset = 10usize.checked_add(tag_size)?;
     }
     if let Some(dur) = mp3_duration_scan(&audio[offset.min(audio.len())..]) {
         return Some(dur);
@@ -795,12 +803,10 @@ impl PhiraRetryClient {
         tracing::debug!(file_url, tail_status, tail_len = tail.len(), "chart_duration: tail downloaded");
 
         // 2. Find EOCD signature (PK\x05\x06) from the end
-        let eocd_sig = b"PK\x05\x06";
-        let Some(eocd_pos) = tail.windows(4).rposition(|w| w == eocd_sig) else {
+        let Some(eocd) = zip_eocd(&tail) else {
             tracing::debug!(file_url, tail_len = tail.len(), "chart_duration: EOCD not found in tail");
             return None;
         };
-        let eocd = &tail[eocd_pos..];
 
         let central_offset = u64::from_le_bytes([eocd[16], eocd[17], eocd[18], eocd[19], 0, 0, 0, 0]);
         let central_size = u64::from_le_bytes([eocd[12], eocd[13], eocd[14], eocd[15], 0, 0, 0, 0]);
@@ -814,16 +820,17 @@ impl PhiraRetryClient {
             .client
             .get(file_url)
             .timeout(CHART_AUDIO_FETCH_TIMEOUT)
-            .header(RANGE, format!("bytes={}-{}", central_offset, central_offset + central_size - 1))
+            .header(RANGE, format!("bytes={}-{}", central_offset, central_offset.checked_add(central_size)?.checked_sub(1)?))
             .send()
             .await
             .ok()?;
         let central_status = central_resp.status().as_u16();
         let central_bytes = central_resp.bytes().await.ok()?;
         // Range 被忽略（200 全文件）时裁出中央目录区段再遍历
+        let central_end = central_offset.checked_add(central_size)?;
         let central: &[u8] =
-            if central_status != 206 && (central_offset + central_size) as usize <= central_bytes.len() {
-                &central_bytes[central_offset as usize..(central_offset + central_size) as usize]
+            if central_status != 206 && central_end <= central_bytes.len() as u64 {
+                central_bytes.get(central_offset as usize..central_end as usize)?
             } else {
                 &central_bytes
             };
@@ -834,26 +841,23 @@ impl PhiraRetryClient {
         let mut best: Option<ZipEntry> = None;
         let mut best_name = String::new();
         let mut pos = 0usize;
-        while pos + 46 <= central.len() {
-            if &central[pos..pos + 4] != b"PK\x01\x02" {
+        while let Some(header) = pos.checked_add(46).and_then(|end| central.get(pos..end)) {
+            if header.get(..4)? != b"PK\x01\x02" {
                 break;
             }
             let entry = ZipEntry {
-                compression: u16::from_le_bytes([central[pos + 10], central[pos + 11]]),
-                compressed_size: u32::from_le_bytes([
-                    central[pos + 20], central[pos + 21], central[pos + 22], central[pos + 23],
-                ]),
-                uncompressed_size: u32::from_le_bytes([
-                    central[pos + 24], central[pos + 25], central[pos + 26], central[pos + 27],
-                ]),
-                fn_len: u16::from_le_bytes([central[pos + 28], central[pos + 29]]),
-                extra_len: u16::from_le_bytes([central[pos + 30], central[pos + 31]]),
-                local_offset: u32::from_le_bytes([
-                    central[pos + 42], central[pos + 43], central[pos + 44], central[pos + 45],
-                ]),
+                compression: u16::from_le_bytes([header[10], header[11]]),
+                compressed_size: u32::from_le_bytes([header[20], header[21], header[22], header[23]]),
+                uncompressed_size: u32::from_le_bytes([header[24], header[25], header[26], header[27]]),
+                fn_len: u16::from_le_bytes([header[28], header[29]]),
+                extra_len: u16::from_le_bytes([header[30], header[31]]),
+                local_offset: u32::from_le_bytes([header[42], header[43], header[44], header[45]]),
             };
-            let filename = String::from_utf8_lossy(&central[pos + 46..pos + 46 + entry.fn_len as usize]);
-            pos += 46 + entry.fn_len as usize + entry.extra_len as usize;
+            let name_start = pos.checked_add(46)?;
+            let name_end = name_start.checked_add(entry.fn_len as usize)?;
+            let filename = String::from_utf8_lossy(central.get(name_start..name_end)?);
+            pos = name_end.checked_add(entry.extra_len as usize)?
+                .checked_add(u16::from_le_bytes([header[32], header[33]]) as usize)?;
             if !AUDIO_EXTS.iter().any(|e| filename.to_ascii_lowercase().ends_with(e)) {
                 continue;
             }
@@ -911,7 +915,9 @@ impl PhiraRetryClient {
         };
         // 206 时 raw 从条目 local_header 起；200（Range 被忽略）时从文件头起，偏移到条目
         let raw_base = if audio_status == 206 { 0usize } else { entry.local_offset as usize };
-        let (lh_fn_len, lh_extra_len) = match raw.get(raw_base + 26..raw_base + 30) {
+        let header_start = raw_base.checked_add(26)?;
+        let header_end = header_start.checked_add(4)?;
+        let (lh_fn_len, lh_extra_len) = match raw.get(header_start..header_end) {
             Some(h) => (
                 u16::from_le_bytes(h[0..2].try_into().unwrap()),
                 u16::from_le_bytes(h[2..4].try_into().unwrap()),
@@ -921,15 +927,18 @@ impl PhiraRetryClient {
                 return None;
             }
         };
-        let data_start = raw_base + 30 + lh_fn_len as usize + lh_extra_len as usize;
-        let Some(compressed) = raw.get(data_start..data_start + entry.compressed_size as usize) else {
+        let Some(data_start) = raw_base.checked_add(30)
+            .and_then(|v| v.checked_add(lh_fn_len as usize))
+            .and_then(|v| v.checked_add(lh_extra_len as usize)) else { return None; };
+        let Some(data_end) = data_start.checked_add(entry.compressed_size as usize) else { return None; };
+        let Some(compressed) = raw.get(data_start..data_end) else {
             tracing::debug!(file_url, raw_len = raw.len(), data_start, need = data_start + entry.compressed_size as usize, audio_status, "chart_duration: audio download truncated");
             return None;
         };
 
         // 6. Decompress（stored 直读 / deflate 解压）
         let audio: Vec<u8> = if entry.compression == 0 {
-            compressed[..entry.uncompressed_size as usize].to_vec()
+            compressed.get(..entry.uncompressed_size as usize)?.to_vec()
         } else if entry.compression == 8 {
             use std::io::Read;
             let mut decoder = flate2::read::DeflateDecoder::new(compressed);
@@ -1118,6 +1127,28 @@ mod tests {
         let dur = probe_audio_duration(&audio).expect("should parse after ID3");
         let expected = 10.0 * 1152.0 / 44100.0;
         assert!((dur - expected).abs() < 0.01, "id3 duration {dur} vs {expected}");
+    }
+
+    #[test]
+    fn mp3_duration_skips_large_id3_tag_using_synchsafe_size() {
+        let payload_size = 2048usize;
+        let mut audio = b"ID3\x04\x00\x00".to_vec();
+        audio.extend_from_slice(&[
+            ((payload_size >> 21) & 0x7f) as u8,
+            ((payload_size >> 14) & 0x7f) as u8,
+            ((payload_size >> 7) & 0x7f) as u8,
+            (payload_size & 0x7f) as u8,
+        ]);
+        audio.extend(std::iter::repeat_n(0u8, payload_size));
+        audio.extend(synth_mp3_frames(40));
+        let duration = probe_audio_duration(&audio).expect("should parse after large ID3 tag");
+        let expected = 40.0 * 1152.0 / 44100.0;
+        assert!((duration - expected).abs() < 0.01);
+    }
+
+    #[test]
+    fn truncated_zip_eocd_returns_none() {
+        assert!(zip_eocd(b"PK\x05\x06\x00\x00").is_none());
     }
 
     /// 构造单页 OGG：Vorbis 标识头 + 给定 granule 位置。

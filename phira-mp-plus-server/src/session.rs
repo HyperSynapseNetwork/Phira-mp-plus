@@ -223,6 +223,10 @@ async fn rollback_failed_auth(
     send_err: bool,
     reason: String,
 ) {
+    if let Some(session) = this.get() {
+        session.activation_state.store(2, Ordering::Release);
+        session.active_notify.notify_one();
+    }
     let user_id = user.map(|u| u.id).unwrap_or_default();
     let user_name = user.map(|u| u.name.clone()).unwrap_or_default();
     if let Some(user) = user {
@@ -1113,6 +1117,7 @@ pub struct Session {
     /// outbound gate 已激活）。`server::accept` 只有看到该标记才会把 Session
     /// 发布进全局 `state.sessions`——半认证 Session 绝不进入全局表（审计 §9）。
     pub(crate) active: OnceLock<()>,
+    pub(crate) activation_state: std::sync::atomic::AtomicU8,
     /// PMP45 P0-D: 认证激活通知。`server::accept` 在发布前等待它（带超时）；
     /// `mark_active` 用 `notify_one`（存储一个 permit），杜绝检查与等待之间的
     /// 丢失唤醒。
@@ -1436,6 +1441,7 @@ impl Session {
                                         }
                                         if let Some(existing) = existing_user {
                                             info!("reconnect");
+                                            *existing.dangle_mark.lock().await = None;
                                             // PMP44 P0-E: 捕获被取代的旧 Session；其关闭推迟到
                                             // 新会话达到 AuthPhase::Active 之后（PMP45 P0-D/P0-C
                                             // 两阶段交接）。若中途失败，旧连接仍完整可回滚。
@@ -3035,9 +3041,13 @@ impl Session {
         let (user, category) = match rx.await {
             Ok(AuthenticationOutcome::Accepted(user, category)) => (user, category),
             Ok(AuthenticationOutcome::Rejected) => {
+                monitor_task_handle.abort();
                 return Err(anyhow!("authentication rejected after response flush"));
             }
-            Err(_) => return Err(anyhow!("authentication channel closed")),
+            Err(_) => {
+                monitor_task_handle.abort();
+                return Err(anyhow!("authentication channel closed"));
+            }
         };
 
         let ip = addr.ip().to_string();
@@ -3050,6 +3060,7 @@ impl Session {
             bound_generation: std::sync::OnceLock::new(),
             gate,
             active: OnceLock::new(),
+            activation_state: std::sync::atomic::AtomicU8::new(0),
             active_notify,
             outbound_tx,
             outbound_task_handle,
@@ -3077,6 +3088,7 @@ impl Session {
     /// `active` 与等待之间的丢失唤醒。
     pub(crate) fn mark_active(&self) {
         let _ = self.active.set(());
+        self.activation_state.store(1, Ordering::Release);
         self.active_notify.notify_one();
     }
 
