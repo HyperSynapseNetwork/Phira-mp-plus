@@ -18,19 +18,26 @@ services:
 
   phira-mp-plus:
     build: .
+    # The game port is public; the HTTP/admin port stays on loopback unless a
+    # reverse proxy is intentionally fronting it.
     ports:
       - "12346:12346"
-      - "12347:12347"
+      - "127.0.0.1:12347:12347"
     environment:
       PM_DATABASE_URL: "postgres://pmp:pmp_pass@postgres:5432/phira_mp_plus"
+      # Or read the DSN from a file to keep it out of the environment:
+      # PM_DATABASE_URL_FILE: "/run/secrets/database_url"
       RUST_LOG: info
     volumes:
       - ./server_config.yml:/etc/pmp/server_config.yml:ro
       - ./data:/var/lib/pmp/data
       - ./plugins:/var/lib/pmp/plugins
+      - ./log:/var/lib/pmp/log
     depends_on:
       postgres:
         condition: service_healthy
+    # Must exceed the server's 20s graceful-shutdown budget.
+    stop_grace_period: 30s
     restart: unless-stopped
 
 volumes:

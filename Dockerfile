@@ -17,6 +17,8 @@ FROM rust:1.96.0-slim-bookworm AS builder
 RUN apt-get update && apt-get install -y --no-install-recommends \
     pkg-config \
     libc-dev \
+    # jemalloc-sys and ring build from source and need a C toolchain + make.
+    build-essential \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /build
@@ -51,18 +53,20 @@ FROM debian:bookworm-slim
 RUN apt-get update && apt-get install -y --no-install-recommends \
     ca-certificates \
     libc6 \
+    curl \
     && rm -rf /var/lib/apt/lists/*
 
-# Create non-root user and required directories.
-RUN groupadd --system pmp && \
-    useradd --system --gid pmp --no-create-home --home-dir /var/lib/pmp pmp && \
-    mkdir -p /var/lib/pmp/data /var/lib/pmp/plugins /etc/pmp && \
-    chown -R pmp:pmp /var/lib/pmp
+# Fixed non-root identity: bind-mounted data keeps stable ownership across
+# image rebuilds (random system UIDs would change the on-disk owner).
+RUN groupadd --system --gid 10001 pmp && \
+    useradd --system --uid 10001 --gid pmp --no-create-home --home-dir /var/lib/pmp pmp && \
+    mkdir -p /var/lib/pmp/data /var/lib/pmp/plugins /var/lib/pmp/log /etc/pmp && \
+    chown -R 10001:10001 /var/lib/pmp
 
 COPY --from=builder /build/pmp-server /usr/local/bin/phira-mp-plus-server
 
 # Volumes for persistent data.
-VOLUME ["/var/lib/pmp/data", "/var/lib/pmp/plugins", "/etc/pmp"]
+VOLUME ["/var/lib/pmp/data", "/var/lib/pmp/plugins", "/var/lib/pmp/log", "/etc/pmp"]
 
 # TCP game port + HTTP internal port
 EXPOSE 12346 12347
@@ -70,9 +74,11 @@ EXPOSE 12346 12347
 USER pmp
 WORKDIR /var/lib/pmp
 
-# Health check: verifies binary runs and config loads.
+# Liveness probe against the real HTTP listener (the old `--version` check
+# only proved the binary could start, not that the server was serving).
+# Set PM_HTTP_PORT when the configured http_port differs from 12347.
 HEALTHCHECK --interval=30s --timeout=5s --start-period=30s --retries=3 \
-    CMD ["/usr/local/bin/phira-mp-plus-server", "--version"]
+    CMD curl -fsS "http://127.0.0.1:${PM_HTTP_PORT:-12347}/health/live" || exit 1
 
 ENTRYPOINT ["/usr/local/bin/phira-mp-plus-server"]
 CMD ["--config", "/etc/pmp/server_config.yml", "--no-cli"]

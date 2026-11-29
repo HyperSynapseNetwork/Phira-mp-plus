@@ -152,7 +152,7 @@
 - **持久化 worker**：有界队列（2048）+ WAL 先写；queue 满 100ms 返回 WalOnly（不丢）；5s 恢复扫描器
 - **高频写入**：Touch/Judge 绕过 WAL 批量（256 条/500ms）COPY 入库
 - **轮次持久化**：RoundStore 事务；RoundCompleted 原子事务（幂等）
-- **保留策略**：`persistence_retention_days`(30)、`touch_judge_retention_days`
+- **保留策略**：`table_retention`（每表 `days`/`max_rows`）
 - **启动恢复（fail-closed）**：Schema 校验 → WAL 健康（30s）→ DLQ 重放 → 未完成轮次 abort → 持久房间恢复 → playtime 清理
 - **后台任务**：WAL 扫描 5s、playtime 刷新 60s、login 对账 1h、保留清理 1h、实例心跳 30s、认证缓存持久化 60s
 
@@ -178,7 +178,7 @@
 - **WASM**：wasm_runtime（见插件节）
 - **运行时**：persistence_queue_capacity、WAL/DLQ 路径、persistent_rooms_required、startup_recovery_timeout(30s)
 - **保留**：`table_retention`（每表策略：`{max_rows?, days?, time_col?}`，支持任意表；max_rows 超限清 80%、days 超期删）——取代旧全局 retention_days
-- **断线**：heartbeat_timeout(15s)、auth_timeout(15s)、dangle_grace(10s)、playing_reconnect_grace(15s)
+- **断线**：heartbeat_timeout(30s)、auth_timeout(15s)、dangle_grace(10s)、playing_reconnect_grace(15s)
 - **其他**：monitors、admin_phira_ids、sentry_dsn、plugins_dir、cli_enabled、openuds、graceful_shutdown_timeout
 - **覆盖顺序**：YAML < 环境变量（PM_DATABASE_URL）< CLI 参数
 

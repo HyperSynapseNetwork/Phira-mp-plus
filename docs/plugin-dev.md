@@ -361,7 +361,7 @@ plugin enable <name>           # 启用
 plugin disable <name>          # 禁用
 plugin reload <name>           # 热重载
 plugin remove <name>           # 移除（保留文件）
-plugin purge <name>            # 彻底清理
+plugin remove <name> -y        # 删除插件与扩展数据
 ```
 
 `remove` 只禁用和卸载，`purge` 才删除文件和数据。建议先 remove 确认无影响后再 purge。

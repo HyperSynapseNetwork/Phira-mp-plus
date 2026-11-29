@@ -52,7 +52,7 @@ PM_DATABASE_URL="postgres://postgres:your_password@localhost:5432/phira_mp_plus"
 - 可用 `--config <FILE>` 指定其他 YAML 配置文件。
 - 配置文件不存在时使用内置默认值；配置文件存在但 YAML 解析失败、包含未知顶层字段或校验不通过时直接拒绝启动，避免拼写错误被静默忽略并继续使用默认安全策略。
 - YAML 可以只写需要覆盖的字段，其余字段使用结构体默认值。
-- 只有显式提供的命令行参数才覆盖 YAML：`--port`、`--http-port`、`--proxy-port`、`--monitor`、`--plugins-dir`、`--ext-file`、`--no-cli`。未提供的 CLI 参数不会再用其默认值覆盖 YAML。
+- 只有显式提供的命令行参数才覆盖 YAML：`--port`、`--http-port`、`--trusted-forwarded-http-port`、`--monitor`、`--plugins-dir`、`--ext-file`、`--no-cli`。未提供的 CLI 参数不会再用其默认值覆盖 YAML。
 - `config reload` 仍遵循同一优先级：显式 `--monitor` 不会被 YAML 重载覆盖；运行时或数据库维护的管理员/压测凭据在 YAML 与持久化文件均未声明时保持不变。
 - `phira_api_endpoint` 在启动和重载时会去除首尾空白及末尾 `/`，并校验必须为 HTTP(S) URL。
 - `RUST_LOG`、`NO_COLOR`、`TERM`、`STY`、`TMUX` 等环境变量只影响日志或终端显示，不会覆盖业务配置项。
@@ -101,7 +101,8 @@ phira_api_endpoint: "https://phira.5wyxi.com"
 plugins_dir: plugins
 extensions_file: data/extensions.json
 # database_url: "postgres://user:password@localhost:5432/phira_mp_plus"
-persistence_retention_days: 30
+table_retention:
+  mp_events: { days: 30 }
 # touch_judge_retention_days: 7
 
 # ---- 功能开关 ----
@@ -157,8 +158,8 @@ wasm_runtime:
 | `connection_rate_window` | `u32` | `10` | 连接限速窗口，单位秒。 |
 | `round_data_retention_days` | `u32` | `7` | Touches/Judges 轮次文件保留天数，`0` 表示不清理轮次文件。 |
 | `database_url` | `String` | `""` | PostgreSQL 连接串，格式 `postgres://user:password@host:port/dbname`。留空时使用本地默认连接（Unix socket peer auth）。**生产环境必须填写**。数据库不存在时自动创建。 |
-| `persistence_retention_days` | `u32` | `30` | PostgreSQL 统一持久化历史数据保留天数，`0` 表示不自动清理。 |
-| `touch_judge_retention_days` | `u32?` | 未设置 | Touches/Judges 高频遥测独立保留天数；未设置时遵循 `persistence_retention_days`，`0` 表示不自动清理遥测。 |
+| `table_retention` | `map` | `{}` | 每表保留策略：`{ days?: u32, max_rows?: u64, time_col?: string }`；未配置的表不清理。 |
+| `table_retention.mp_touches` / `table_retention.mp_judges` | `map` | 未设置 | 高频遥测单独配置；未配置时不清理。 |
 | `runtime` | `object` | 见下文 | 持久化内部策略。用于配置 PersistenceWorker。 |
 | `idle` | `object` | 见下文 | 空载调度提示。不得暂停或丢弃权威持久化与可靠插件事件；只允许降低非关键后台活动。 |
 | `sentry_dsn` | `String?` | 未设置 | Sentry 错误监控 DSN。设置有效的 Sentry DSN 可启用自动错误和 Panic 捕获，留空或省略则不启用。 |
@@ -264,12 +265,13 @@ Touches/Judges 在 PG 中采用“双层结构”：
 - `mp_round_touch_batches` / `mp_round_judge_batches`：追加式明细批次表，是高频遥测的主要持久化结构；每批都有全局 `sequence`、`created_at`、`count`、`first_game_time`、`last_game_time` 和 JSONB 数据，适合外部面板增量同步。
 - `mp_round_player_data`：按 `round_uuid + player_id` 聚合的持久化快照，用于 `round.data` 一次性读回完整 Touches/Judges。
 
-保留时间由 `persistence_retention_days` 控制。Touches/Judges 属于高频遥测，可用 `touch_judge_retention_days` 单独设置；未设置时遵循全局保留时间。
+保留时间由 `table_retention` 按表配置（`days` 或 `max_rows`）。Touches/Judges 属于高频遥测，可单独设置更短的窗口。
 
 ```yaml
 database_url: "postgres://user:password@localhost:5432/phira_mp_plus"
-persistence_retention_days: 30      # 0 = 不自动清理 PG 历史数据
-# touch_judge_retention_days: 7     # 未设置 = 使用 persistence_retention_days；0 = 不清理遥测
+table_retention:
+  mp_events: { days: 30 }      # 0 = 不自动清理 PG 历史数据
+
 ```
 
 ### 持久化内部策略（配置键 `runtime`）
@@ -426,7 +428,7 @@ RUST_LOG=debug ./phira-mp-plus-server
 
 | 配置项 | 类型 | 默认值 | 说明 |
 |---|---:|---:|---|
-| `idle.heartbeat_timeout_secs` | `u64` | `15` | 会话心跳超时阈值。 |
+| `idle.heartbeat_timeout_secs` | `u64` | `30` | 会话心跳超时阈值。 |
 | `idle.auth_timeout_secs` | `u64` | `15` | 未认证连接超时阈值。 |
 | `idle.dangle_grace_secs` | `u64` | `10` | 断线重连宽限时间（秒）。玩家断线后在此时长内重连可恢复。 |
 | `idle.playing_reconnect_grace_secs` | `u64` | `15` | Playing 状态断线重连宽限（秒）。Playing 中断线不立即踢出房间，保留成员资格等待重连。设为 0 恢复旧行为（立即踢出）。 |
@@ -567,7 +569,7 @@ PMP 配置支持 YAML 文件、环境变量、CLI 参数三层覆盖（优先 CL
 #### 配置加载顺序
 
 1. `--config <FILE>` 指定（或默认 `server_config.yml`）
-2. 环境变量覆盖（如 `PMP_PORT=12346`）
+2. 环境变量覆盖（`PM_DATABASE_URL` / `PM_DATABASE_URL_FILE`）
 3. CLI 参数覆盖（如 `--port 12346`）
 
 #### 关键配置项
@@ -578,7 +580,7 @@ PMP 配置支持 YAML 文件、环境变量、CLI 参数三层覆盖（优先 CL
 | `http_port` | `12347` | HTTP/SSE/WS 端口 |
 | `max_sessions` | `4096` | 最大在线会话数 |
 | `database_url` | - | PostgreSQL 连接串 |
-| `persistence_retention_days` | `30` | 事件保留天数 |
+| `table_retention` | `{}` | 每表保留策略（days/max_rows） |
 
 完整配置说明见本文档「二、配置说明」。
 
@@ -696,7 +698,7 @@ plugin reload <name>  # 热重载
 
 **处理**：
 1. `df -h` 确认磁盘使用
-2. 清理过期数据：调整 `persistence_retention_days`
+2. 清理过期数据：调整 `table_retention` 中对应表的 `days`/`max_rows`
 3. 手动清理：`journalctl --vacuum-time=7d`
 4. 扩展磁盘或挂载更大的数据目录
 
