@@ -224,3 +224,20 @@ pub async fn session_writer(
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::Session;
+
+    #[test]
+    fn try_send_drops_when_channel_is_full() {
+        let (session, _rx) = Session::new(1); // capacity is clamped to 64
+        for _ in 0..64 {
+            assert!(session.try_send(serde_json::json!(null)));
+        }
+        assert!(
+            !session.try_send(serde_json::json!(null)),
+            "a full channel must drop the event instead of blocking"
+        );
+    }
+}

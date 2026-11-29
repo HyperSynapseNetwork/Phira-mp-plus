@@ -1449,4 +1449,26 @@ mod tests {
             "StreamLogOnly must still count the retry for operator observability"
         );
     }
+
+    #[test]
+    fn denies_private_loopback_and_metadata_chart_urls() {
+        for url in [
+            "http://127.0.0.1/chart.zip",
+            "http://10.0.0.1/chart.zip",
+            "http://169.254.169.254/latest/meta-data",
+            "http://[::1]/chart.zip",
+            "http://localhost/chart.zip",
+        ] {
+            assert!(
+                PhiraRetryClient::url_is_denied(url),
+                "{url} must be denied"
+            );
+        }
+        assert!(!PhiraRetryClient::url_is_denied(
+            "https://example.com/chart.zip"
+        ));
+        assert!(!PhiraRetryClient::url_is_denied(
+            "https://files.example.com/a.phi"
+        ));
+    }
 }
