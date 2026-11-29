@@ -82,6 +82,43 @@ impl CompatTiming {
             tokio::time::sleep(wait).await;
         }
     }
+
+    /// Bounded minimum-latency wait that also preserves `flush_reserve` for the
+    /// authenticated response flush: the wait stops at `deadline - flush_reserve`
+    /// so a large minimum latency can never consume the whole auth budget.
+    pub(crate) async fn wait_until_minimum_reserving(
+        &self,
+        received_at: Instant,
+        deadline: Option<Instant>,
+        flush_reserve: Duration,
+    ) {
+        let wait = self.remaining_minimum_latency_reserving(received_at, deadline, flush_reserve);
+        if !wait.is_zero() {
+            tokio::time::sleep(wait).await;
+        }
+    }
+
+    /// Pure part of [`Self::wait_until_minimum_reserving`] (testable).
+    pub(crate) fn remaining_minimum_latency_reserving(
+        &self,
+        received_at: Instant,
+        deadline: Option<Instant>,
+        flush_reserve: Duration,
+    ) -> Duration {
+        let remaining_min = self.remaining_minimum_latency(received_at);
+        if remaining_min.is_zero() {
+            return Duration::ZERO;
+        }
+        match deadline {
+            Some(d) => {
+                let budget = d
+                    .saturating_duration_since(Instant::now())
+                    .saturating_sub(flush_reserve);
+                remaining_min.min(budget)
+            }
+            None => remaining_min,
+        }
+    }
 }
 
 /// Whether an absolute actor deadline has already passed.
@@ -179,5 +216,44 @@ mod tests {
     fn deadline_expired_detects_past_deadline() {
         assert!(deadline_expired(Instant::now() - Duration::from_millis(1)));
         assert!(!deadline_expired(Instant::now() + Duration::from_secs(1)));
+    }
+
+    #[test]
+    fn flush_reserve_is_subtracted_from_the_wait_budget() {
+        // A long minimum-latency floor must not consume the flush reserve:
+        // with 1s to the deadline and 900ms reserved, the wait is capped at
+        // roughly 100ms (plus scheduling slack).
+        let timing = CompatTiming {
+            official_phira_client: true,
+            minimum_response_latency: Duration::from_secs(10),
+        };
+        let received = Instant::now();
+        let deadline = Instant::now() + Duration::from_secs(1);
+        let wait = timing.remaining_minimum_latency_reserving(
+            received,
+            Some(deadline),
+            Duration::from_millis(900),
+        );
+        assert!(
+            wait <= Duration::from_millis(150),
+            "wait {wait:?} must leave the flush reserve"
+        );
+    }
+
+    #[test]
+    fn flush_reserve_never_underflows_the_budget() {
+        // Reserve larger than the remaining budget → zero wait, never panic.
+        let timing = CompatTiming {
+            official_phira_client: true,
+            minimum_response_latency: Duration::from_secs(10),
+        };
+        let received = Instant::now();
+        let deadline = Instant::now() + Duration::from_millis(10);
+        let wait = timing.remaining_minimum_latency_reserving(
+            received,
+            Some(deadline),
+            Duration::from_secs(1),
+        );
+        assert_eq!(wait, Duration::ZERO);
     }
 }

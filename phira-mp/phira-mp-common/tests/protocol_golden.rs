@@ -29,6 +29,7 @@
 //!   enum                     -> 1 byte u8 discriminant (variant index)
 
 use phira_mp_common::*;
+use serde_json::Value;
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -620,4 +621,71 @@ fn golden_authenticate_nested() {
             0x00, // users (empty HashMap)
         ]
     );
+}
+
+// ── wire hardening ────────────────────────────────────────────────────────────
+
+#[test]
+fn invalid_utf8_string_is_rejected() {
+    // uleb length 2 + two invalid UTF-8 bytes.
+    let raw = [0x02u8, 0xff, 0xfe];
+    assert!(decode_packet::<String>(&raw).is_err());
+    assert!(decode_packet::<Varchar<20>>(&raw).is_err());
+}
+
+#[test]
+fn non_finite_floats_are_rejected() {
+    assert!(decode_packet::<f32>(&f32::NAN.to_le_bytes()).is_err());
+    assert!(decode_packet::<f64>(&f64::INFINITY.to_le_bytes()).is_err());
+    // f16 NaN bits for both CompactPos coordinates.
+    let mut raw = Vec::new();
+    raw.extend_from_slice(&0x7e00u16.to_le_bytes());
+    raw.extend_from_slice(&0x7e00u16.to_le_bytes());
+    assert!(decode_packet::<CompactPos>(&raw).is_err());
+}
+
+#[test]
+fn deeply_nested_json_is_rejected() {
+    // Innermost Value::Null, then 66 nested single-element arrays.
+    let mut raw = vec![0u8];
+    for _ in 0..66 {
+        let mut next = vec![4u8, 1u8]; // Value::Array, length 1
+        next.extend_from_slice(&raw);
+        raw = next;
+    }
+    assert!(decode_packet::<Value>(&raw).is_err());
+}
+
+#[test]
+fn oversized_json_container_is_rejected() {
+    // Value::Array with a declared length beyond the container cap.
+    let mut raw = vec![4u8];
+    let mut len = 4097u64;
+    loop {
+        let byte = (len & 0x7f) as u8;
+        len >>= 7;
+        if len == 0 {
+            raw.push(byte);
+            break;
+        }
+        raw.push(byte | 0x80);
+    }
+    assert!(decode_packet::<Value>(&raw).is_err());
+}
+
+#[test]
+fn secret_key_length_is_bounded() {
+    assert!(generate_secret_key("test", 0).is_err());
+    assert!(generate_secret_key("test", 8161).is_err());
+    assert_eq!(generate_secret_key("test", 32).unwrap().len(), 32);
+}
+
+#[test]
+fn deeply_nested_json_write_is_rejected() {
+    let mut value = Value::Null;
+    for _ in 0..66 {
+        value = Value::Array(vec![value]);
+    }
+    let mut out = Vec::new();
+    assert!(encode_packet(&value, &mut out).is_err());
 }

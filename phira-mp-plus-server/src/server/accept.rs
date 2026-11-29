@@ -32,7 +32,7 @@ impl PlusServer {
         } else {
             &self.state.connection_limiter
         };
-        if !limiter.check(&ip_str).await {
+        if !limiter.check(&ip_str) {
             return Ok(());
         }
 
@@ -87,11 +87,7 @@ impl PlusServer {
                     // semantics).  This is the IP that subsequent rate‑limit
                     // and ban checks should use.
                     let fwd_ip = forwarded.ip();
-                    if !state
-                        .connection_limiter
-                        .check(&fwd_ip.to_string())
-                        .await
-                    {
+                    if !state.connection_limiter.check(&fwd_ip.to_string()) {
                         trace!(
                             peer = %ip,
                             forwarded = %fwd_ip,
@@ -160,6 +156,13 @@ impl PlusServer {
             // `Authenticate(Err(reason))` so the client can display the ban
             // reason. The real client IP (PROXY-resolved above) is preserved on
             // `addr`, which is passed into `Session::new` for that check.
+
+            // Canonicalize IPv4-mapped IPv6 before the address becomes the
+            // session identity: ban checks and logs must see the real family.
+            let addr = std::net::SocketAddr::new(
+                crate::server::proxy_protocol::canonicalize_ip(addr.ip()),
+                addr.port(),
+            );
 
             let session = match tokio::time::timeout(
                 std::time::Duration::from_secs(auth_timeout),
@@ -258,20 +261,84 @@ impl PlusServer {
                         return;
                     }
                     Err(_) => {
-                        // 认证未能在预算内达到 Active——不发布；传输已由认证
-                        // 回滚路径或此处关闭，Session 的 Drop 会释放容量 permit。
-                        crate::official_client_compat::protocol_trace::ProtocolTrace::get()
-                            .provisional_sessions
-                            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                        warn!(%ip, %id, "session never reached Active; not publishing");
-                        session.user.clear_session_if_matches(
-                            session.id,
-                            session.bound_generation.get().copied().unwrap_or(0),
-                        )
-                        .await;
-                        session.stream.close();
-                        let _ = state.lost_con_tx.try_send(id);
-                        return;
+                        // 认证未能在预算内达到 Active——不发布。先看超时与
+                        // Active 是否发生竞态：若认证已抢到 Active，照常发布。
+                        if session
+                            .activation_state
+                            .load(std::sync::atomic::Ordering::Acquire)
+                            != 1
+                        {
+                            crate::official_client_compat::protocol_trace::ProtocolTrace::get()
+                                .provisional_sessions
+                                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                            warn!(%ip, %id, "session never reached Active; not publishing");
+                            let generation =
+                                session.bound_generation.get().copied().unwrap_or(0);
+                            // 重连失败：恢复被取代的旧绑定，旧连接继续存活。
+                            let previous = session
+                                .previous_binding
+                                .get()
+                                .and_then(|(weak, previous_generation)| {
+                                    weak.upgrade()
+                                        .map(|previous| (previous, *previous_generation))
+                                });
+                            if let Some((previous, previous_generation)) = previous {
+                                let _ = session
+                                    .user
+                                    .replace_binding_if_matches(
+                                        session.id,
+                                        generation,
+                                        Arc::downgrade(&previous),
+                                        previous_generation,
+                                    )
+                                    .await;
+                                // The re-arm helper re-checks that the previous session is
+                                // still current, so this is a no-op if a newer
+                                // reconnect took over in the meantime.
+                                if session
+                                    .previous_was_dangling
+                                    .get()
+                                    .copied()
+                                    .unwrap_or(false)
+                                {
+                                    Arc::clone(&session.user)
+                                        .rearm_dangle_grace(previous.id)
+                                        .await;
+                                }
+                            } else {
+                                // 新用户：清除本次绑定，并移除本次新建的注册，
+                                // 避免留下无 Session 的幽灵在线。
+                                session
+                                    .user
+                                    .clear_session_if_matches(session.id, generation)
+                                    .await;
+                                if session.newly_created.get().copied().unwrap_or(false) {
+                                    let registration_guard = if session.user.id >= 0 {
+                                        Some(state.user_registration_gate.lock().await)
+                                    } else {
+                                        None
+                                    };
+                                    let mut users = state.users.write().await;
+                                    if users
+                                        .get(&session.user.id)
+                                        .is_some_and(|current| {
+                                            Arc::ptr_eq(current, &session.user)
+                                        })
+                                    {
+                                        users.remove(&session.user.id);
+                                    }
+                                    drop(users);
+                                    if session.user.id >= 0 {
+                                        state.note_user_offline().await;
+                                    }
+                                    drop(registration_guard);
+                                }
+                            }
+                            session.stream.close();
+                            let _ = state.lost_con_tx.try_send(id);
+                            return;
+                        }
+                        // Auth won the race; fall through to publish.
                     }
                 }
             }

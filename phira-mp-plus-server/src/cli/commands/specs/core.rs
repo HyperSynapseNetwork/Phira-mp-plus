@@ -74,6 +74,10 @@ pub fn specs() -> Vec<CommandSpec> {
             };
 
             let live = crate::server::LiveConfig::from_full(&config);
+            // Keep connection rate limiting in sync with hot-reloaded config.
+            state
+                .connection_limiter
+                .update(live.connection_rate_limit, live.connection_rate_window);
             let mut live_guard = match state.live_config.try_write() {
                 Ok(guard) => guard,
                 Err(_) => return vec!["  ✗ 运行时配置正在被占用，请重试".to_string()],

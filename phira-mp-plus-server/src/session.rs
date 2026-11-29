@@ -159,6 +159,9 @@ struct AuthAcceptedState {
     /// 为 (previous_session, previous_generation)，使旧连接的 origin 判定重新
     /// 成立。仅 reconnect 路径为 `Some`，新用户路径为 `None`。
     previous_generation: Option<u64>,
+    /// 本次重连发生时旧 Session 是否处于 dangle 宽限期。失败时必须重新武装
+    /// 宽限清理，否则旧用户会永久幽灵在线。
+    previous_was_dangling: bool,
 }
 
 /// PMP44 P0-E: 认证回滚判定（纯逻辑，供单测）。成功路径为
@@ -223,12 +226,12 @@ async fn rollback_failed_auth(
     send_err: bool,
     reason: String,
 ) {
-    if let Some(session) = this.get() {
-        session.activation_state.store(2, Ordering::Release);
-        session.active_notify.notify_one();
-    }
+    // 失败激活必须单点完成：只有绑定恢复、内存清理与拒绝帧 flush 全部结束后，
+    // 才写终态并唤醒 accept。提前唤醒会让 accept 在回滚中途关闭 stream，打断
+    // 正在执行的绑定恢复与 rejection flush（且可能 abort 认证任务本身）。
     let user_id = user.map(|u| u.id).unwrap_or_default();
     let user_name = user.map(|u| u.name.clone()).unwrap_or_default();
+    let mut rearm_dangle: Option<(Arc<User>, Uuid)> = None;
     if let Some(user) = user {
         // PMP47 A 原子加固: 单一写锁内「检查并替换」。仅当失败的 B 仍是当前
         // 绑定且存在旧 A 时，一步恢复 A（绝不覆盖更新的 C）；B 曾绑定但无旧 A
@@ -251,6 +254,7 @@ async fn rollback_failed_auth(
                         prev_generation = *prev_gen,
                         "reconnect failed; atomically restored previous session binding"
                     );
+                    rearm_dangle = Some((Arc::clone(user), prev_session.id));
                 } else {
                     tracing::debug!(
                         user = user.id,
@@ -262,11 +266,24 @@ async fn rollback_failed_auth(
                 user.clear_session_if_matches(*session_id, *generation)
                     .await;
             }
-            (None, _) => {}
+            (None, Some((prev_session, _))) => {
+                // Binding was never replaced (failure before set_session); the
+                // previous session is still current, so its grace can be re-armed.
+                rearm_dangle = Some((Arc::clone(user), prev_session.id));
+            }
+            (None, None) => {}
         }
         // 本次认证新建的用户：仅当 server.users 仍指向该 User 时移除
         //（Arc::ptr_eq 守卫，与既有代码一致）。
         if newly_created {
+            // Registration removal and offline bookkeeping share the global
+            // registration gate with reconnect: a concurrent reconnect can
+            // never be mistaken for this failed auth and removed.
+            let registration_guard = if user.id >= 0 {
+                Some(server.user_registration_gate.lock().await)
+            } else {
+                None
+            };
             // PMP45 P0-E: 仅当该 User 未被更新的认证接管时才移除注册——
             // 判定绑定会话是否仍属于本次失败认证（或已无绑定）。
             let ours = {
@@ -292,8 +309,13 @@ async fn rollback_failed_auth(
                 {
                     users.remove(&user.id);
                 }
+                drop(users);
+                // Monitors (negative id) never affect the all-offline clock.
+                if user.id >= 0 {
+                    server.note_user_offline().await;
+                }
             }
-            server.note_user_offline().await;
+            drop(registration_guard);
         }
     }
     // PMP45 P0-A: WAL 事实已存在（durable）则补发断连 + 离线补偿，杜绝
@@ -338,7 +360,21 @@ async fn rollback_failed_auth(
     if send_err {
         send_auth_rejection(send_tx, reason).await;
     }
+    // The reconnect cancelled the old grace timer. Since this attempt failed and
+    // the old binding is current again, restart the grace so the old user cannot
+    // stay online forever.
+    let previous_was_dangling = this
+        .get()
+        .and_then(|session| session.previous_was_dangling.get().copied())
+        .unwrap_or(false);
+    if let Some((user, previous_session_id)) =
+        rearm_dangle.filter(|_| previous_was_dangling)
+    {
+        user.rearm_dangle_grace(previous_session_id).await;
+    }
     if let Some(session) = this.get() {
+        session.activation_state.store(2, Ordering::Release);
+        session.active_notify.notify_one();
         session.stream.close();
         let _ = server.lost_con_tx.try_send(session.id);
     }
@@ -550,6 +586,42 @@ struct GateEntry {
     /// 非状态事件（Chat/遥测/系统消息）或镜像不可用——cutover 不适用于它们，
     /// 一律发送（快照点之后的事件绝不误删，audit §7.5）。
     room_seq: Option<u64>,
+    /// Keeps the global pending-event/byte gauges balanced on every removal
+    /// path (pop, clear, cutover, gate drop) via Drop.
+    #[allow(dead_code)]
+    _gauge: PendingGauge,
+}
+
+/// Increments the process-wide auth-barrier gauges on creation and decrements
+/// them on drop, so concurrent gates cannot clobber each other with `store`.
+#[derive(Debug)]
+struct PendingGauge {
+    bytes: u64,
+}
+
+impl PendingGauge {
+    fn new(bytes: usize) -> Self {
+        let trace = ProtocolTrace::get();
+        trace
+            .auth_barrier_pending_events
+            .fetch_add(1, Ordering::Relaxed);
+        trace
+            .auth_barrier_pending_bytes
+            .fetch_add(bytes as u64, Ordering::Relaxed);
+        Self { bytes: bytes as u64 }
+    }
+}
+
+impl Drop for PendingGauge {
+    fn drop(&mut self) {
+        let trace = ProtocolTrace::get();
+        trace
+            .auth_barrier_pending_events
+            .fetch_sub(1, Ordering::Relaxed);
+        trace
+            .auth_barrier_pending_bytes
+            .fetch_sub(self.bytes, Ordering::Relaxed);
+    }
 }
 
 /// `activate` 的结果。`Err` 分支即“排空期间发生发送错误”——屏障已重置为
@@ -886,7 +958,6 @@ impl SessionOutboundGate {
                             size,
                             "outbound gate control overflow; session will fail-closed"
                         );
-                        Self::store_pending_gauges(pending);
                         return;
                     }
                 }
@@ -897,23 +968,9 @@ impl SessionOutboundGate {
             seq,
             class,
             room_seq: entry_room_seq,
+            _gauge: PendingGauge::new(size),
         });
         pending.bytes += size;
-        // PMP44 P1 §33: 每次入队/丢弃后更新认证屏障 gauge（事件数 / 字节粗估），
-        // 提供预认证缓冲的实时观测视图。
-        Self::store_pending_gauges(pending);
-    }
-
-    /// PMP44 P1 §33: 将认证屏障当前缓冲状态写入 gauge 计数器。在 `push_bounded`
-    /// 每次入队/丢弃后、`activate` 排空后调用。
-    fn store_pending_gauges(pending: &GatePending) {
-        let trace = ProtocolTrace::get();
-        trace
-            .auth_barrier_pending_events
-            .store(pending.events.len() as u64, Ordering::Relaxed);
-        trace
-            .auth_barrier_pending_bytes
-            .store(pending.bytes as u64, Ordering::Relaxed);
     }
 
     /// Queue (pre-activation) or forward (post-activation). Returns `Err` only
@@ -1000,7 +1057,6 @@ impl SessionOutboundGate {
             self.activated.store(false, Ordering::SeqCst);
             pending.events.clear();
             pending.bytes = 0;
-            Self::store_pending_gauges(&pending);
             return Err(anyhow!("outbound gate control overflow; fail-closed"));
         }
         self.activated.store(true, Ordering::SeqCst);
@@ -1053,15 +1109,13 @@ impl SessionOutboundGate {
                 pending.events.clear();
                 pending.bytes = 0;
                 // PMP44 P1 §33: fail-closed 后缓冲已清空，更新 gauge。
-                Self::store_pending_gauges(&pending);
-                return Err(anyhow!("outbound gate drain failed; fail-closed"));
+                    return Err(anyhow!("outbound gate drain failed; fail-closed"));
             }
         }
         // 排空完成，缓冲为空；发送路径未逐条扣减 `bytes`，这里归零避免 gauge
         // 报出陈旧字节数。
         pending.bytes = 0;
         // PMP44 P1 §33: 排空后缓冲为空，更新 gauge（0 / 0）。
-        Self::store_pending_gauges(&pending);
         Ok(ActivationOutcome::Complete)
     }
 
@@ -1106,6 +1160,16 @@ pub struct Session {
     /// advances past this Session after a reconnect.
     pub bound_generation: std::sync::OnceLock<u64>,
 
+    /// Reconnect handoff: the session this auth replaced, captured before
+    /// `set_session`. `accept` restores it if this auth never reaches Active
+    /// (timeout path), so a failed reconnect cannot leave the user unreachable.
+    pub(crate) previous_binding: std::sync::OnceLock<(std::sync::Weak<Session>, u64)>,
+    /// Whether this auth created the `User` record (timeout cleanup).
+    pub(crate) newly_created: std::sync::OnceLock<bool>,
+    /// Whether the replaced session was inside the dangle grace when this
+    /// reconnect started. Failure paths re-arm the grace explicitly.
+    pub(crate) previous_was_dangling: std::sync::OnceLock<bool>,
+
     /// P0-B outbound activation barrier. Created before the Stream so the auth
     /// callback can open it the moment `Authenticate(Ok)` is proven flushed.
     /// 构造后仅保留引用（出站任务持有同一 Arc）；`Session` 自身不再经此字段
@@ -1135,8 +1199,6 @@ pub struct Session {
     monitor_task_handle: JoinHandle<()>,
     /// Releases one authenticated-session capacity slot on drop.
     _session_permit: OwnedSemaphorePermit,
-    /// 命令速率限制器（按类别）
-    cmd_limiter: crate::rate_limiter::CommandRateLimiter,
 }
 
 impl Session {
@@ -1184,7 +1246,7 @@ impl Session {
             Arc::clone(&outbound_session_weak),
         ));
 
-        let stream = Stream::<ServerCommand, ClientCommand>::new(
+        let stream = Stream::<ServerCommand, ClientCommand>::new_with_frame_limit(
             None,
             stream,
             Box::new({
@@ -1201,7 +1263,7 @@ impl Session {
                 move |send_tx, cmd| {
                     let this = Arc::clone(&this);
                     let this_inited = Arc::clone(&this_inited);
-                    let tx = if matches!(
+                    let mut tx = if matches!(
                         &cmd,
                         ClientCommand::Authenticate { .. }
                             | ClientCommand::ConsoleAuthenticate { .. }
@@ -1231,6 +1293,32 @@ impl Session {
                             return;
                         }
                         if waiting_for_authenticate.load(Ordering::SeqCst) {
+                            // Unified pre-auth IP ban check for every auth entry.
+                            // Canonicalize IPv4-mapped IPv6 so the ban list sees
+                            // the same family regardless of listener/PROXY form.
+                            if matches!(
+                                &cmd,
+                                ClientCommand::Authenticate { .. }
+                                    | ClientCommand::ConsoleAuthenticate { .. }
+                                    | ClientCommand::RoomMonitorAuthenticate { .. }
+                                    | ClientCommand::GameMonitorAuthenticate { .. }
+                            ) {
+                                let client_ip =
+                                    crate::server::proxy_protocol::canonicalize_ip(addr.ip());
+                                if server.ban_manager.is_ip_banned(&client_ip).await {
+                                    warn!(
+                                        ip = %client_ip,
+                                        "connection rejected: IP banned (auth)"
+                                    );
+                                    send_auth_rejection(&send_tx, ip_ban_rejection_message())
+                                        .await;
+                                    if let Some(tx) = tx.take() {
+                                        let _ = tx.send(AuthenticationOutcome::Rejected);
+                                    }
+                                    panicked.store(true, Ordering::SeqCst);
+                                    return;
+                                }
+                            }
                             if let ClientCommand::Authenticate { token } = &cmd {
                                 let Some(tx) = tx else { return };
                                 // P0-B: record the Authenticate receive time at the dispatch
@@ -1254,35 +1342,6 @@ impl Session {
                                     let server = Arc::clone(&server);
                                     let auth_tx = &mut auth_tx;
                                     async move {
-                                        // ── IP ban check (pre-auth) ────────────────
-                                        // The accept layer used to drop IP-banned
-                                        // connections silently, so the client only saw
-                                        // a timeout with no explanation. Rejecting
-                                        // here mirrors the user-ban path: send
-                                        // `Authenticate(Err(reason))` so the client
-                                        // can display the ban reason, then report
-                                        // `Rejected` so the session is never built.
-                                        // The language is the default: the client has
-                                        // not authenticated yet, so its locale is
-                                        // unknown.
-                                        if server.ban_manager.is_ip_banned(&addr.ip()).await {
-                                            warn!(
-                                                ip = %addr.ip(),
-                                                "connection rejected: IP banned (auth)"
-                                            );
-                                            let rejection = ip_ban_rejection_message();
-                                            send_auth_rejection(
-                                                retry_send_tx.as_ref(),
-                                                rejection,
-                                            )
-                                            .await;
-                                            if let Some(tx) = auth_tx.take() {
-                                                let _ = tx.send(
-                                                    AuthenticationOutcome::Rejected,
-                                                );
-                                            }
-                                            return Ok(AuthResolved { accepted: None });
-                                        }
                                         let token = token.clone().into_inner();
                                         if token.len() > 32 {
                                             bail!("invalid token");
@@ -1425,6 +1484,7 @@ impl Session {
                                                 .language
                                                 .parse::<crate::l10n::Language>()
                                                 .unwrap_or_default();
+                                            drop(_registration_guard);
                                             send_auth_rejection(
                                                 retry_send_tx.as_ref(),
                                                 crate::l10n::try_translate(
@@ -1441,7 +1501,42 @@ impl Session {
                                         }
                                         if let Some(existing) = existing_user {
                                             info!("reconnect");
-                                            *existing.dangle_mark.lock().await = None;
+                                            // A user banned while offline must not be
+                                            // able to reconnect. Re-check under the
+                                            // registration gate, then release it before
+                                            // the rejection flush.
+                                            if let Some(reason) =
+                                                server.ban_manager.ban_reason(existing.id).await
+                                            {
+                                                warn!(
+                                                    user = existing.id,
+                                                    "banned user tried to reconnect"
+                                                );
+                                                drop(_registration_guard);
+                                                send_auth_rejection(
+                                                    retry_send_tx.as_ref(),
+                                                    ban_rejection_message(
+                                                        &user_info.language,
+                                                        &reason,
+                                                    ),
+                                                )
+                                                .await;
+                                                let _ = auth_tx
+                                                    .take()
+                                                    .unwrap()
+                                                    .send(AuthenticationOutcome::Rejected);
+                                                return Ok(AuthResolved { accepted: None });
+                                            }
+                                            // Take the pending dangle mark so the old grace
+                                            // timer cannot clean up during this handoff. If
+                                            // this reconnect fails, rollback restores the
+                                            // binding and re-arms the grace explicitly.
+                                            let previous_was_dangling = existing
+                                                .dangle_mark
+                                                .lock()
+                                                .await
+                                                .take()
+                                                .is_some();
                                             // PMP44 P0-E: 捕获被取代的旧 Session；其关闭推迟到
                                             // 新会话达到 AuthPhase::Active 之后（PMP45 P0-D/P0-C
                                             // 两阶段交接）。若中途失败，旧连接仍完整可回滚。
@@ -1476,6 +1571,7 @@ impl Session {
                                                     newly_created: false,
                                                     previous_session,
                                                     previous_generation,
+                                                    previous_was_dangling,
                                                 }),
                                             })
                                         } else {
@@ -1486,6 +1582,7 @@ impl Session {
                                                     &user_info.language,
                                                     &reason,
                                                 );
+                                                drop(_registration_guard);
                                                 send_auth_rejection(
                                                     retry_send_tx.as_ref(),
                                                     rejection,
@@ -1525,6 +1622,7 @@ impl Session {
                                                     newly_created: true,
                                                     previous_session: None,
                                                     previous_generation: None,
+                                                    previous_was_dangling: false,
                                                 }),
                                             })
                                         }
@@ -1549,6 +1647,7 @@ impl Session {
                                     newly_created,
                                     previous_session,
                                     previous_generation,
+                                    previous_was_dangling,
                                 }) = auth_resolved.accepted
                                 else {
                                     // Authentication was deliberately rejected and the Session
@@ -1571,14 +1670,43 @@ impl Session {
                                     // Accepted 已发出但 Session 未构造（oneshot 被丢弃）——
                                     // 防御性终止，不进入成功路径。
                                     panicked.store(true, Ordering::SeqCst);
+                                    // The reconnect took the old dangle mark; put the
+                                    // user back into grace instead of leaving a ghost.
+                                    if let Some(previous) = previous_session
+                                        .as_ref()
+                                        .filter(|_| previous_was_dangling)
+                                    {
+                                        Arc::clone(&user).rearm_dangle_grace(previous.id).await;
+                                    }
                                     return;
+                                }
+                                // Record what this auth replaced / created so the
+                                // accept-side timeout fallback can restore the old
+                                // binding or remove a newly created user.
+                                if let Some(session) = this.get() {
+                                    let _ = session.newly_created.set(newly_created);
+                                    let _ = session
+                                        .previous_was_dangling
+                                        .set(previous_was_dangling);
+                                    if let Some((previous, generation)) = &previous_restore {
+                                        let _ = session
+                                            .previous_binding
+                                            .set((Arc::downgrade(previous), *generation));
+                                    }
                                 }
                                 // Initialize per-session mailbox
                                 if let Some(session) = this.get() {
                                     let tx = crate::session_actor::init_session_mailbox(session);
                                     let _ = session.actor_tx.set(tx);
                                 }
-                                let room_state = match user.room.read().await.as_ref() {
+                                // 克隆房间句柄后立即释放 user.room 读锁：绝不持读锁跨
+                                // `bind_and_snapshot().await`，否则与 CloseRoom/KickUser 的
+                                // 写锁路径构成 AB-BA 死锁。
+                                let room = {
+                                    let guard = user.room.read().await;
+                                    guard.as_ref().map(Arc::clone)
+                                };
+                                let room_state = match room {
                                     Some(room) => {
                                         // PMP45 P0-F / PMP46 Blocker 2: 优先经 Room Actor
                                         // 原子快照（`BindAndSnapshot`）。Room Actor 在自身
@@ -1704,9 +1832,12 @@ impl Session {
                                 crate::official_client_compat::timing::CompatTiming::from_config(
                                     &server.config,
                                 )
-                                .wait_until_minimum_bounded(
+                                .wait_until_minimum_reserving(
                                     auth_received_at,
                                     Some(auth_deadline),
+                                    std::time::Duration::from_millis(
+                                        server.config.compatibility.commit_response_reserve_ms,
+                                    ),
                                 )
                                 .await;
                                 // PMP44 P0-D: flush 前检查——绝不发送 Authenticate(Ok)
@@ -2041,6 +2172,22 @@ impl Session {
                                 .await
                                 {
                                     Ok(info) => {
+                                        // Console users are still subject to the
+                                        // user ban list; reject before creating any
+                                        // session state.
+                                        if let Some(reason) =
+                                            server.ban_manager.ban_reason(info.id).await
+                                        {
+                                            warn!(user = info.id, "banned console user tried to connect");
+                                            send_auth_rejection(
+                                                &send_tx,
+                                                ban_rejection_message(&info.language, &reason),
+                                            )
+                                            .await;
+                                            let _ = tx.send(AuthenticationOutcome::Rejected);
+                                            panicked.store(true, Ordering::SeqCst);
+                                            return;
+                                        }
                                         let user = Arc::new(User::new(
                                             info.id,
                                             info.name,
@@ -2539,6 +2686,22 @@ impl Session {
                                 .await
                                 {
                                     Ok(info) => {
+                                        // Game monitors map to a negative user id,
+                                        // but the ban list is keyed by the real
+                                        // Phira id; check it before any state.
+                                        if let Some(reason) =
+                                            server.ban_manager.ban_reason(info.id).await
+                                        {
+                                            warn!(user = info.id, "banned game monitor tried to connect");
+                                            send_auth_rejection(
+                                                &send_tx,
+                                                ban_rejection_message(&info.language, &reason),
+                                            )
+                                            .await;
+                                            let _ = tx.send(AuthenticationOutcome::Rejected);
+                                            panicked.store(true, Ordering::SeqCst);
+                                            return;
+                                        }
                                         let monitor_id = -info.id; // negative to avoid conflicting with normal session
                                         let user = Arc::new(User::new(
                                             monitor_id,
@@ -2834,23 +2997,26 @@ impl Session {
                         // 命令速率限制 — on failure return the matching official
                         // error response instead of silently dropping the request
                         // (P0-A).
-                        let session_ref = this.get().map(|s| Arc::clone(s));
                         let needs_limiting = matches!(
                             &cmd,
                             ClientCommand::Chat { .. }
                                 | ClientCommand::CreateRoom { .. }
                                 | ClientCommand::JoinRoom { .. }
+                                | ClientCommand::Played { .. }
                                 | ClientCommand::SelectChart { .. }
                         );
                         if needs_limiting {
-                            if let Some(session) = session_ref {
-                                let category = match &cmd {
-                                    ClientCommand::Chat { .. } => {
-                                        crate::rate_limiter::CommandCategory::Chat
-                                    }
-                                    _ => crate::rate_limiter::CommandCategory::RoomOp,
-                                };
-                                if !session.cmd_limiter.check(category).await {
+                            let category = match &cmd {
+                                ClientCommand::Chat { .. } => {
+                                    crate::rate_limiter::CommandCategory::Chat
+                                }
+                                ClientCommand::Played { .. }
+                                | ClientCommand::SelectChart { .. } => {
+                                    crate::rate_limiter::CommandCategory::Api
+                                }
+                                _ => crate::rate_limiter::CommandCategory::RoomOp,
+                            };
+                            if !user.cmd_limiter.check(category).await {
                                     warn!("command rate limited for user {}", user.id);
                                     let critical = matches!(
                                         &cmd,
@@ -2899,7 +3065,6 @@ impl Session {
                                         .await;
                                     }
                                     return;
-                                }
                             }
                         }
 
@@ -3015,6 +3180,7 @@ impl Session {
                     }
                 }
             }),
+            16 * 1024,
         )
         .await?;
         let monitor_task_handle = tokio::spawn({
@@ -3058,6 +3224,9 @@ impl Session {
             user,
             category,
             bound_generation: std::sync::OnceLock::new(),
+            previous_binding: std::sync::OnceLock::new(),
+            newly_created: std::sync::OnceLock::new(),
+            previous_was_dangling: std::sync::OnceLock::new(),
             gate,
             active: OnceLock::new(),
             activation_state: std::sync::atomic::AtomicU8::new(0),
@@ -3067,7 +3236,6 @@ impl Session {
             actor_tx: OnceLock::new(),
             monitor_task_handle,
             _session_permit: session_permit,
-            cmd_limiter: crate::rate_limiter::CommandRateLimiter::new(),
         });
         let _ = this.set(Arc::clone(&res));
         // PMP45 P0-M: Session 构造完成，向出站任务注入 Weak（P0-M 补偿投递
@@ -3087,6 +3255,8 @@ impl Session {
     /// sessions 表。使用 `notify_one`（存储一个 permit），避免 accept 检查
     /// `active` 与等待之间的丢失唤醒。
     pub(crate) fn mark_active(&self) {
+        // Authenticated sessions may receive larger telemetry/command frames.
+        self.stream.set_max_frame_bytes(2 * 1024 * 1024);
         let _ = self.active.set(());
         self.activation_state.store(1, Ordering::Release);
         self.active_notify.notify_one();

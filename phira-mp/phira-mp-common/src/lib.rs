@@ -31,6 +31,7 @@ mod stream_impl {
     use anyhow::{anyhow, bail, Error, Result};
     use argon2::{password_hash::SaltString, Argon2, PasswordHasher};
     use std::{future::Future, marker::PhantomData, sync::Arc, time::Duration};
+    use std::sync::atomic::{AtomicUsize, Ordering};
     use tokio::{
         io::{AsyncReadExt, AsyncWriteExt},
         net::TcpStream,
@@ -109,6 +110,10 @@ mod stream_impl {
 
         send_tx: Arc<StreamSender<S>>,
 
+        /// Per-connection inbound frame cap. The server lowers this to 16 KiB
+        /// until authentication completes, then raises it for normal traffic.
+        frame_limit: Arc<AtomicUsize>,
+
         send_task_handle: JoinHandle<()>,
         recv_task_handle: JoinHandle<Result<()>>,
         handler_task_handle: JoinHandle<()>,
@@ -124,7 +129,22 @@ mod stream_impl {
         pub async fn new<F>(
             version: Option<u8>,
             stream: TcpStream,
+            handler: Box<dyn FnMut(Arc<StreamSender<S>>, R) -> F + Send + Sync>,
+        ) -> Result<Self>
+        where
+            F: Future<Output = ()> + Send + 'static,
+        {
+            Self::new_with_frame_limit(version, stream, handler, 2 * 1024 * 1024).await
+        }
+
+        /// Like [`Self::new`], but the inbound frame cap is fixed before the
+        /// receive task starts, so an unauthenticated peer cannot race a later
+        /// setter with a large first frame.
+        pub async fn new_with_frame_limit<F>(
+            version: Option<u8>,
+            stream: TcpStream,
             mut handler: Box<dyn FnMut(Arc<StreamSender<S>>, R) -> F + Send + Sync>,
+            initial_frame_limit: usize,
         ) -> Result<Self>
         where
             F: Future<Output = ()> + Send + 'static,
@@ -161,7 +181,7 @@ mod stream_impl {
                             }
                             break;
                         }
-                        trace!("sending {} bytes ({payload:?}): {buffer:?}", buffer.len());
+                        trace!(bytes = buffer.len(), "sending outbound packet");
 
                         let mut x = buffer.len() as u32;
                         let mut n = 0;
@@ -211,6 +231,8 @@ mod stream_impl {
                 }
             });
 
+            let frame_limit = Arc::new(AtomicUsize::new(initial_frame_limit.max(1024)));
+            let recv_frame_limit = Arc::clone(&frame_limit);
             let recv_task_handle = tokio::spawn({
                 #[allow(clippy::read_zero_byte_vec)]
                 async move {
@@ -229,23 +251,24 @@ mod stream_impl {
                                 bail!("invalid length");
                             }
                         }
-                        if len > 2 * 1024 * 1024 {
+                        let limit = recv_frame_limit.load(Ordering::Relaxed);
+                        if len as usize > limit {
                             bail!("data packet too large");
                         }
                         let len = len as usize;
 
                         buffer.resize(len, 0);
                         read.read_exact(&mut buffer).await?;
-                        trace!("received {} bytes: {buffer:?}", buffer.len());
+                        trace!(bytes = buffer.len(), "received packet");
 
                         let payload: R = match decode_packet(&buffer) {
                             Ok(val) => val,
                             Err(err) => {
-                                warn!("invalid packet: {err:?} {buffer:?}");
+                                warn!(?err, "invalid packet");
                                 break Err(anyhow!("invalid packet: {err}"));
                             }
                         };
-                        trace!("decodes to {payload:?}");
+                        trace!("packet decoded");
                         dispatch_tx
                             .send(payload)
                             .await
@@ -260,6 +283,8 @@ mod stream_impl {
 
                 send_tx,
 
+                frame_limit,
+
                 send_task_handle,
                 recv_task_handle,
                 handler_task_handle,
@@ -270,6 +295,13 @@ mod stream_impl {
 
         pub fn version(&self) -> u8 {
             self.version
+        }
+
+        /// Set the inbound frame cap. The server lowers this to 16 KiB before
+        /// authentication completes and raises it again once the session is
+        /// Active. Values below 1 KiB are clamped.
+        pub fn set_max_frame_bytes(&self, limit: usize) {
+            self.frame_limit.store(limit.max(1024), Ordering::Relaxed);
         }
 
         pub async fn send(&self, payload: S) -> Result<()> {
@@ -306,6 +338,9 @@ mod stream_impl {
     }
 
     pub fn generate_secret_key(info: &str, len: usize) -> Result<Vec<u8>> {
+        if !(1..=8160).contains(&len) {
+            anyhow::bail!("secret key length must be 1..=8160 (got {len})");
+        }
         let original = match std::env::var("HSN_SECRET_KEY") {
             Ok(value) if !value.is_empty() => value,
             Ok(_) | Err(_) => {

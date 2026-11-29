@@ -684,6 +684,12 @@ async fn cmd_room_ban(
     let reason = params.get("reason").and_then(Value::as_str).unwrap_or("").to_string();
     let room = resolve_room(state, room_id).await?;
     state.ban_manager.room_ban_user(&room.uuid.to_string(), user_id, &reason).await?;
+    // A room ban must take effect immediately: remove the user from the room
+    // (the session stays connected and may join other rooms).
+    let _ = state
+        .room_commands
+        .remove_user(state, &room.id.to_string(), user_id, None, None)
+        .await;
     Ok(serde_json::json!({"ok": true, "room_id": room_id, "user_id": user_id}))
 }
 
@@ -842,13 +848,24 @@ async fn cmd_player_ban_ip(
     // Try parsing as IP address first
     if let Ok(ip) = target.parse::<std::net::IpAddr>() {
         state.ban_manager.ban_ip(ip, reason).await?;
-        Ok(serde_json::json!({"ip": target, "reason": reason}))
+        let kicked = state.disconnect_ip_banned(ip, reason).await;
+        Ok(serde_json::json!({"ip": target, "reason": reason, "kicked": kicked}))
     } else if let Ok(user_id) = target.parse::<i32>() {
         // Treat as user_id, ban all their IPs
         let db = &state.db_manager;
         let crate::db::DbManager::Pg(pool) = db;
         let count = state.ban_manager.ban_user_ips(user_id, reason, pool).await;
-        Ok(serde_json::json!({"user_id": user_id, "banned_ips": count, "reason": reason}))
+        let disconnected = if count > 0 {
+            state.disconnect_banned_user(user_id, reason).await
+        } else {
+            false
+        };
+        Ok(serde_json::json!({
+            "user_id": user_id,
+            "banned_ips": count,
+            "disconnected": disconnected,
+            "reason": reason
+        }))
     } else {
         Err("target must be a valid IP address or user ID".to_string())
     }
@@ -1087,6 +1104,9 @@ async fn cmd_server_config_reload(
     };
 
     let live = crate::server::LiveConfig::from_full(&config);
+    state
+        .connection_limiter
+        .update(live.connection_rate_limit, live.connection_rate_window);
     *state.live_config.write().await = live;
     if let Some(ids) = admin_update {
         *state.admin_ids.write().await = ids;

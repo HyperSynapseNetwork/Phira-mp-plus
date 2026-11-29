@@ -111,8 +111,9 @@ pub(crate) struct ProtocolTrace {
     /// PMP44 P1 §33: 出站认证屏障激活（drain）失败次数。`SessionOutboundGate`
     /// 排空缓冲期间发送失败、或激活超时，会话 fail-closed 关闭传输。正常应趋近 0。
     pub activation_drain_failure: AtomicU64,
-    /// PMP44 P1 §33: gauge——认证屏障当前缓冲的事件数。`push_bounded` 每次
-    /// 入队/丢弃后、`activate` 排空后 `.store()` 当前值。
+    /// PMP44 P1 §33: gauge——认证屏障当前缓冲的事件数。由 `PendingGauge` 在
+    /// 条目入队时 `fetch_add`、条目移除/`Drop` 时 `fetch_sub`（并发会话不会
+    /// 互相覆盖）。
     pub auth_barrier_pending_events: AtomicU64,
     /// PMP44 P1 §33: gauge——认证屏障当前缓冲的字节粗估（`GatePending.bytes`）。
     /// 与 `auth_barrier_pending_events` 一起提供预认证缓冲的实时视图。
@@ -216,24 +217,21 @@ mod tests {
         assert!(trace.cross_session_command.load(Ordering::Relaxed) >= 1);
         trace.activation_drain_failure.fetch_add(1, Ordering::Relaxed);
         assert!(trace.activation_drain_failure.load(Ordering::Relaxed) >= 1);
+        // Gauges are process-wide and balanced by PendingGauge::drop; only
+        // assert the atomic operations are accessible (values are racy when
+        // tests run in parallel).
         trace
             .auth_barrier_pending_events
-            .store(1, Ordering::Relaxed);
-        assert!(
-            trace
-                .auth_barrier_pending_events
-                .load(Ordering::Relaxed)
-                >= 1
-        );
+            .fetch_add(1, Ordering::Relaxed);
+        trace
+            .auth_barrier_pending_events
+            .fetch_sub(1, Ordering::Relaxed);
         trace
             .auth_barrier_pending_bytes
-            .store(1, Ordering::Relaxed);
-        assert!(
-            trace
-                .auth_barrier_pending_bytes
-                .load(Ordering::Relaxed)
-                >= 1
-        );
+            .fetch_add(1, Ordering::Relaxed);
+        trace
+            .auth_barrier_pending_bytes
+            .fetch_sub(1, Ordering::Relaxed);
         trace.snapshot_duplicate_event.fetch_add(1, Ordering::Relaxed);
         assert!(trace.snapshot_duplicate_event.load(Ordering::Relaxed) >= 1);
         // PMP45 P0-J: 不确定终端（提交后无响应）计数器可读可自增。

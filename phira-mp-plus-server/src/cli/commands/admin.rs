@@ -82,7 +82,19 @@ impl CliHandler {
         // 先试试当 IP 处理
         if let Ok(ip) = args[0].parse::<std::net::IpAddr>() {
             match self.state.ban_manager.ban_ip(ip, &reason).await {
-                Ok(()) => self.out(format!("  {} IP {} 已封禁", c::green("✓"), ip)),
+                Ok(()) => {
+                    let kicked = self.state.disconnect_ip_banned(ip, &reason).await;
+                    if kicked > 0 {
+                        self.out(format!(
+                            "  {} IP {} 已封禁，已断开 {} 个会话",
+                            c::green("✓"),
+                            ip,
+                            kicked
+                        ));
+                    } else {
+                        self.out(format!("  {} IP {} 已封禁", c::green("✓"), ip));
+                    }
+                }
                 Err(e) => self.out(format!("  {} {}", c::red("✗"), e)),
             }
             return;
@@ -98,9 +110,17 @@ impl CliHandler {
         };
         let crate::db::DbManager::Pg(pool) = &self.state.db_manager;
         let count = self.state.ban_manager.ban_user_ips(uid, &reason, pool).await;
+        let disconnected = if count > 0 {
+            self.state.disconnect_banned_user(uid, &reason).await
+        } else {
+            false
+        };
         self.out(format!(
-            "  {} 用户 #{} 名下 {} 个 IP 已封禁",
-            c::green("✓"), uid, count
+            "  {} 用户 #{} 名下 {} 个 IP 已封禁{}",
+            c::green("✓"),
+            uid,
+            count,
+            if disconnected { "，在线会话已断开" } else { "" }
         ));
     }
 

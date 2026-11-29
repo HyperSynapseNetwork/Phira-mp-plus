@@ -44,6 +44,11 @@ pub struct User {
     pub admin_cli_pending: Mutex<Option<String>>,
     /// 用户确认加入进行中游戏的房间 ID（第一次请求时设置，第二次直接加入）。
     pub join_pending_game: RwLock<Option<String>>,
+    /// Per-user command rate limiter. Kept on the User (not the Session) so a
+    /// reconnect cannot reset the limits.
+    pub cmd_limiter: crate::rate_limiter::CommandRateLimiter,
+    /// Touches/Judges frame + point budget (also survives reconnects).
+    pub telemetry_limiter: crate::rate_limiter::TelemetryRateLimiter,
 }
 
 impl User {
@@ -70,6 +75,8 @@ impl User {
             dangle_mark: Mutex::default(),
             admin_cli_pending: Mutex::default(),
             join_pending_game: RwLock::default(),
+            cmd_limiter: crate::rate_limiter::CommandRateLimiter::new(),
+            telemetry_limiter: crate::rate_limiter::TelemetryRateLimiter::new(),
         }
     }
 
@@ -406,11 +413,17 @@ impl User {
                                 return;
                             }
 
-                            // Grace expired — abort game, remove from room.
-                            let room = self_.room.read().await.as_ref().map(Arc::clone);
+                            // Grace expired. Release the global gate before the
+                            // room-actor awaits; re-check the binding when we take
+                            // it again for the registry removal.
+                            drop(registration_guard);
+
+                            let room = {
+                                let guard = self_.room.read().await;
+                                guard.as_ref().map(Arc::clone)
+                            };
                             if let Some(room) = room {
                                 let room_id = room.id.clone();
-                                // Abort the player's game if room still exists
                                 if let Some(server) = room.server.upgrade() {
                                     let _ = server
                                         .room_commands
@@ -434,6 +447,20 @@ impl User {
                                         None,
                                     )
                                     .await;
+                            }
+
+                            let registration_guard =
+                                self_.server.user_registration_gate.lock().await;
+                            let still_current = self_
+                                .binding
+                                .read()
+                                .await
+                                .session
+                                .as_ref()
+                                .and_then(Weak::upgrade)
+                                .is_some_and(|session| session.id == disconnected_session_id);
+                            if !still_current {
+                                return;
                             }
                             let mut users = self_.server.users.write().await;
                             if users
@@ -485,20 +512,36 @@ impl User {
                         "lost connection while playing; removing immediately (grace disabled)"
                     );
                     let room_id = room.id.clone();
+                    drop(registration_guard);
                     let _ = self
                         .server
                         .room_commands
                         .remove_user(&self.server, &room_id.to_string(), self.id, None, None)
                         .await;
-                    let mut users = self.server.users.write().await;
-                    if users
-                        .get(&self.id)
-                        .is_some_and(|current| Arc::ptr_eq(current, &self))
-                    {
-                        users.remove(&self.id);
+                    let registration_guard = if self.id >= 0 {
+                        Some(self.server.user_registration_gate.lock().await)
+                    } else {
+                        None
+                    };
+                    let still_current = self
+                        .binding
+                        .read()
+                        .await
+                        .session
+                        .as_ref()
+                        .and_then(Weak::upgrade)
+                        .is_some_and(|session| session.id == disconnected_session_id);
+                    if still_current {
+                        let mut users = self.server.users.write().await;
+                        if users
+                            .get(&self.id)
+                            .is_some_and(|current| Arc::ptr_eq(current, &self))
+                        {
+                            users.remove(&self.id);
+                        }
+                        drop(users);
+                        self.server.note_user_offline().await;
                     }
-                    drop(users);
-                    self.server.note_user_offline().await;
                     drop(registration_guard);
 
                     self.server
@@ -570,62 +613,120 @@ impl User {
         let grace_secs = self.server.config.idle.dangle_grace_secs.max(5);
         crate::supervisor_actor::spawn_named(format!("dangle-grace-{}", self.id), async move {
             time::sleep(Duration::from_secs(grace_secs)).await;
-            let Some(self_) = weak_self.upgrade() else {
-                return;
-            };
-            let registration_guard = self_.server.user_registration_gate.lock().await;
-            let expired = {
-                let mut current = self_.dangle_mark.lock().await;
-                if current
-                    .as_ref()
-                    .is_some_and(|mark| Arc::ptr_eq(mark, &dangle_mark))
-                {
-                    current.take();
-                    true
-                } else {
-                    false
-                }
-            };
-            if !expired {
-                return;
-            }
-
-            let room = self_.room.read().await.as_ref().map(Arc::clone);
-            if let Some(room) = room {
-                let room_id = room.id.clone();
-                let _ = self_
-                    .server
-                    .room_commands
-                    .remove_user(&self_.server, &room_id.to_string(), self_.id, None, None)
-                    .await;
-            }
-
-            let mut users = self_.server.users.write().await;
-            if users
-                .get(&self_.id)
-                .is_some_and(|current| Arc::ptr_eq(current, &self_))
-            {
-                users.remove(&self_.id);
-            }
-            drop(users);
-            self_.server.note_user_offline().await;
-            drop(registration_guard);
-
-            // Use the session id captured at disconnect entry (fixed), not a
-            // re-read of the (possibly-dead) weak ref.
-            if let Err(e) = self_
-                .server
-                .persistence_worker
-                .enqueue(crate::persistence::message::PersistenceEvent::UserOffline {
-                    user_id: self_.id,
-                    server_instance_id: crate::server_instance::current().to_string(),
-                    session_id: disconnected_session_id.to_string(),
-                    occurred_at: crate::db::now_ms(),
-                })
-                .await
-            {
-                warn!(user = self_.id, kind = %e.kind(), "UserOffline enqueue failed in dangle grace");
+            if let Some(user) = weak_self.upgrade() {
+                expire_dangle_grace(user, disconnected_session_id, dangle_mark).await;
             }
         });
+    }
+
+    /// Re-arm the dangle grace after a failed reconnect. Unlike [`User::dangle`]
+    /// this does not repeat the disconnect publish/persistence entry work; it
+    /// only restarts the bounded removal timer for the old session.
+    pub async fn rearm_dangle_grace(self: &Arc<Self>, disconnected_session_id: Uuid) {
+        // Serialize with reconnect finalization and only re-arm when the old
+        // session is still the bound one. If a newer reconnect took over, the
+        // user is online again and must not be scheduled for removal.
+        let registration_guard = self.server.user_registration_gate.lock().await;
+        let is_current_session = self
+            .binding
+            .read()
+            .await
+            .session
+            .as_ref()
+            .and_then(Weak::upgrade)
+            .is_some_and(|session| session.id == disconnected_session_id);
+        if !is_current_session {
+            return;
+        }
+        let dangle_mark = Arc::new(());
+        *self.dangle_mark.lock().await = Some(Arc::clone(&dangle_mark));
+        drop(registration_guard);
+        let weak_self = Arc::downgrade(self);
+        let grace_secs = self.server.config.idle.dangle_grace_secs.max(5);
+        crate::supervisor_actor::spawn_named(format!("dangle-grace-{}", self.id), async move {
+            time::sleep(Duration::from_secs(grace_secs)).await;
+            if let Some(user) = weak_self.upgrade() {
+                expire_dangle_grace(user, disconnected_session_id, dangle_mark).await;
+            }
+        });
+    }
+}
+
+/// Expire a dangle grace marker: remove the user from the room and the
+/// registration map, then persist the final offline event. Shared by the
+/// initial disconnect grace and the failed-reconnect re-arm.
+async fn expire_dangle_grace(
+    user: Arc<User>,
+    disconnected_session_id: Uuid,
+    dangle_mark: Arc<()>,
+) {
+    let registration_guard = user.server.user_registration_gate.lock().await;
+    let expired = {
+        let mut current = user.dangle_mark.lock().await;
+        if current
+            .as_ref()
+            .is_some_and(|mark| Arc::ptr_eq(mark, &dangle_mark))
+        {
+            current.take();
+            true
+        } else {
+            false
+        }
+    };
+    if !expired {
+        return;
+    }
+    drop(registration_guard);
+
+    let room = {
+        let guard = user.room.read().await;
+        guard.as_ref().map(Arc::clone)
+    };
+    if let Some(room) = room {
+        let room_id = room.id.clone();
+        let _ = user
+            .server
+            .room_commands
+            .remove_user(&user.server, &room_id.to_string(), user.id, None, None)
+            .await;
+    }
+
+    let registration_guard = user.server.user_registration_gate.lock().await;
+    let still_current = user
+        .binding
+        .read()
+        .await
+        .session
+        .as_ref()
+        .and_then(Weak::upgrade)
+        .is_some_and(|session| session.id == disconnected_session_id);
+    if !still_current {
+        return;
+    }
+    let mut users = user.server.users.write().await;
+    if users
+        .get(&user.id)
+        .is_some_and(|current| Arc::ptr_eq(current, &user))
+    {
+        users.remove(&user.id);
+    }
+    drop(users);
+    user.server.note_user_offline().await;
+    drop(registration_guard);
+
+    // Use the session id captured at disconnect entry (fixed), not a re-read
+    // of the (possibly-dead) weak ref.
+    if let Err(e) = user
+        .server
+        .persistence_worker
+        .enqueue(crate::persistence::message::PersistenceEvent::UserOffline {
+            user_id: user.id,
+            server_instance_id: crate::server_instance::current().to_string(),
+            session_id: disconnected_session_id.to_string(),
+            occurred_at: crate::db::now_ms(),
+        })
+        .await
+    {
+        warn!(user = user.id, kind = %e.kind(), "UserOffline enqueue failed in dangle grace");
     }
 }

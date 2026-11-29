@@ -204,10 +204,17 @@ impl BinaryData for bool {
 
 impl BinaryData for f32 {
     fn read_binary(r: &mut BinaryReader<'_>) -> Result<Self> {
-        Ok(LE::read_f32(r.take(4)?))
+        let value = LE::read_f32(r.take(4)?);
+        if !value.is_finite() {
+            return Err(anyhow!("non-finite f32 in wire packet"));
+        }
+        Ok(value)
     }
 
     fn write_binary(&self, w: &mut BinaryWriter<'_>) -> Result<()> {
+        if !self.is_finite() {
+            return Err(anyhow!("non-finite f32 in wire packet"));
+        }
         w.0.extend_from_slice(&self.to_le_bytes());
         Ok(())
     }
@@ -215,10 +222,17 @@ impl BinaryData for f32 {
 
 impl BinaryData for f64 {
     fn read_binary(r: &mut BinaryReader<'_>) -> Result<Self> {
-        Ok(LE::read_f64(r.take(8)?))
+        let value = LE::read_f64(r.take(8)?);
+        if !value.is_finite() {
+            return Err(anyhow!("non-finite f64 in wire packet"));
+        }
+        Ok(value)
     }
 
     fn write_binary(&self, w: &mut BinaryWriter<'_>) -> Result<()> {
+        if !self.is_finite() {
+            return Err(anyhow!("non-finite f64 in wire packet"));
+        }
         w.0.extend_from_slice(&self.to_le_bytes());
         Ok(())
     }
@@ -227,7 +241,10 @@ impl BinaryData for f64 {
 impl BinaryData for String {
     fn read_binary(r: &mut BinaryReader<'_>) -> Result<Self> {
         let len = r.uleb()? as usize;
-        Ok(String::from_utf8_lossy(r.take(len)?).into_owned())
+        let bytes = r.take(len)?;
+        std::str::from_utf8(bytes)
+            .map(str::to_owned)
+            .map_err(|err| anyhow!("invalid utf-8 string: {err}"))
     }
 
     fn write_binary(&self, w: &mut BinaryWriter<'_>) -> Result<()> {
@@ -376,54 +393,94 @@ impl BinaryData for Number {
     }
 }
 
+const MAX_JSON_DEPTH: usize = 64;
+const MAX_JSON_CONTAINER_LEN: usize = 4096;
+
+fn read_value(r: &mut BinaryReader<'_>, depth: usize) -> Result<Value> {
+    if depth > MAX_JSON_DEPTH {
+        return Err(anyhow!("json value nesting too deep"));
+    }
+    match u8::read_binary(r)? {
+        0 => Ok(Value::Null),
+        1 => Ok(Value::Bool(bool::read_binary(r)?)),
+        2 => Ok(Value::Number(Number::read_binary(r)?)),
+        3 => Ok(Value::String(String::read_binary(r)?)),
+        4 => {
+            let size = r.uleb()? as usize;
+            if size > MAX_JSON_CONTAINER_LEN {
+                return Err(anyhow!("json array too large"));
+            }
+            let mut items = Vec::with_capacity(size.min(64));
+            for _ in 0..size {
+                items.push(read_value(r, depth + 1)?);
+            }
+            Ok(Value::Array(items))
+        }
+        5 => {
+            let size = r.uleb()? as usize;
+            if size > MAX_JSON_CONTAINER_LEN {
+                return Err(anyhow!("json object too large"));
+            }
+            let mut map = serde_json::Map::new();
+            for _ in 0..size {
+                let key = String::read_binary(r)?;
+                map.insert(key, read_value(r, depth + 1)?);
+            }
+            Ok(Value::Object(map))
+        }
+        _ => Err(anyhow!("invalid json value type")),
+    }
+}
+
+fn write_value(value: &Value, w: &mut BinaryWriter<'_>, depth: usize) -> Result<()> {
+    if depth > MAX_JSON_DEPTH {
+        return Err(anyhow!("json value nesting too deep"));
+    }
+    match value {
+        Value::Null => 0u8.write_binary(w)?,
+        Value::Bool(f) => {
+            1u8.write_binary(w)?;
+            f.write_binary(w)?;
+        }
+        Value::Number(n) => {
+            2u8.write_binary(w)?;
+            n.write_binary(w)?;
+        }
+        Value::String(n) => {
+            3u8.write_binary(w)?;
+            n.write_binary(w)?;
+        }
+        Value::Array(vec) => {
+            if vec.len() > MAX_JSON_CONTAINER_LEN {
+                return Err(anyhow!("json array too large"));
+            }
+            4u8.write_binary(w)?;
+            w.uleb(vec.len() as u64)?;
+            for item in vec {
+                write_value(item, w, depth + 1)?;
+            }
+        }
+        Value::Object(map) => {
+            if map.len() > MAX_JSON_CONTAINER_LEN {
+                return Err(anyhow!("json object too large"));
+            }
+            5u8.write_binary(w)?;
+            w.uleb(map.len() as u64)?;
+            for (k, v) in map {
+                k.write_binary(w)?;
+                write_value(v, w, depth + 1)?;
+            }
+        }
+    }
+    Ok(())
+}
+
 impl BinaryData for Value {
     fn read_binary(r: &mut BinaryReader<'_>) -> Result<Self> {
-        match u8::read_binary(r)? {
-            0 => Ok(Value::Null),
-            1 => Ok(Value::Bool(bool::read_binary(r)?)),
-            2 => Ok(Value::Number(Number::read_binary(r)?)),
-            3 => Ok(Value::String(String::read_binary(r)?)),
-            4 => Ok(Value::Array(Vec::read_binary(r)?)),
-            5 => {
-                let size = r.uleb()?;
-                let mut map = serde_json::Map::new();
-                for _ in 0..size {
-                    map.insert(String::read_binary(r)?, Value::read_binary(r)?);
-                }
-                Ok(Value::Object(map))
-            }
-            _ => Err(anyhow!("invalid json value type")),
-        }
+        read_value(r, 0)
     }
 
     fn write_binary(&self, w: &mut BinaryWriter<'_>) -> Result<()> {
-        match self {
-            Value::Null => 0u8.write_binary(w)?,
-            Value::Bool(f) => {
-                1u8.write_binary(w)?;
-                f.write_binary(w)?;
-            }
-            Value::Number(n) => {
-                2u8.write_binary(w)?;
-                n.write_binary(w)?;
-            }
-            Value::String(n) => {
-                3u8.write_binary(w)?;
-                n.write_binary(w)?;
-            }
-            Value::Array(vec) => {
-                4u8.write_binary(w)?;
-                vec.write_binary(w)?;
-            }
-            Value::Object(map) => {
-                5u8.write_binary(w)?;
-                w.uleb(map.len() as u64)?;
-                for (k, v) in map.iter() {
-                    k.write_binary(w)?;
-                    v.write_binary(w)?;
-                }
-            }
-        };
-        Ok(())
+        write_value(self, w, 0)
     }
 }

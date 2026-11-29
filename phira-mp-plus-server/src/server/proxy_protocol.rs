@@ -557,6 +557,19 @@ fn parse_v2_body(data: &[u8]) -> Result<Option<(ProxyHeader, usize)>, String> {
     Ok(Some((header, total)))
 }
 
+/// Normalize IPv4-mapped IPv6 addresses (`::ffff:1.2.3.4`) to plain IPv4 so
+/// ban lists and CIDR checks compare the same family regardless of how the
+/// listener/PROXY header reported the peer.
+pub fn canonicalize_ip(ip: IpAddr) -> IpAddr {
+    match ip {
+        IpAddr::V6(v6) => v6
+            .to_ipv4_mapped()
+            .map(IpAddr::V4)
+            .unwrap_or(IpAddr::V6(v6)),
+        v4 => v4,
+    }
+}
+
 /// Check whether a single IP belongs to a single CIDR.
 fn ip_matches_single_cidr(ip: &IpAddr, cidr: &str) -> bool {
     let (net_str, pre_str) = match cidr.split_once('/') {
@@ -573,17 +586,19 @@ fn ip_matches_single_cidr(ip: &IpAddr, cidr: &str) -> bool {
         Ok(ip) => ip,
         Err(_) => return false,
     };
+    let ip = canonicalize_ip(*ip);
+    let network = canonicalize_ip(network);
 
     match (ip, network) {
         (IpAddr::V4(ip), IpAddr::V4(net)) => {
             let shift = 32u32.saturating_sub(prefix as u32);
             let mask = u32::MAX.checked_shl(shift).unwrap_or(0);
-            (u32::from(*ip) & mask) == (u32::from(net) & mask)
+            (u32::from(ip) & mask) == (u32::from(net) & mask)
         }
         (IpAddr::V6(ip), IpAddr::V6(net)) => {
             let shift = 128u32.saturating_sub(prefix as u32);
             let mask = u128::MAX.checked_shl(shift).unwrap_or(0);
-            (u128::from(*ip) & mask) == (u128::from(net) & mask)
+            (u128::from(ip) & mask) == (u128::from(net) & mask)
         }
         _ => false, // address family mismatch
     }
@@ -594,6 +609,15 @@ fn ip_matches_single_cidr(ip: &IpAddr, cidr: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn canonicalizes_ipv4_mapped_addresses() {
+        let mapped: IpAddr = "::ffff:192.0.2.1".parse().unwrap();
+        let expected: IpAddr = "192.0.2.1".parse().unwrap();
+        assert_eq!(canonicalize_ip(mapped), expected);
+        let native: IpAddr = "2001:db8::1".parse().unwrap();
+        assert_eq!(canonicalize_ip(native), native);
+    }
 
     // ── v1 parse (stateless) ────────────────────────────────────────
 
