@@ -3182,6 +3182,10 @@ impl Session {
             }),
         )
         .await?;
+        // Tighten the inbound frame cap until authentication reaches Active.
+        // The default 2 MiB is only for the very first handshake frame; an
+        // unauthenticated peer may not push large frames after that.
+        stream.set_max_frame_bytes(16 * 1024);
         let monitor_task_handle = tokio::spawn({
             let server_clone = Arc::clone(&server_clone);
             async move {
@@ -3254,6 +3258,8 @@ impl Session {
     /// sessions 表。使用 `notify_one`（存储一个 permit），避免 accept 检查
     /// `active` 与等待之间的丢失唤醒。
     pub(crate) fn mark_active(&self) {
+        // Authenticated sessions may receive larger telemetry/command frames.
+        self.stream.set_max_frame_bytes(2 * 1024 * 1024);
         let _ = self.active.set(());
         self.activation_state.store(1, Ordering::Release);
         self.active_notify.notify_one();

@@ -31,6 +31,7 @@ mod stream_impl {
     use anyhow::{anyhow, bail, Error, Result};
     use argon2::{password_hash::SaltString, Argon2, PasswordHasher};
     use std::{future::Future, marker::PhantomData, sync::Arc, time::Duration};
+    use std::sync::atomic::{AtomicUsize, Ordering};
     use tokio::{
         io::{AsyncReadExt, AsyncWriteExt},
         net::TcpStream,
@@ -108,6 +109,10 @@ mod stream_impl {
         version: u8,
 
         send_tx: Arc<StreamSender<S>>,
+
+        /// Per-connection inbound frame cap. The server lowers this to 16 KiB
+        /// until authentication completes, then raises it for normal traffic.
+        frame_limit: Arc<AtomicUsize>,
 
         send_task_handle: JoinHandle<()>,
         recv_task_handle: JoinHandle<Result<()>>,
@@ -211,6 +216,8 @@ mod stream_impl {
                 }
             });
 
+            let frame_limit = Arc::new(AtomicUsize::new(2 * 1024 * 1024));
+            let recv_frame_limit = Arc::clone(&frame_limit);
             let recv_task_handle = tokio::spawn({
                 #[allow(clippy::read_zero_byte_vec)]
                 async move {
@@ -229,7 +236,8 @@ mod stream_impl {
                                 bail!("invalid length");
                             }
                         }
-                        if len > 2 * 1024 * 1024 {
+                        let limit = recv_frame_limit.load(Ordering::Relaxed);
+                        if len as usize > limit {
                             bail!("data packet too large");
                         }
                         let len = len as usize;
@@ -260,6 +268,8 @@ mod stream_impl {
 
                 send_tx,
 
+                frame_limit,
+
                 send_task_handle,
                 recv_task_handle,
                 handler_task_handle,
@@ -270,6 +280,13 @@ mod stream_impl {
 
         pub fn version(&self) -> u8 {
             self.version
+        }
+
+        /// Set the inbound frame cap. The server lowers this to 16 KiB before
+        /// authentication completes and raises it again once the session is
+        /// Active. Values below 1 KiB are clamped.
+        pub fn set_max_frame_bytes(&self, limit: usize) {
+            self.frame_limit.store(limit.max(1024), Ordering::Relaxed);
         }
 
         pub async fn send(&self, payload: S) -> Result<()> {
