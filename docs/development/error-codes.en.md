@@ -43,7 +43,7 @@
 | `plugin disable <name>` | Disable a plugin |
 | `plugin reload [name]` | Reload all or specific plugin |
 | `plugin remove <name>` | Unregister plugin (keep files) |
-| `plugin purge <name>` | Delete plugin files + data |
+| `plugin remove <name> -y` | Delete plugin files + extension data |
 
 ### Runtime Diagnostics
 

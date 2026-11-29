@@ -69,6 +69,12 @@
 | [tracing](https://docs.rs/tracing/) | 日志与诊断 |
 | [serde_yaml](https://docs.rs/serde_yaml/) | YAML 配置解析 |
 
+## 部署配置器
+
+`./install.sh` 交互式生成 `server_config.yml`（可选 systemd unit），支持
+`--print-config` 预览与 `--non-interactive` 无人值守；每个选项见
+[docs/deploy-configurator.md](docs/deploy-configurator.md)。
+
 ## 快速开始
 
 ### 下载发行版（推荐）
@@ -206,7 +212,7 @@ phira-mp-plus-server [OPTIONS]
   -l, --log-file <NAME>      日志文件基础名称 [默认: "phira-mp-plus"]
   -m, --monitor <IDS>...     覆盖允许旁观的用户 ID
       --http-port <PORT>     覆盖 HTTP/SSE 端口（内置默认 12347）
-      --proxy-port <PORT>    覆盖可信 X-Forwarded-For 兼容监听端口（内置默认 0）
+      --trusted-forwarded-http-port <PORT>  可信 X-Forwarded-For 兼容监听端口（内置默认 0）
       --no-cli               禁用交互式管理控制台
   -c, --config <FILE>        YAML 配置文件路径 [默认: "server_config.yml"]
   -h, --help                 显示帮助

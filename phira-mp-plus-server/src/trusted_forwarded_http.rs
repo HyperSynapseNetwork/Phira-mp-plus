@@ -7,7 +7,7 @@
 //! # Architecture
 //! - **Direct port** (default 12346 / `--port`): No middleware — the TCP
 //!   peer address is authoritative.
-//! - **Trusted proxy port** (default 0 / `--proxy-port`, e.g. 12344): The
+//! - **Trusted proxy port** (default 0 / `--trusted-forwarded-http-port`, e.g. 12344): The
 //!   [`TrustForwardedForLayer`] is applied so that `X-Forwarded-For` headers
 //!   from the reverse proxy are trusted.
 

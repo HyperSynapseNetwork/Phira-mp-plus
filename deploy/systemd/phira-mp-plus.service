@@ -42,13 +42,12 @@ ProtectKernelModules=true
 ProtectKernelLogs=true
 ProtectControlGroups=true
 LockPersonality=true
-MemoryDenyWriteExecute=true
 PrivateDevices=true
 SystemCallArchitectures=native
 SystemCallFilter=@system-service
 
 # Read-only paths (except data/plugins)
-ReadWritePaths=/var/lib/pmp/data /var/lib/pmp/plugins
+ReadWritePaths=/var/lib/pmp/data /var/lib/pmp/plugins /var/lib/pmp/log
 
 # Restart policy
 Restart=on-failure

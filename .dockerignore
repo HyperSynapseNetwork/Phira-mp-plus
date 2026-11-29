@@ -1,0 +1,13 @@
+target/
+**/target/
+.git/
+.gitignore
+.github/
+docs/
+log/
+data/
+plugins/
+*.md
+!README.md
+deploy/
+recovery/
