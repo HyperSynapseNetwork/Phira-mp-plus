@@ -569,7 +569,13 @@ pub struct PhiraRetryClient {
 
 impl PhiraRetryClient {
     pub fn new(policy: PhiraHttpPolicy) -> Result<Self> {
-        let client = reqwest::Client::builder().timeout(policy.timeout).build()?;
+        let client = reqwest::Client::builder()
+            .timeout(policy.timeout)
+            .connect_timeout(Duration::from_secs(5))
+            // Never follow redirects blindly: an upstream/CDN response must not
+            // be able to redirect the server to an internal/private address.
+            .redirect(reqwest::redirect::Policy::none())
+            .build()?;
         let circuit_breaker = PhiraCircuitBreaker::new(policy.circuit_breaker.clone());
         Ok(Self {
             client,
@@ -777,6 +783,22 @@ impl PhiraRetryClient {
         .ok()
     }
 
+    /// Read a response body with a hard byte cap. `Response::bytes()` buffers
+    /// the entire body, so a server that ignores Range and returns the whole
+    /// .phira file could OOM the process.
+    async fn read_body_limited(resp: reqwest::Response, max: usize) -> Option<Vec<u8>> {
+        let mut body = Vec::new();
+        let mut resp = resp;
+        while let Some(chunk) = resp.chunk().await.ok()? {
+            if body.len().saturating_add(chunk.len()) > max {
+                tracing::warn!(max, received = body.len(), "HTTP body exceeds safety cap");
+                return None;
+            }
+            body.extend_from_slice(&chunk);
+        }
+        Some(body)
+    }
+
     /// Fetch chart duration by downloading just the audio file from the
     /// .phira zip via HTTP Range requests and probing it with lofty
     /// (MP3/FLAC/WAV/OGG). Returns seconds, or None if unavailable.
@@ -804,7 +826,7 @@ impl PhiraRetryClient {
             .and_then(|v| v.to_str().ok())
             .and_then(|s| s.rsplit('/').next())
             .and_then(|s| s.parse::<u64>().ok());
-        let tail = tail_resp.bytes().await.ok()?;
+        let tail = Self::read_body_limited(tail_resp, 1024 * 1024).await?;
         tracing::debug!(file_url, tail_status, tail_len = tail.len(), "chart_duration: tail downloaded");
 
         // 2. Find EOCD signature (PK\x05\x06) from the end
@@ -830,7 +852,7 @@ impl PhiraRetryClient {
             .await
             .ok()?;
         let central_status = central_resp.status().as_u16();
-        let central_bytes = central_resp.bytes().await.ok()?;
+        let central_bytes = Self::read_body_limited(central_resp, 8 * 1024 * 1024).await?;
         // Range 被忽略（200 全文件）时裁出中央目录区段再遍历
         let central_end = central_offset.checked_add(central_size)?;
         let central: &[u8] =
@@ -911,10 +933,18 @@ impl PhiraRetryClient {
             }
         };
         let audio_status = resp.status().as_u16();
-        let raw = match resp.bytes().await {
-            Ok(b) => b,
-            Err(e) => {
-                tracing::debug!(file_url, %e, "chart_duration: audio download bytes failed");
+        let raw = match Self::read_body_limited(
+            resp,
+            MAX_CHART_AUDIO_BYTES + 4 * 1024 * 1024,
+        )
+        .await
+        {
+            Some(body) => body,
+            None => {
+                tracing::debug!(
+                    file_url,
+                    "chart_duration: audio download exceeded safety cap or failed"
+                );
                 return None;
             }
         };
