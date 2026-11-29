@@ -2145,10 +2145,15 @@ impl Session {
                                     format!("room-monitor-visit-{}", user.id),
                                     async move {
                                         if let Some(mon) = srv.get_room_monitor().await {
-                                            mon.stream
-                                                .send(ServerCommand::UserVisit(user.id))
-                                                .await
-                                                .ok();
+                                            // Route through the monitor's
+                                            // outbound gate: a mid-handshake
+                                            // monitor must not receive UserVisit
+                                            // before its Authenticate(Ok).
+                                            mon.try_send(
+                                                ServerCommand::UserVisit(user.id),
+                                                None,
+                                            )
+                                            .await;
                                         }
                                     },
                                 );

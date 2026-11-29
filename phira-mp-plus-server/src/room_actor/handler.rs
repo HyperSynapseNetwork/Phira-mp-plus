@@ -297,6 +297,7 @@ async fn save_round_history(
     for (uid, rec) in &results {
         play_results.push(crate::room::PlayResult {
             user_id: *uid,
+            record_id: rec.id,
             user_name: users_map
                 .get(uid)
                 .cloned()
@@ -318,6 +319,7 @@ async fn save_round_history(
         if !results.contains_key(uid) {
             play_results.push(crate::room::PlayResult {
                 user_id: *uid,
+                record_id: 0,
                 user_name: users_map
                     .get(uid)
                     .cloned()
@@ -430,6 +432,12 @@ async fn check_all_ready(
         } => {
             // 只算玩家（非观战）——观战无需准备，不应阻塞开赛。
             let total: Vec<_> = lc.users().await;
+            // A normal room must have at least one player. An empty player set
+            // makes `all(started)` vacuously true and must never open a round.
+            if total.is_empty() {
+                debug!(room = %lc.room().id, "cannot start: no players in room");
+                return ReadyCheckOutcome::Waiting;
+            }
             let ready_count = total.iter().filter(|it| started.contains(&it.id)).count();
             if ready_count < total.len() {
                 debug!(
@@ -442,7 +450,6 @@ async fn check_all_ready(
             if *admin_started || total.iter().all(|it| started.contains(&it.id)) {
                 // All ready — transition to Playing
                 let prev_ready_countdown = as_.state.ready_countdown_started_at.take();
-                let prev_admin_pending = as_.state.control.admin_start_pending;
                 if *admin_started {
                     // Finish admin start
                     as_.state.control.admin_start_pending = false;
@@ -519,7 +526,11 @@ async fn check_all_ready(
                             *admin_started = false;
                         }
                         as_.state.round.round_id = None;
-                        as_.state.control.admin_start_pending = prev_admin_pending;
+                        // A failed open_round must not leave a pending admin
+                        // start behind: the room has been forced back to
+                        // WaitForReady with admin_started=false, so keeping the
+                        // flag true would brick the next start attempt.
+                        as_.state.control.admin_start_pending = false;
                         as_.state.ready_countdown_started_at = prev_ready_countdown;
                         lc.room()
                             .send_system_msg_simple("game-start-failed-retry")
@@ -697,6 +708,9 @@ async fn check_all_ready(
                 as_.state.chart_duration = None;
                 as_.state.playing_started_at = None;
                 as_.state.progress_subscribers.clear();
+                // Safety net: leaving Playing must always clear a stale pending
+                // admin start, regardless of which path ended the round.
+                as_.state.control.admin_start_pending = false;
                 as_.state.lifecycle = InternalRoomState::SelectChart;
                 if as_.state.control.cycle
                     && !as_.state.control.system_host
@@ -915,6 +929,24 @@ pub(super) async fn force_start_playing(
         room_id: lc.room().id.to_string(),
     })
     .await;
+
+    // If every player was unready (all aborted), end the round immediately so a
+    // direct caller cannot leave the room stuck in Playing until the timeout.
+    let all_aborted = match &state.lifecycle {
+        InternalRoomState::Playing { results, aborted } => {
+            let users = lc.users().await;
+            !users.is_empty()
+                && users
+                    .iter()
+                    .all(|u| results.contains_key(&u.id) || aborted.contains(&u.id))
+        }
+        _ => false,
+    };
+    if all_aborted {
+        // No display-name map is available on this path; aborted records are
+        // name-less but the room transitions correctly.
+        force_end_playing(lc, state, &std::collections::HashMap::new()).await;
+    }
 }
 
 /// End the playing phase due to timeout. Unfinished players are marked aborted,
@@ -922,6 +954,7 @@ pub(super) async fn force_start_playing(
 pub(super) async fn force_end_playing(
     lc: &dyn RoomLifecycle,
     state: &mut crate::room_actor::actor::RoomState,
+    display_names: &std::collections::HashMap<i32, String>,
 ) {
     if !matches!(state.lifecycle, InternalRoomState::Playing { .. }) {
         return;
@@ -957,13 +990,14 @@ pub(super) async fn force_end_playing(
     if all_done {
         // Save round history directly
         if let InternalRoomState::Playing { .. } = &state.lifecycle {
+            let round_uuid = state.round.round_id;
             let completed_round = save_round_history(
                 lc,
                 &mut state.lifecycle,
                 &mut state.round.round_id,
                 state.chart,
                 state.chart_name.as_deref(),
-                &std::collections::HashMap::new(), // display_names not available here
+                display_names,
             )
             .await;
             if let Some(round) = &completed_round {
@@ -972,6 +1006,21 @@ pub(super) async fn force_end_playing(
                     round: crate::room::protocol_round(round),
                 })
                 .await;
+            }
+            // RoundComplete parity with the normal end path.
+            if let Some(pm) = &lc.room().plugin_manager {
+                pm.dispatch_event(PluginEvent::RoundComplete {
+                    room_id: lc.room().id.to_string(),
+                    chart_id: state.chart.unwrap_or(0),
+                    chart_name: state.chart_name.clone().unwrap_or_default(),
+                })
+                .await;
+            }
+            if let Some(round_uuid) = round_uuid {
+                lc.publish_runtime_event(crate::event_bus::MpEvent::RoundCompleted {
+                    room_id: lc.room().id.clone(),
+                    round_id: round_uuid.to_string(),
+                });
             }
         }
         // Round close is now part of the atomic commit_round_completed
@@ -985,6 +1034,47 @@ pub(super) async fn force_end_playing(
         state.progress_subscribers.clear();
         lc.send_msg(Message::GameEnd).await;
         state.lifecycle = InternalRoomState::SelectChart;
+        state.control.admin_start_pending = false;
+        if state.control.cycle
+            && !state.control.system_host
+            && !state.control.tournament
+        {
+            debug!(room = lc.room().id.to_string(), "cycling");
+            let users = lc.users().await;
+            let host_id = state.control.host_id;
+            let new_host = {
+                if users.is_empty() {
+                    None
+                } else {
+                    let index = users
+                        .iter()
+                        .position(|it| Some(it.id) == host_id)
+                        .map(|it| (it + 1) % users.len())
+                        .unwrap_or_default();
+                    users.into_iter().nth(index)
+                }
+            };
+            if let Some(new_host) = new_host {
+                let old_id = state.control.host_id;
+                state.control.host_id = Some(new_host.id);
+                state.control.system_host = false;
+                lc.send_msg(Message::NewHost { user: new_host.id }).await;
+                if let Some(old_uid) = old_id {
+                    if let Some(old) = lc.users().await.iter().find(|u| u.id == old_uid) {
+                        old.try_send(ServerCommand::ChangeHost(false), room_seq(lc))
+                            .await;
+                    }
+                }
+                new_host
+                    .try_send(ServerCommand::ChangeHost(true), room_seq(lc))
+                    .await;
+                lc.publish_update(PartialRoomData {
+                    host: Some(new_host.id),
+                    ..Default::default()
+                })
+                .await;
+            }
+        }
         broadcast_state_change(lc, &state.lifecycle, state.chart).await;
     }
 }
@@ -1137,15 +1227,22 @@ impl RoomCommandHandler {
                 room_id, target_id, ..
             } => {
                 let as_ = ctx.expect_actor_state();
-                // PMP46 Blocker 2: 权威状态变更前递增序号（audit §7.5）。
-                let _seq = bump_room_seq(lc, &mut as_.state).await;
                 // Find the target user (if any) and get display name from actor_state
                 let (_host_id, host_name, system_host) = match target_id {
                     Some(uid) => {
-                        let fallback_name = {
-                            let users = lc.users().await;
-                            users.iter().find(|u| u.id == *uid).map(|u| u.name.clone())
-                        };
+                        // Refuse to promote a non-member: that would leave an
+                        // orphan host id that no connection owns.
+                        let users = lc.users().await;
+                        if !users.iter().any(|u| u.id == *uid) {
+                            return err("target is not a room member");
+                        }
+                        // Only advance the room sequence once the command is
+                        // certain to commit.
+                        let _seq = bump_room_seq(lc, &mut as_.state).await;
+                        let fallback_name = users
+                            .iter()
+                            .find(|u| u.id == *uid)
+                            .map(|u| u.name.clone());
                         let name = as_
                             .display_names
                             .get(uid)
@@ -1198,6 +1295,7 @@ impl RoomCommandHandler {
                         (Some(*uid), name, false)
                     }
                     None => {
+                        let _seq = bump_room_seq(lc, &mut as_.state).await;
                         lc.room().send_system_msg_simple("host-set-to-system").await;
                         // Notify old host
                         if let Some(old_uid) = as_.state.control.host_id {
@@ -1256,6 +1354,7 @@ impl RoomCommandHandler {
                     .await;
                 for user in lc.users().await {
                     *user.room.write().await = None;
+                    crate::internal_hooks::playtime_room_leave(user.id, lc.server_state());
                     user.try_send(ServerCommand::LeaveRoom(Ok(())), room_seq(lc))
                         .await;
                     lc.publish_room_event(RoomEvent::LeaveRoom {
@@ -1270,6 +1369,16 @@ impl RoomCommandHandler {
                         .try_send(ServerCommand::LeaveRoom(Ok(())), room_seq(lc))
                         .await;
                 }
+                {
+                    // Clear authoritative actor state before the room is removed
+                    // so a stale Arc<Room> cannot expose residual members.
+                    let as_ = ctx.expect_actor_state();
+                    as_.player_data.clear();
+                    as_.display_names.clear();
+                    as_.state.members.users.clear();
+                    as_.state.members.monitors.clear();
+                    as_.state.progress_subscribers.clear();
+                }
                 lc.remove_room(&lc.room().id).await;
                 lc.dispatch_plugin_event(PluginEvent::RoomModify {
                     user_id: 0,
@@ -1283,7 +1392,9 @@ impl RoomCommandHandler {
             }
 
             RoomActorCommand::KickUser {
-                room_id, target_id, ..
+                room_id,
+                target_id,
+                ..
             } => {
                 let users = lc.users().await;
                 let monitors = lc.monitors().await;
@@ -1313,15 +1424,17 @@ impl RoomCommandHandler {
                     lc.on_user_leave(&user).await && !lc.room().control_snapshot().persistent_empty;
                 user.try_send(ServerCommand::LeaveRoom(Ok(())), room_seq(lc))
                     .await;
-                if should_drop {
-                    lc.remove_room(&lc.room().id).await;
-                }
                 if !was_monitor {
+                    // Publish before removing the room so monitors never see a
+                    // LeaveRoom event for a room that no longer exists.
                     lc.publish_room_event(RoomEvent::LeaveRoom {
                         room: lc.room().id.clone(),
                         user: *target_id,
                     })
                     .await;
+                }
+                if should_drop {
+                    lc.remove_room(&lc.room().id).await;
                 }
                 // Clean up cached player data and display names for the kicked user.
                 let as_ = ctx.expect_actor_state();
@@ -1374,6 +1487,13 @@ impl RoomCommandHandler {
                     data: json!({"action":"kicked"}).to_string(),
                 })
                 .await;
+                if !should_drop {
+                    // A kicked player may have been the only blocker for
+                    // starting/finishing; re-evaluate at the actor ordering point.
+                    let kick_deadline =
+                        std::time::Instant::now() + std::time::Duration::from_secs(30);
+                    let _ = check_all_ready(lc, as_, kick_deadline).await;
+                }
                 ok(RoomCommandPayload::UserKicked {
                     room_id: room_id.clone().to_string(),
                     user_id: *target_id,
@@ -1745,6 +1865,7 @@ impl RoomCommandHandler {
             RoomActorCommand::SubmitResult {
                 room_id,
                 user_id,
+                record_id,
                 score,
                 accuracy,
                 perfect,
@@ -1794,7 +1915,7 @@ impl RoomCommandHandler {
                 // PMP46 Blocker 2: 权威状态变更前递增序号（audit §7.5）。
                 let _seq = bump_room_seq(lc, &mut as_.state).await;
                 let record = crate::server::Record {
-                    id: 0,
+                    id: *record_id,
                     player: *user_id,
                     score: *score,
                     perfect: *perfect,
@@ -2169,15 +2290,26 @@ impl RoomCommandHandler {
                         let was_monitor = user.monitor.load(std::sync::atomic::Ordering::SeqCst);
                         let should_drop = lc.on_user_leave(&user).await
                             && !lc.room().control_snapshot().persistent_empty;
-                        if should_drop {
-                            lc.remove_room(&lc.room().id).await;
-                        }
                         if !was_monitor {
+                            // Publish while the room still exists; a dropped room
+                            // must not emit events that make external monitors
+                            // look up a room that no longer exists.
                             lc.publish_room_event(RoomEvent::LeaveRoom {
                                 room: lc.room().id.clone(),
                                 user: *user_id,
                             })
                             .await;
+                        }
+                        if should_drop {
+                            lc.remove_room(&lc.room().id).await;
+                            crate::internal_hooks::playtime_room_leave(*user_id, lc.server_state());
+                            // The room is gone: never run check_all_ready or any
+                            // further broadcast against a removed room.
+                            return ok(RoomCommandPayload::UserRemoved {
+                                room_id: room_id.clone().to_string(),
+                                user_id: *user_id,
+                                room_dropped: true,
+                            });
                         }
                         // Clean up cached player data and display names for the removed user,
                         // and remove from authoritative members list.

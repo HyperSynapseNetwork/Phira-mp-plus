@@ -10,6 +10,7 @@
 
 use crate::phira_client::PhiraRetryNoticeTarget;
 use crate::plugin::PluginEvent;
+use crate::room_actor::{RoomCommandDelivery, RoomCommandResult};
 use crate::session::{CommandOrigin, SessionCategory, User};
 use crate::session_auth::resolve_phira_api_endpoint_for_room;
 use crate::tl;
@@ -426,6 +427,12 @@ impl JoinCompensationGuard {
         self.committed = true;
     }
 
+    /// The mailbox reply was lost/timed out after enqueue. The actor may have
+    /// committed, so the drop guard must still issue the idempotent removal.
+    fn mark_uncertain(&mut self) {
+        self.committed = true;
+    }
+
     /// 连接映射成功（或补偿已同步完成）——撤销 Drop 补偿，避免双重补偿。
     fn disarm(&mut self) {
         self.disarmed = true;
@@ -463,21 +470,47 @@ impl Drop for JoinCompensationGuard {
                         room_origin,
                     )
                     .await;
-                if compensation.is_err() {
-                    // 补偿也失败：Ghost member 遗留——房间置 degraded，阻塞后续
-                    // Join，直到操作员 / 未来 reconcile 清空。
-                    warn!(
-                        user = user_id,
-                        room = %room_id,
-                        "drop-guard compensating remove_user failed; marking room degraded"
-                    );
-                    let _ = server
-                        .room_commands
-                        .set_degraded(&server, &room_id, true)
-                        .await;
+                if let Err(error) = compensation {
+                    // A never-committed AddUser leaves no member to remove; the
+                    // idempotent "not found" result is expected and must not
+                    // degrade the room.
+                    if !error.contains("not found") {
+                        warn!(
+                            user = user_id,
+                            room = %room_id,
+                            "drop-guard compensating remove_user failed; marking room degraded"
+                        );
+                        let _ = server
+                            .room_commands
+                            .set_degraded(&server, &room_id, true)
+                            .await;
+                    }
                 }
             },
         );
+    }
+}
+
+static JOIN_TOKEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+/// RAII reservation for a JoinRoom in progress. Clears the slot only when the
+/// token still belongs to this join, so a stale guard cannot release a newer
+/// join's reservation.
+struct JoinReservation {
+    user: Arc<User>,
+    token: u64,
+}
+
+impl Drop for JoinReservation {
+    fn drop(&mut self) {
+        let mut joining = self
+            .user
+            .joining_room
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if *joining == Some(self.token) {
+            *joining = None;
+        }
     }
 }
 
@@ -507,10 +540,27 @@ pub async fn join_room(
     }
     check_deadline!();
 
-    let mut room_guard = user.room.write().await;
-    if room_guard.is_some() {
+    // Do not hold user.room.write() across room-actor awaits: that forms an
+    // AB-BA cycle with CloseRoom/KickUser write-lock paths. Reserve the join
+    // slot instead; user.room stays None until the actor commit succeeds.
+    if user.room.read().await.is_some() {
         bail!("{}", tl!("already-in-room"));
     }
+    let token = JOIN_TOKEN.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    {
+        let mut joining = user
+            .joining_room
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if joining.is_some() {
+            bail!("join already in progress");
+        }
+        *joining = Some(token);
+    }
+    let _join_reservation = JoinReservation {
+        user: Arc::clone(&user),
+        token,
+    };
     check_deadline!();
     let room = user.server.rooms.read().await.get(&id).map(Arc::clone);
     let Some(room) = room else {
@@ -659,9 +709,10 @@ pub async fn join_room(
 
     // Route user/monitor add through mailbox for actor_state.members tracking.
     // This is the authoritative source — Room.users is derived for broadcast only.
-    user.server
+    let add_result = user
+        .server
         .room_commands
-        .add_user(
+        .add_user_typed(
             &user.server,
             &id.to_string(),
             user.id,
@@ -671,10 +722,22 @@ pub async fn join_room(
             deadline,
             origin.to_room_origin(),
         )
-        .await
-        .map_err(|e| anyhow!("{}", tr(e)))?;
-    // Actor AddUser 已提交成员——从现在起，任何提前取消都必须触发 Drop 补偿.
-    join_guard.mark_committed();
+        .await;
+    match add_result {
+        RoomCommandResult::Ok { .. } => join_guard.mark_committed(),
+        RoomCommandResult::Err {
+            delivery: RoomCommandDelivery::Uncertain,
+            error,
+        } => {
+            // The actor may or may not have committed. Mark the guard so the
+            // idempotent compensation runs on drop, then close the origin so the
+            // client reconnects.
+            join_guard.mark_uncertain();
+            origin.close_uncertain().await;
+            bail!("{}", tr(error));
+        }
+        RoomCommandResult::Err { error, .. } => bail!("{}", tr(error)),
+    }
     // NOTE: after the actor AddUser commits, `deadline`（commit）不再是预检查。
     // 后续 flush 使用 `response_deadline`（PMP45 P0-I）的 remaining-budget
     // 超时 → close_uncertain + bail（P0-D uncertain-after-commit），绝不普通
@@ -688,25 +751,35 @@ pub async fn join_room(
     );
     user.monitor.store(effective_monitor, Ordering::SeqCst);
 
+    {
+        let mut room_slot = user.room.write().await;
+        if room_slot.is_some() {
+            // A concurrent force-move/join installed a room first. Bail before
+            // disarming the compensation guard so the actor membership is
+            // rolled back on drop.
+            bail!("{}", tl!("already-in-room"));
+        }
+        *room_slot = Some(Arc::clone(&room));
+    }
+    // The actor command attached the connection and committed membership as a
+    // single serialized operation. Keep the compensation guard armed until
+    // the user-to-room binding is also installed; cancellation before this
+    // point must remove the actor membership and registry entry.
+    join_guard.disarm();
+
     // P0-I: the actor AddUser promotes the first non-monitor joiner to host
-    // WITHOUT broadcasting ChangeHost(true) (§15). Detect the promotion here so
-    // the ChangeHost(true) packet can be deferred to the post-response compat
-    // queue — never delivered before JoinRoom(Ok) and never to a new session.
+    // WITHOUT broadcasting ChangeHost(true) (§15). Run this only after the
+    // user.room slot commit: a failed commit must not leave a host behind.
+    // Cancellation from here on leaves the user joined (the guard is disarmed)
+    // and a later join/assign can still promote a host.
     let became_host = user
         .server
         .assign_room_host_if_missing(&room, &user, monitor, false)
         .await;
     tracing::debug!(user = user.id, room = %room.id, became_host, "join became_host");
 
-    *room_guard = Some(Arc::clone(&room));
-    // The actor command attached the connection and committed membership as a
-    // single serialized operation. Keep the compensation guard armed until
-    // the user-to-room binding is also installed; cancellation before this
-    // point must remove the actor membership and registry entry.
-    join_guard.disarm();
     // 清除进行中游戏加入确认标记
     user.join_pending_game.write().await.take();
-    drop(room_guard);
 
     let join = ServerCommand::OnJoinRoom(user.to_info());
     let message = ServerCommand::Message(Message::JoinRoom {
@@ -942,7 +1015,6 @@ pub async fn leave_room(
         room = room.id.to_string(),
         "user leave room"
     );
-    let was_monitor = user.monitor.load(Ordering::SeqCst);
     // Route through mailbox for actor_state.members update and Room cleanup.
     let result = user
         .server
@@ -955,12 +1027,6 @@ pub async fn leave_room(
             origin.to_room_origin(),
         )
         .await;
-    let room_dropped = result
-        .as_ref()
-        .ok()
-        .and_then(|v| v.get("room_dropped"))
-        .and_then(|v| v.as_bool())
-        .unwrap_or(false);
     // 审计 P3/PMP25 P4: Actor RemoveUser 失败时返回 Err，不再走 direct fallback。
     if result.is_err() {
         let err_msg = format!("Actor RemoveUser failed for user {}", user.id);
@@ -972,14 +1038,8 @@ pub async fn leave_room(
     // dangle-grace, and kick) — the previous block here only covered the
     // explicit-leave path and was broken because `host_id` was never cleared,
     // so assign_room_host_if_missing bailed when `host_id.is_some()`.
-    if category == SessionCategory::Normal && !was_monitor && !room_dropped {
-        user.server
-            .publish_room_event(RoomEvent::LeaveRoom {
-                room: room.id.clone(),
-                user: user.id,
-            })
-            .await;
-    }
+    // LeaveRoom is published once by the RoomActor RemoveUser choke point;
+    // publishing here as well duplicated the event for every explicit leave.
 
     if category == SessionCategory::Normal {
         user.server
@@ -1260,6 +1320,11 @@ pub async fn request_start(
 }
 
 pub async fn ready(user: Arc<User>, deadline: Instant, origin: &CommandOrigin) -> Result<()> {
+    // Monitors are read-only spectators: a silent Ok, never counted in the
+    // room-actor ready set and never broadcast (official monitor compatibility).
+    if user.monitor.load(std::sync::atomic::Ordering::Relaxed) {
+        return Ok(());
+    }
     let room = current_room(&user).await?;
     user.server
         .room_commands
@@ -1280,6 +1345,10 @@ pub async fn cancel_ready(
     deadline: Instant,
     origin: &CommandOrigin,
 ) -> Result<()> {
+    // Monitors never entered the ready set; CancelReady is a silent no-op.
+    if user.monitor.load(std::sync::atomic::Ordering::Relaxed) {
+        return Ok(());
+    }
     let room = current_room(&user).await?;
     user.server
         .room_commands
@@ -1343,6 +1412,7 @@ pub async fn played(
             &user.server,
             &room.id.to_string(),
             user.id,
+            res.id,
             res.score,
             res.accuracy,
             res.perfect,

@@ -319,7 +319,7 @@ impl RoomCommandGateway {
             }
             MailboxAttempt::Uncertain(message) => {
                 self.mailbox_failed.fetch_add(1, Ordering::Relaxed);
-                RoomCommandResult::mailbox_error(message)
+                RoomCommandResult::uncertain(message)
             }
         }
     }
@@ -436,6 +436,27 @@ async fn run_lifecycle_maintenance(
                         std::time::Instant::now() + RoomCommandGateway::COMMAND_TIMEOUT,
                     )
                     .await;
+                    // If every player was unready, the forced start left an
+                    // empty result set with everyone aborted. End immediately
+                    // instead of waiting for the playing timeout.
+                    let all_aborted = match &as_.state.lifecycle {
+                        InternalRoomState::Playing { results, aborted } => {
+                            let members = &as_.state.members.users;
+                            !members.is_empty()
+                                && members.iter().all(|id| {
+                                    results.contains_key(id) || aborted.contains(id)
+                                })
+                        }
+                        _ => false,
+                    };
+                    if all_aborted {
+                        crate::room_actor::handler::force_end_playing(
+                            &lc,
+                            &mut as_.state,
+                            &as_.display_names,
+                        )
+                        .await;
+                    }
                 }
             }
         }
@@ -455,7 +476,12 @@ async fn run_lifecycle_maintenance(
                     room,
                     Arc::clone(&actor.state),
                 );
-                crate::room_actor::handler::force_end_playing(&lc, &mut as_.state).await;
+                crate::room_actor::handler::force_end_playing(
+                    &lc,
+                    &mut as_.state,
+                    &as_.display_names,
+                )
+                .await;
             }
         }
     }

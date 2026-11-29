@@ -118,6 +118,9 @@ impl PlayerLiveData {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PlayResult {
     pub user_id: i32,
+    /// Real Phira record id (0 for aborted/no record).
+    #[serde(default)]
+    pub record_id: i32,
     pub user_name: String,
     pub score: i32,
     pub accuracy: f32,
@@ -141,7 +144,7 @@ pub fn protocol_round(round: &PlayRound) -> RoundData {
             .results
             .iter()
             .map(|result| phira_mp_common::Record {
-                id: 0,
+                id: result.record_id,
                 player: result.user_id,
                 score: result.score,
                 perfect: result.perfect,

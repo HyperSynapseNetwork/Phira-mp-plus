@@ -37,12 +37,16 @@ pub(crate) async fn process(
     // 两者都在网络边界一次性派生，这里只透传，绝不重新计算。
     macro_rules! get_room {
         (~ $d:ident) => {
-            // Used by Touches/Judges: these are NoResponseExpected, so a
-            // missing room simply drops the telemetry — no response is sent.
+            // Used by Touches/Judges: NoResponseExpected telemetry, where a
+            // missing room is expected after leave/close. Keep the top-alert
+            // `no room` warn for request-type commands only.
             let $d = match user.room.read().await.as_ref().map(Arc::clone) {
                 Some(room) => room,
                 None => {
-                    warn!("no room");
+                    tracing::debug!(
+                        user = user.id,
+                        "telemetry arrived after room leave; dropping"
+                    );
                     return None;
                 }
             };

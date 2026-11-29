@@ -226,6 +226,8 @@ pub(crate) enum RoomActorCommand {
     SubmitResult {
         room_id: String,
         user_id: i32,
+        /// Real Phira record id from the Played{id} command.
+        record_id: i32,
         score: i32,
         accuracy: f32,
         perfect: i32,
