@@ -249,8 +249,20 @@ impl BenchmarkReport {
     }
 
     /// JSON 序列化（含全部字段）。
+    ///
+    /// The sandbox note is injected as a top-level field so machine consumers
+    /// keep the same structured payload and still see the evidence boundary.
     pub fn format_json(&self) -> Result<String, serde_json::Error> {
-        serde_json::to_string_pretty(self)
+        let mut value = serde_json::to_value(self)?;
+        if let Some(object) = value.as_object_mut() {
+            object.insert(
+                "sandbox_note".to_string(),
+                serde_json::Value::String(
+                    "沙箱压测结果（进程内虚拟会话/房间），对外容量请以真实外压为准。".to_string(),
+                ),
+            );
+        }
+        serde_json::to_string_pretty(&value)
     }
 
     /// Markdown 摘要。
@@ -290,6 +302,7 @@ impl BenchmarkReport {
         ));
         out.push_str(&format!("| 错误 | {} |\n", self.errors_total));
         out.push('\n');
+        out.push_str("> 沙箱压测结果（进程内虚拟会话/房间），对外容量请以真实外压为准。\n");
         out
     }
 
@@ -316,4 +329,35 @@ impl BenchmarkReport {
         s
     }
 
+}
+
+#[cfg(test)]
+mod sandbox_tests {
+    use super::BenchmarkReport;
+    use crate::benchmark::environment::EnvironmentSnapshot;
+    use crate::benchmark::mode::{BenchmarkMode, ModeParams};
+
+    #[tokio::test]
+    async fn json_and_markdown_state_the_sandbox_boundary() {
+        let params = ModeParams {
+            mode: BenchmarkMode::Fixed,
+            max_playing_rooms: 1,
+            max_cpu_pct: 0.0,
+            max_ram_bytes: 0,
+            duration: None,
+        };
+        let report = BenchmarkReport::new(
+            "sandbox",
+            EnvironmentSnapshot::capture().await,
+            params,
+        );
+        let json: serde_json::Value =
+            serde_json::from_str(&report.format_json().expect("json report"))
+                .expect("valid json report");
+        assert!(json["sandbox_note"]
+            .as_str()
+            .expect("sandbox_note string")
+            .contains("真实外压"));
+        assert!(report.format_markdown().contains("真实外压"));
+    }
 }

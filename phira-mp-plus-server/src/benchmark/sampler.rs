@@ -23,17 +23,43 @@ fn read_proc_stat_ticks() -> Option<(u64, u64)> {
 }
 
 /// 当前进程常驻内存（RSS，字节）。
+/// Page size reported by the OS. The previous hardcoded 4096 under-reported
+/// RSS on 16K/64K-page kernels (arm64), so a memory-driven ramp could run far
+/// past its threshold.
+#[cfg(unix)]
+fn page_size_bytes() -> u64 {
+    // SAFETY: sysconf is thread-safe and takes no pointers.
+    let size = unsafe { libc::sysconf(libc::_SC_PAGESIZE) };
+    if size > 0 {
+        size as u64
+    } else {
+        4096
+    }
+}
+
+#[cfg(not(unix))]
+fn page_size_bytes() -> u64 {
+    4096
+}
+
+/// Whether this platform exposes `/proc` RSS sampling. Non-Linux builds report
+/// `false` so the harness can disable memory-based ramp protection instead of
+/// silently treating RSS as 0.
+pub const fn rss_sampling_supported() -> bool {
+    cfg!(target_os = "linux")
+}
+
 pub fn read_rss_bytes() -> u64 {
     let Ok(content) = std::fs::read_to_string("/proc/self/statm") else {
         return 0;
     };
-    // 格式: size resident shared text lib data dt；resident 以页为单位（4KiB）。
+    // 格式: size resident shared text lib data dt；resident 以页为单位。
     let mut parts = content.split_whitespace();
     parts.next(); // size
     parts
         .next()
         .and_then(|v| v.parse::<u64>().ok())
-        .map(|pages| pages * 4096)
+        .map(|pages| pages.saturating_mul(page_size_bytes()))
         .unwrap_or(0)
 }
 
@@ -41,6 +67,7 @@ pub fn read_rss_bytes() -> u64 {
 pub struct CpuSampler {
     last_ticks: (u64, u64),
     last_at: Instant,
+    last_pct: f64,
 }
 
 impl CpuSampler {
@@ -48,6 +75,7 @@ impl CpuSampler {
         Self {
             last_ticks: read_proc_stat_ticks().unwrap_or((0, 0)),
             last_at: Instant::now(),
+            last_pct: 0.0,
         }
     }
 
@@ -55,27 +83,55 @@ impl CpuSampler {
     pub fn sample_pct(&mut self) -> f64 {
         let now = Instant::now();
         let elapsed = now.duration_since(self.last_at);
+        // A failed /proc read must not be treated as "zero ticks since the
+        // last successful read": updating last_ticks to (0,0) on failure made
+        // the next successful sample count the whole process lifetime as one
+        // window and report a fake 100% spike.
+        let Some(ticks) = read_proc_stat_ticks() else {
+            return self.last_pct;
+        };
         self.last_at = now;
-        let ticks = read_proc_stat_ticks().unwrap_or((0, 0));
         let dt_user = ticks.0.saturating_sub(self.last_ticks.0);
         let dt_sys = ticks.1.saturating_sub(self.last_ticks.1);
         self.last_ticks = ticks;
 
         let elapsed_secs = elapsed.as_secs_f64();
         if elapsed_secs <= 0.0 {
-            return 0.0;
+            return self.last_pct;
         }
         // 单核口径的占用（可 >100）；除以核数得到相对整机的 0-100 使用率。
         let single_core_pct = (dt_user + dt_sys) as f64 / (elapsed_secs * CLK_TCK) * 100.0;
         let cores = std::thread::available_parallelism()
             .map(|n| n.get())
             .unwrap_or(1) as f64;
-        (single_core_pct / cores).clamp(0.0, 100.0)
+        self.last_pct = (single_core_pct / cores).clamp(0.0, 100.0);
+        self.last_pct
     }
 }
 
 impl Default for CpuSampler {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::page_size_bytes;
+    #[cfg(target_os = "linux")]
+    use super::{read_rss_bytes, rss_sampling_supported};
+
+    #[test]
+    fn page_size_is_plausible() {
+        let size = page_size_bytes();
+        assert!(size >= 4096, "page size {size} is too small");
+        assert!(size.is_power_of_two(), "page size {size} should be a power of two");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn rss_is_positive_on_linux() {
+        assert!(rss_sampling_supported());
+        assert!(read_rss_bytes() > 0, "RSS should be readable on Linux");
     }
 }

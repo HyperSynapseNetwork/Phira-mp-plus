@@ -492,6 +492,19 @@ impl BenchmarkHarness {
         report.errors_total = self.errors;
         report.aborted = self.aborted;
         report.abort_reason = self.abort_reason.clone();
+        // Make the evidence boundary explicit: this is an in-process sandbox,
+        // not a real external load generator.
+        report.notes.push(
+            "沙箱压测结果（进程内虚拟会话/房间），对外容量请以真实外压为准。".to_string(),
+        );
+        if matches!(self.params.mode, BenchmarkMode::Ramp)
+            && self.params.max_ram_bytes > 0
+            && !crate::benchmark::sampler::rss_sampling_supported()
+        {
+            report.notes.push(
+                "当前平台不支持 /proc RSS 采样：Ramp 模式的 RAM 上限未参与判定。".to_string(),
+            );
+        }
         report.mark_finished();
         report
     }
