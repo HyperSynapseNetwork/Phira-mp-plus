@@ -833,12 +833,12 @@ impl PhiraRetryClient {
             return false; // literal already checked by url_is_denied
         }
         let port = parsed.port_or_known_default().unwrap_or(443);
-        match tokio::time::timeout(
+        let resolved = tokio::time::timeout(
             Duration::from_secs(3),
             tokio::net::lookup_host((host, port)),
         )
-        .await
-        {
+        .await;
+        match resolved {
             Ok(Ok(addrs)) => addrs.into_iter().any(|addr| Self::ip_is_denied(addr.ip())),
             // DNS failure/timeout is fail-closed for an untrusted chart URL.
             _ => true,
