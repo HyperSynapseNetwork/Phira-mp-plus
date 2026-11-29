@@ -405,7 +405,7 @@ impl BanManager {
         if list.iter().any(|e| e.user_id == user_id) {
             // Update reason
             if let Some(e) = list.iter_mut().find(|e| e.user_id == user_id) {
-                e.reason = reason;
+                e.reason = reason.clone();
                 e.banned_at = now;
             }
         } else {
