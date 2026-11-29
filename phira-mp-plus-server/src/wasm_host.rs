@@ -818,8 +818,8 @@ mod tests {
         )
     }
 
-    // Tests disabled: WASM fixture needs recompilation for phira-plugin-v3 world.
-    #[cfg(any())] // FIXME: rebuild WASM fixture for phira-plugin-v3
+    // The fixture is rebuilt by the check job, so these run against a real
+    // phira-plugin-v3 component.
     mod wasm_tests {
         use super::*;
 
@@ -914,21 +914,18 @@ mod tests {
         // room.manage, etc. should be rejected.
 
         #[test]
-        fn admin_method_allowed_with_default_capabilities() {
+        fn admin_method_rejected_with_default_capabilities() {
             let mut c = try_load_component().expect("WIT fixture must load for conformance tests");
             c.call_init().unwrap();
             let result = c.call_api("host.api_call", &[serde_json::json!("admin.list")]);
             let v = result.expect("host.api_call should return Ok value (error encoded in JSON)");
-            // The mock context explicitly grants all capabilities for this
-            // legacy fixture, so admin.list reaches the handler and fails with
-            // "no handler" rather than capability.
+            let error = v
+                .get("error")
+                .and_then(|e| e.as_str())
+                .unwrap_or_default();
             assert!(
-                v.get("error").is_none()
-                    || !v["error"]
-                        .as_str()
-                        .unwrap_or("")
-                        .contains("requires capability"),
-                "admin method should not be rejected by capability check"
+                error.contains("requires capability"),
+                "admin method must be refused by the capability check, got: {v}"
             );
         }
 
@@ -945,9 +942,13 @@ mod tests {
                 ],
             );
             let v = result.expect("host.api_call should return Ok value");
+            let error = v
+                .get("error")
+                .and_then(|e| e.as_str())
+                .unwrap_or_default();
             assert!(
-                v.get("error").is_some(),
-                "room.manage method should fail with error object"
+                error.contains("requires capability"),
+                "room.manage method must be refused by the capability check, got: {v}"
             );
         }
 
@@ -956,7 +957,17 @@ mod tests {
             let mut c = try_load_component().expect("WIT fixture must load for conformance tests");
             c.call_init().unwrap();
             let result = c.call_api("host.api_call", &[serde_json::json!("rooms.list")]);
-            assert!(result.is_ok(), "state.read method should be allowed");
+            let v = result.expect("host.api_call should return Ok value");
+            let error = v
+                .get("error")
+                .and_then(|e| e.as_str())
+                .unwrap_or_default();
+            // Default capabilities include state.read, so the call reaches the
+            // mock handler (which has no rooms.list) instead of being refused.
+            assert!(
+                error.contains("mock: no handler"),
+                "state.read method must pass the capability check, got: {v}"
+            );
         }
     }
 }
