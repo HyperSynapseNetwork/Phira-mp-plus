@@ -282,6 +282,13 @@ fn redact_sensitive_with(message: &str, json_mode: bool) -> String {
                 break;
             }
         }
+        // Idempotency: an already-redacted value must be skipped as a whole,
+        // otherwise the `]` would be re-scanned and duplicated.
+        const MARKER: &str = "[REDACTED]";
+        if message[value_start..].starts_with(MARKER) {
+            cursor = value_start + MARKER.len();
+            continue;
+        }
         let value_end = scan_value_end(message, value_start, pattern.line_value, json_mode);
         cursor = value_end.max(value_start);
     }
