@@ -374,6 +374,9 @@ impl PersistenceWal {
         // Enforce secure permissions on existing file (best-effort).
         self.set_secure_permissions().await;
 
+        let wal_existed = tokio::fs::try_exists(&self.path)
+            .await
+            .map_err(|e| format!("stat WAL {}: {e}", self.path.display()))?;
         let mut file = tokio::fs::OpenOptions::new()
             .create(true)
             // read(true) so a failed append can read the tail back through the
@@ -385,6 +388,18 @@ impl PersistenceWal {
             .open(&self.path)
             .await
             .map_err(|e| format!("open WAL {}: {e}", self.path.display()))?;
+        if !wal_existed {
+            // A newly created WAL must have its directory entry durable, or a
+            // crash can lose the file while the marker says the WAL is active.
+            if let Some(parent) = self.path.parent().filter(|p| !p.as_os_str().is_empty()) {
+                let dir = tokio::fs::File::open(parent)
+                    .await
+                    .map_err(|e| format!("open WAL parent {}: {e}", parent.display()))?;
+                dir.sync_all()
+                    .await
+                    .map_err(|e| format!("sync WAL parent {}: {e}", parent.display()))?;
+            }
+        }
 
         // Enforce creation permissions on new file.
         #[cfg(unix)]
@@ -811,14 +826,18 @@ impl PersistenceWal {
                 // Consistency check passed — WAL legitimately doesn't exist
                 // (either first boot or clean post-compact state).
                 // Ensure marker exists for future accidental-deletion detection.
-                if !self.path.with_extension("wal.instance").exists() {
+                let marker_path = self.path.with_extension("wal.instance");
+                let marker_exists = tokio::fs::try_exists(&marker_path)
+                    .await
+                    .map_err(|e| format!("stat instance marker {}: {e}", marker_path.display()))?;
+                if !marker_exists {
                     self.write_instance_marker().await?;
                 } else {
                     // Restore admit_sequence from the marker's high-water mark
                     // so sequence numbers do not regress after a clean
                     // compact-to-zero (the WAL file is gone but the marker
                     // records the last assigned sequence).
-                    let marker_max = self.read_marker_max_sequence().await;
+                    let marker_max = self.read_marker_max_sequence().await?.unwrap_or(0);
                     self.admit_sequence.store(marker_max, Ordering::Release);
                 }
                 self.replay_succeeded.store(true, Ordering::Release);
@@ -1129,7 +1148,7 @@ impl PersistenceWal {
         //   - the marker's recorded high-water mark (persisted across
         //     compactions so sequences never regress after a compact-to-zero)
         //   - the max sequence present in this WAL file
-        let marker_max = self.read_marker_max_sequence().await;
+        let marker_max = self.read_marker_max_sequence().await?.unwrap_or(0);
         let restore_seq = wal_max.max(marker_max);
         self.admit_sequence.store(restore_seq, Ordering::Release);
         // Refresh the marker so its max_sequence reflects the restored
@@ -1379,21 +1398,22 @@ impl PersistenceWal {
             // Record the current high-water mark so sequence numbers do not
             // regress after a compact-to-zero (P1).
             let max_sequence = self.admit_sequence.load(Ordering::Acquire);
-            let _ = tokio::fs::remove_file(&self.path).await;
             let marker_path = self.path.with_extension("wal.instance");
+            // Persist the CLEAN marker first: removing the WAL before the marker
+            // is durable would make a crash leave "WAL missing + active marker",
+            // which the next boot treats as accidental deletion.
             if let Err(e) = self
                 .write_marker_inner(&marker_path, true, max_sequence)
                 .await
             {
-                // The WAL was already removed; without a clean marker the next
-                // boot would fail-closed on the missing WAL.  This is a
-                // compact-transaction failure — lock the WAL (P0-C).
+                // Nothing was removed yet; the WAL remains authoritative and the
+                // compact transaction fails closed.
                 self.mark_degraded(DEGRADED_COMPACT);
                 return Err(format!(
-                    "compact-to-zero removed the WAL but the clean marker could not be \
-                     persisted: {e}"
+                    "compact-to-zero could not persist the clean marker before removing the WAL: {e}"
                 ));
             }
+            let _ = tokio::fs::remove_file(&self.path).await;
             self.total_bytes.store(0, Ordering::Release);
             self.admission_count.store(0, Ordering::Release);
             self.ack_count.store(0, Ordering::Release);
