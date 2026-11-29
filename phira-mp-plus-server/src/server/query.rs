@@ -540,7 +540,27 @@ fn server_state_query_dispatch(
                                     )),
                                 };
                                 match call_result {
-                                    Ok(val) => Ok(val),
+                                    Ok(val) => {
+                                        // Plugins cannot set an HTTP status
+                                        // directly. A result carrying
+                                        // `{"http_status": 4xx|5xx, "error": ...}`
+                                        // maps to that status instead of a 200
+                                        // with an error body.
+                                        match val
+                                            .get("http_status")
+                                            .and_then(serde_json::Value::as_u64)
+                                        {
+                                            Some(status) if (400..=599).contains(&status) => {
+                                                let message = val
+                                                    .get("error")
+                                                    .and_then(serde_json::Value::as_str)
+                                                    .unwrap_or("plugin request failed")
+                                                    .to_string();
+                                                Err((status as u16, message))
+                                            }
+                                            _ => Ok(val),
+                                        }
+                                    }
                                     Err(e) => Err((500, e)),
                                 }
                             });

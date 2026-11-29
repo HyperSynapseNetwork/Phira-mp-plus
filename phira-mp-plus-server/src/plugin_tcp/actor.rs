@@ -359,9 +359,7 @@ impl PluginTcpActor {
                                             ),
                                         }),
                                     );
-                                    if let Some(tx) = close_tx {
-                                        let _ = tx.send(());
-                                    }
+                                    let _ = close_tx.send(());
                                     let _ = plugin_id_tx.send(String::new());
                                     continue;
                                 }
