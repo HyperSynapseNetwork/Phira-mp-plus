@@ -955,8 +955,15 @@ fn server_state_query_dispatch(
                 .to_string();
             let (tx, rx) = std::sync::mpsc::channel();
             let manager = Arc::clone(&state.ban_manager);
+            let server = Arc::clone(state);
             spawn_on_runtime(async move {
-                let result = manager.ban_user(user_id, &reason).await.map(
+                let result = manager.ban_user(user_id, &reason).await;
+                if let Ok(ref normalized) = result {
+                    // A plugin ban must take effect immediately, not only on
+                    // the next connection attempt.
+                    let _ = server.disconnect_banned_user(user_id, normalized).await;
+                }
+                let result = result.map(
                     |reason| serde_json::json!({"ok": true, "user_id": user_id, "reason": reason}),
                 );
                 let _ = tx.send(result);

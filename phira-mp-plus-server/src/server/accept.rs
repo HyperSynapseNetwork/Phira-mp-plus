@@ -32,7 +32,7 @@ impl PlusServer {
         } else {
             &self.state.connection_limiter
         };
-        if !limiter.check(&ip_str).await {
+        if !limiter.check(&ip_str) {
             return Ok(());
         }
 
@@ -87,11 +87,7 @@ impl PlusServer {
                     // semantics).  This is the IP that subsequent rate‑limit
                     // and ban checks should use.
                     let fwd_ip = forwarded.ip();
-                    if !state
-                        .connection_limiter
-                        .check(&fwd_ip.to_string())
-                        .await
-                    {
+                    if !state.connection_limiter.check(&fwd_ip.to_string()) {
                         trace!(
                             peer = %ip,
                             forwarded = %fwd_ip,

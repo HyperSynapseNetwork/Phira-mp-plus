@@ -44,6 +44,9 @@ pub struct User {
     pub admin_cli_pending: Mutex<Option<String>>,
     /// 用户确认加入进行中游戏的房间 ID（第一次请求时设置，第二次直接加入）。
     pub join_pending_game: RwLock<Option<String>>,
+    /// Per-user command rate limiter. Kept on the User (not the Session) so a
+    /// reconnect cannot reset the limits.
+    pub cmd_limiter: crate::rate_limiter::CommandRateLimiter,
 }
 
 impl User {
@@ -70,6 +73,7 @@ impl User {
             dangle_mark: Mutex::default(),
             admin_cli_pending: Mutex::default(),
             join_pending_game: RwLock::default(),
+            cmd_limiter: crate::rate_limiter::CommandRateLimiter::new(),
         }
     }
 

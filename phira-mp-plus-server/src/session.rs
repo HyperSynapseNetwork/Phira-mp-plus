@@ -1181,8 +1181,6 @@ pub struct Session {
     monitor_task_handle: JoinHandle<()>,
     /// Releases one authenticated-session capacity slot on drop.
     _session_permit: OwnedSemaphorePermit,
-    /// 命令速率限制器（按类别）
-    cmd_limiter: crate::rate_limiter::CommandRateLimiter,
 }
 
 impl Session {
@@ -2978,23 +2976,26 @@ impl Session {
                         // 命令速率限制 — on failure return the matching official
                         // error response instead of silently dropping the request
                         // (P0-A).
-                        let session_ref = this.get().map(|s| Arc::clone(s));
                         let needs_limiting = matches!(
                             &cmd,
                             ClientCommand::Chat { .. }
                                 | ClientCommand::CreateRoom { .. }
                                 | ClientCommand::JoinRoom { .. }
+                                | ClientCommand::Played { .. }
                                 | ClientCommand::SelectChart { .. }
                         );
                         if needs_limiting {
-                            if let Some(session) = session_ref {
-                                let category = match &cmd {
-                                    ClientCommand::Chat { .. } => {
-                                        crate::rate_limiter::CommandCategory::Chat
-                                    }
-                                    _ => crate::rate_limiter::CommandCategory::RoomOp,
-                                };
-                                if !session.cmd_limiter.check(category).await {
+                            let category = match &cmd {
+                                ClientCommand::Chat { .. } => {
+                                    crate::rate_limiter::CommandCategory::Chat
+                                }
+                                ClientCommand::Played { .. }
+                                | ClientCommand::SelectChart { .. } => {
+                                    crate::rate_limiter::CommandCategory::Api
+                                }
+                                _ => crate::rate_limiter::CommandCategory::RoomOp,
+                            };
+                            if !user.cmd_limiter.check(category).await {
                                     warn!("command rate limited for user {}", user.id);
                                     let critical = matches!(
                                         &cmd,
@@ -3043,7 +3044,6 @@ impl Session {
                                         .await;
                                     }
                                     return;
-                                }
                             }
                         }
 
@@ -3214,7 +3214,6 @@ impl Session {
             actor_tx: OnceLock::new(),
             monitor_task_handle,
             _session_permit: session_permit,
-            cmd_limiter: crate::rate_limiter::CommandRateLimiter::new(),
         });
         let _ = this.set(Arc::clone(&res));
         // PMP45 P0-M: Session 构造完成，向出站任务注入 Weak（P0-M 补偿投递

@@ -417,8 +417,8 @@ impl PlusServer {
                     CONNECTION_LIMITER_CLEANUP_SECS,
                 ))
                 .await;
-                limiter_cleanup_state.connection_limiter.cleanup().await;
-                limiter_cleanup_state.proxy_connection_limiter.cleanup().await;
+                limiter_cleanup_state.connection_limiter.cleanup();
+                limiter_cleanup_state.proxy_connection_limiter.cleanup();
             }
         });
 

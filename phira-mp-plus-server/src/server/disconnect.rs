@@ -10,35 +10,124 @@ use super::state::PlusServerState;
 impl PlusServerState {
     /// If the banned user is currently online, deliver the localized reason before
     /// closing the session. Returning `true` means an active session was found.
+    ///
+    /// A ban must be immediate and must also cover dangling users and monitor
+    /// aliases (game monitors register under `-user_id`). The registry is
+    /// mutated under the registration gate so a concurrent reconnect cannot
+    /// resurrect the user; the slow room/stream teardown happens after the gate
+    /// is released.
     pub async fn disconnect_banned_user(&self, user_id: i32, reason: &str) -> bool {
-        let target = {
-            let sessions = self.sessions.read().await;
-            sessions
+        let sessions: Vec<_> = {
+            let guard = self.sessions.read().await;
+            guard
                 .iter()
-                .find(|(_, session)| session.user.id == user_id)
+                .filter(|(_, session)| {
+                    session.user.id == user_id
+                        || (user_id > 0
+                            && session.user.id == -user_id
+                            && !matches!(
+                                session.category,
+                                crate::session::SessionCategory::RoomMonitor
+                            ))
+                })
                 .map(|(session_id, session)| (*session_id, Arc::clone(session)))
+                .collect()
         };
-        let Some((session_id, session)) = target else {
-            return false;
+        let had_sessions = !sessions.is_empty();
+
+        let registration_guard = self.user_registration_gate.lock().await;
+        let user = {
+            let mut users = self.users.write().await;
+            let user = users.remove(&user_id);
+            // Only positive ids own the negated game-monitor alias.
+            if user_id > 0 {
+                users.remove(&-user_id);
+            }
+            user
         };
-
-        let language = session.user.lang.0.to_string();
-        let message = crate::session_auth::ban_rejection_message(&language, reason);
-        // Send a chat message so the client visibly displays the ban reason,
-        // not just a silent Authenticate error they may not handle mid-session.
-        let _ = session
-            .stream
-            .send_and_flush(ServerCommand::Message(phira_mp_common::Message::Chat {
-                user: 0,
-                content: message.clone(),
-            }))
-            .await;
-
-        session.stream.close();
-        if let Err(err) = self.lost_con_tx.send(session_id).await {
-            warn!(user = user_id, ?err, "failed to disconnect banned user");
+        let monitor_key = if user_id > 0 { -user_id } else { user_id };
+        self.game_monitors.write().await.remove(&monitor_key);
+        if let Some(user) = user.as_ref() {
+            // Cancel any pending dangle grace: the ban supersedes it.
+            *user.dangle_mark.lock().await = None;
+            user.clear_session().await;
         }
-        true
+        drop(registration_guard);
+
+        // The user is already out of the registry, so a reconnect is rejected by
+        // the ban list; kick the room membership outside the gate.
+        if let Some(user) = user.as_ref() {
+            let room = {
+                let guard = user.room.read().await;
+                guard.as_ref().map(Arc::clone)
+            };
+            if let Some(room) = room {
+                let _ = self
+                    .room_commands
+                    .remove_user(self, &room.id.to_string(), user.id, None, None)
+                    .await;
+            }
+        }
+
+        // Notify the player session before closing; monitors/console just close.
+        if let Some((_, session)) = sessions.iter().find(|(_, session)| session.user.id == user_id) {
+            let language = session.user.lang.0.to_string();
+            let message = crate::session_auth::ban_rejection_message(&language, reason);
+            let _ = session
+                .stream
+                .send_and_flush(ServerCommand::Message(phira_mp_common::Message::Chat {
+                    user: 0,
+                    content: message,
+                }))
+                .await;
+        }
+        for (session_id, session) in sessions {
+            session.stream.close();
+            let _ = self.lost_con_tx.try_send(session_id);
+        }
+        if user_id > 0 {
+            self.note_user_offline().await;
+        }
+        user.is_some() || had_sessions
+    }
+
+    /// Disconnect every live session whose peer IP canonicalizes to `ip`.
+    /// Used by IP bans so an already-connected client is kicked immediately.
+    /// The user entry is left intact: an IP ban only blocks that address, and
+    /// the normal lost-connection/dangle path handles the offline transition.
+    pub async fn disconnect_ip_banned(&self, ip: std::net::IpAddr, reason: &str) -> usize {
+        let canonical = crate::server::proxy_protocol::canonicalize_ip(ip);
+        let targets: Vec<_> = {
+            let guard = self.sessions.read().await;
+            guard
+                .iter()
+                .filter(|(_, session)| {
+                    session
+                        .ip
+                        .parse::<std::net::IpAddr>()
+                        .map(crate::server::proxy_protocol::canonicalize_ip)
+                        .ok()
+                        == Some(canonical)
+                })
+                .map(|(session_id, session)| (*session_id, Arc::clone(session)))
+                .collect()
+        };
+        for (_, session) in &targets {
+            let language = session.user.lang.0.to_string();
+            let message = crate::session_auth::ban_rejection_message(&language, reason);
+            let _ = session
+                .stream
+                .send_and_flush(ServerCommand::Message(phira_mp_common::Message::Chat {
+                    user: 0,
+                    content: message,
+                }))
+                .await;
+        }
+        for (session_id, session) in &targets {
+            session.stream.close();
+            let _ = self.lost_con_tx.try_send(*session_id);
+        }
+        targets.len()
     }
 }
 

@@ -5,42 +5,91 @@
 //! - TokenBucketRateLimiter: 令牌桶（用于命令速率限制）
 
 use std::collections::HashMap;
+use std::hash::{Hash, Hasher};
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::Mutex as SyncMutex;
 use std::time::{Duration, Instant};
 use tokio::sync::Mutex;
 
 // ── 滑动窗口速率限制器 ──
 
+const SHARD_COUNT: usize = 16;
+const MAX_KEYS_PER_SHARD: usize = 4096;
+
+struct WindowShard {
+    buckets: HashMap<String, Vec<Instant>>,
+}
+
 /// 滑动窗口速率限制器
 ///
 /// 在给定的时间窗口内限制操作次数。例如 10 秒内最多 30 次连接。
+///
+/// 使用固定分片的同步锁：单次检查只持有一个分片的短锁，不跨 await；
+/// 每分片键数有上限，`cleanup` 也不会在一次调用里遍历全表卡住 accept。
 pub struct SlidingWindowRateLimiter {
-    buckets: Mutex<HashMap<String, Vec<Instant>>>,
-    max_count: u32,
-    window_secs: u32,
+    shards: Vec<SyncMutex<WindowShard>>,
+    max_count: AtomicU32,
+    window_secs: AtomicU32,
 }
 
 impl SlidingWindowRateLimiter {
     pub fn new(max_count: u32, window_secs: u32) -> Self {
+        let shards = (0..SHARD_COUNT)
+            .map(|_| {
+                SyncMutex::new(WindowShard {
+                    buckets: HashMap::new(),
+                })
+            })
+            .collect();
         Self {
-            buckets: Mutex::new(HashMap::new()),
-            max_count,
-            window_secs,
+            shards,
+            max_count: AtomicU32::new(max_count.max(1)),
+            window_secs: AtomicU32::new(window_secs.max(1)),
         }
     }
 
-    /// 检查 key 是否被允许操作。
+    /// Hot-update the limits from a reloaded config without dropping buckets.
+    pub fn update(&self, max_count: u32, window_secs: u32) {
+        self.max_count.store(max_count.max(1), Ordering::Relaxed);
+        self.window_secs.store(window_secs.max(1), Ordering::Relaxed);
+    }
+
+    fn shard_for(&self, key: &str) -> &SyncMutex<WindowShard> {
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        key.hash(&mut hasher);
+        &self.shards[(hasher.finish() as usize) % SHARD_COUNT]
+    }
+
+    fn prune(buckets: &mut HashMap<String, Vec<Instant>>, now: Instant, window: Duration) {
+        buckets.retain(|_, timestamps| {
+            timestamps.retain(|t| now.duration_since(*t) < window);
+            !timestamps.is_empty()
+        });
+    }
+
+    /// 检查 key 是否被允许操作（同步、短锁）。
     /// 返回 true 表示允许，false 表示被限流。
-    pub async fn check(&self, key: &str) -> bool {
-        let mut buckets = self.buckets.lock().await;
+    pub fn check(&self, key: &str) -> bool {
         let now = Instant::now();
-        let window = Duration::from_secs(self.window_secs as u64);
+        let window = Duration::from_secs(self.window_secs.load(Ordering::Relaxed) as u64);
+        let max_count = self.max_count.load(Ordering::Relaxed) as usize;
+        let mut shard = self
+            .shard_for(key)
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
 
-        let timestamps = buckets.entry(key.to_string()).or_insert_with(Vec::new);
+        let is_new_key = !shard.buckets.contains_key(key);
+        if is_new_key && shard.buckets.len() >= MAX_KEYS_PER_SHARD {
+            Self::prune(&mut shard.buckets, now, window);
+            if shard.buckets.len() >= MAX_KEYS_PER_SHARD {
+                // Bounded memory: fail closed for unseen keys instead of growing.
+                return false;
+            }
+        }
 
-        // 移除窗口外的记录
+        let timestamps = shard.buckets.entry(key.to_string()).or_insert_with(Vec::new);
         timestamps.retain(|t| now.duration_since(*t) < window);
-
-        if timestamps.len() >= self.max_count as usize {
+        if timestamps.len() >= max_count {
             false
         } else {
             timestamps.push(now);
@@ -48,15 +97,14 @@ impl SlidingWindowRateLimiter {
         }
     }
 
-    /// 清理过期条目，防止内存泄漏
-    pub async fn cleanup(&self) {
-        let mut buckets = self.buckets.lock().await;
+    /// 清理过期条目，防止内存泄漏（同步、逐分片，最多持有一个分片的锁）。
+    pub fn cleanup(&self) {
         let now = Instant::now();
-        let window = Duration::from_secs(self.window_secs as u64);
-        buckets.retain(|_, timestamps| {
-            timestamps.retain(|t| now.duration_since(*t) < window);
-            !timestamps.is_empty()
-        });
+        let window = Duration::from_secs(self.window_secs.load(Ordering::Relaxed) as u64);
+        for shard in &self.shards {
+            let mut shard = shard.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            Self::prune(&mut shard.buckets, now, window);
+        }
     }
 }
 
@@ -164,10 +212,10 @@ mod tests {
     #[tokio::test]
     async fn test_sliding_window() {
         let limiter = SlidingWindowRateLimiter::new(3, 10);
-        assert!(limiter.check("test").await);
-        assert!(limiter.check("test").await);
-        assert!(limiter.check("test").await);
-        assert!(!limiter.check("test").await); // 第4次应被限流
+        assert!(limiter.check("test"));
+        assert!(limiter.check("test"));
+        assert!(limiter.check("test"));
+        assert!(!limiter.check("test")); // 第4次应被限流
     }
 
     #[tokio::test]
