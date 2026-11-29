@@ -43,19 +43,31 @@ fn default_help_is_concise() {
 
 // ── Default overview (Primary-only) ───────────────────────────────────
 
+fn audience_count_header(overview: &str) -> Option<&'static str> {
+    ["primary=", "advanced=", "dev="]
+        .into_iter()
+        .find(|header| overview.contains(*header))
+}
+
 #[test]
 fn default_overview_omits_audience_count_header() {
     // The default overview intentionally lists every command with an audience
     // marker (see default_overview_shows_all_commands). What it must not do is
     // print the `help all` style count header, which belongs to the full view.
-    let registry = runtime_registry();
-    let overview = registry.format_overview();
-    for header in ["primary=", "advanced=", "dev="] {
-        assert!(
-            !overview.contains(header),
-            "default overview must not show the '{header}' count header"
-        );
-    }
+    assert_eq!(
+        audience_count_header(&runtime_registry().format_overview()),
+        None
+    );
+}
+
+#[test]
+fn audience_count_header_guard_detects_full_view() {
+    // Negative control: the full view prints the counts, so the guard must
+    // detect them. This proves the default-overview assertion is not vacuous.
+    assert_eq!(
+        audience_count_header(&runtime_registry().format_overview_all()),
+        Some("primary=")
+    );
 }
 
 #[test]
