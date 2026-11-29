@@ -207,8 +207,10 @@ async fn try_copy_write_inner(
             "last_game_time": last_game_time,
             "payload": items,
         });
+        // The column is a JSONB array; append a single-element array so
+        // `||` concatenates batches instead of merging object keys.
         let batch_json =
-            serde_json::to_string(&batch_element).unwrap_or_else(|_| "[]".to_string());
+            serde_json::to_string(&vec![batch_element]).unwrap_or_else(|_| "[]".to_string());
 
         // 统一 upsert：聚合 touches/judges 与原始批数组一起追加。
         let unified_sql = format!(

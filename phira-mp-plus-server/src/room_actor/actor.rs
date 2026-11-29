@@ -26,6 +26,9 @@ const ROOM_SNAPSHOT_DEBOUNCE_MS: u64 = 500;
 pub struct RoomSnapshot {
     pub room_id: String,
     pub room_uuid: String,
+    /// Actor-authoritative event sequence at snapshot time. Persistence uses
+    /// it to reject an older snapshot replayed after a newer one.
+    pub room_seq: u64,
     pub locked: bool,
     pub cycle: bool,
     pub tournament: bool,
@@ -72,6 +75,7 @@ impl RoomSnapshot {
         Self {
             room_id: state.room_id.clone(),
             room_uuid: state.room_uuid.clone(),
+            room_seq: state.state.room_event_seq,
             locked: state.state.control.locked,
             cycle: state.state.control.cycle,
             tournament: state.state.control.tournament,
@@ -185,6 +189,7 @@ impl RoomState {
         crate::room_actor::actor::RoomSnapshot {
             room_id: room_id.to_string(),
             room_uuid: room_uuid.to_string(),
+            room_seq: self.room_event_seq,
             locked: self.control.locked,
             cycle: self.control.cycle,
             tournament: self.control.tournament,

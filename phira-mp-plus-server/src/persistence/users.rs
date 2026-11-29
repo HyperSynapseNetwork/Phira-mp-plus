@@ -398,8 +398,14 @@ impl DbManager {
         }
 
         // 3. Record IP in user_ip_history (best-effort, does not fail the tx).
+        //    A failed INSERT aborts the whole PostgreSQL transaction (25P02), so
+        //    isolate it in a savepoint; otherwise the following playtime write
+        //    and COMMIT would be poisoned by an unrelated IP-history error.
         if !ip.is_empty() {
-            let _ = sqlx::query(
+            let _ = sqlx::query("SAVEPOINT user_ip_history")
+                .execute(&mut *tx)
+                .await;
+            if sqlx::query(
                 "INSERT INTO user_ip_history (user_id, ip, first_seen_at, last_seen_at, use_count)
                  VALUES ($1, $2, $3, $3, 1)
                  ON CONFLICT (user_id, ip) DO UPDATE SET
@@ -410,7 +416,16 @@ impl DbManager {
             .bind(ip)
             .bind(now)
             .execute(&mut *tx)
-            .await;
+            .await
+            .is_err()
+            {
+                let _ = sqlx::query("ROLLBACK TO SAVEPOINT user_ip_history")
+                    .execute(&mut *tx)
+                    .await;
+            }
+            let _ = sqlx::query("RELEASE SAVEPOINT user_ip_history")
+                .execute(&mut *tx)
+                .await;
         }
 
         // 4. Set online (playtime) — ensure the playtime row exists. 游玩时长改为

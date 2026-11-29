@@ -77,12 +77,21 @@ impl DbManager {
 
         #[cfg(feature = "postgres")]
         {
-            let pool = sqlx::PgPool::connect(url).await.map_err(|e| {
-                anyhow::anyhow!(
-                    "PostgreSQL 连接失败: {e}\n      请确保 PostgreSQL 已安装且正在运行，\
-                     或配置正确的 database_url"
-                )
-            })?;
+            let pool = sqlx::postgres::PgPoolOptions::new()
+                .max_connections(10)
+                .acquire_timeout(std::time::Duration::from_secs(5))
+                // A COPY timeout/failure can leave a connection in an unknown
+                // protocol state; never hand it to the next query without a
+                // probe (sqlx discards the connection when the probe fails).
+                .test_before_acquire(true)
+                .connect(url)
+                .await
+                .map_err(|e| {
+                    anyhow::anyhow!(
+                        "PostgreSQL 连接失败: {e}\n      请确保 PostgreSQL 已安装且正在运行，\
+                         或配置正确的 database_url"
+                    )
+                })?;
             tracing::info!("PostgreSQL 已连接");
             if let Err(e) = init_tables(&pool).await {
                 anyhow::bail!("数据库建表失败: {e:?}");
@@ -198,12 +207,37 @@ impl DbManager {
             return;
         }
         let target = std::cmp::max((cap as f64 * 0.8) as i64, 1);
-        let sql = trim_query(table, time_col, target as u64);
-        if let Err(e) = sqlx::query(&sql).execute(pool).await {
-            tracing::warn!(%table, %cap, error = %e, "table row-cap trim failed");
-        } else {
-            tracing::info!(%table, %cap, target, "table trimmed to row cap");
+        // Delete in bounded batches by offset: each pass removes the rows just
+        // past the kept prefix, so a large table never runs one huge ctid
+        // anti-join. The ORDER BY uses the retention time index when present.
+        const BATCH: u64 = 1000;
+        // Bound the number of batches so a table that keeps growing under
+        // concurrent inserts cannot spin this cleanup forever.
+        let max_batches = ((count as u64 / BATCH) + 8).min(10_000);
+        let mut batches = 0u64;
+        loop {
+            if batches >= max_batches {
+                tracing::warn!(
+                    %table, %cap,
+                    "table trim reached the batch bound; remaining rows will be trimmed next cycle"
+                );
+                break;
+            }
+            batches += 1;
+            let sql = trim_query(table, time_col, target as u64, BATCH);
+            match sqlx::query(&sql).execute(pool).await {
+                Ok(result) => {
+                    if result.rows_affected() == 0 {
+                        break;
+                    }
+                }
+                Err(e) => {
+                    tracing::warn!(%table, %cap, error = %e, "table row-cap trim failed");
+                    return;
+                }
+            }
         }
+        tracing::info!(%table, %cap, target, "table trimmed to row cap");
     }
 }
 
@@ -211,16 +245,12 @@ fn valid_identifier(value: &str) -> bool {
     !value.is_empty() && value.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
 }
 
-fn trim_query(table: &str, time_col: &str, target: u64) -> String {
+fn trim_query(table: &str, time_col: &str, target: u64, batch: u64) -> String {
     format!(
-        "DELETE FROM {table} WHERE ctid NOT IN \
-         (SELECT ctid FROM {table} ORDER BY {time_col} DESC, ctid DESC LIMIT {target})"
+        "DELETE FROM {table} WHERE ctid IN (\
+         SELECT ctid FROM {table} ORDER BY {time_col} DESC NULLS LAST, ctid DESC \
+         OFFSET {target} LIMIT {batch})"
     )
-}
-
-#[cfg(test)]
-fn retained_row_count(count: usize, target: usize) -> usize {
-    count.min(target)
 }
 
 #[cfg(feature = "postgres")]
@@ -255,7 +285,41 @@ pub(crate) async fn append_event_pg(
 }
 
 #[cfg(feature = "postgres")]
+/// Pre-migration, idempotent de-duplication for historical dirty databases.
+///
+/// `mp_user_visits` gained a UNIQUE(session_id) constraint in a later migration;
+/// old databases may contain duplicates that make the migration fail with 23505.
+/// Deleting all but one row per session_id before `sqlx::migrate!` keeps the
+/// historical migration file untouched while allowing the upgrade.
+async fn dedupe_before_migrate(pool: &sqlx::PgPool) -> Result<()> {
+    let table_exists: bool =
+        sqlx::query_scalar("SELECT to_regclass('mp_user_visits') IS NOT NULL")
+            .fetch_one(pool)
+            .await?;
+    if !table_exists {
+        return Ok(());
+    }
+    let constraint_exists: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'mp_user_visits_session_id_key')",
+    )
+    .fetch_one(pool)
+    .await?;
+    if constraint_exists {
+        return Ok(());
+    }
+    sqlx::query(
+        "DELETE FROM mp_user_visits a USING mp_user_visits b          WHERE a.session_id = b.session_id AND a.ctid < b.ctid",
+    )
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
 async fn init_tables(pool: &sqlx::PgPool) -> Result<()> {
+    // Historical migrations are immutable (sqlx checks their SHA-384), so any
+    // de-duplication required by a new UNIQUE constraint must happen before
+    // the migrator runs. This hook is idempotent and a no-op on fresh DBs.
+    dedupe_before_migrate(pool).await?;
     // Apply managed schema migrations via sqlx.
     migrator().run(pool).await?;
 
@@ -338,12 +402,11 @@ async fn init_tables(pool: &sqlx::PgPool) -> Result<()> {
 mod tests {
     #[test]
     fn row_cap_retains_exact_target_even_when_timestamps_tie() {
-        assert_eq!(super::retained_row_count(101, 80), 80);
-        assert_eq!(super::retained_row_count(500, 80), 80);
         assert!(super::valid_identifier("mp_runtime_telemetry_items"));
         assert!(!super::valid_identifier("items; DROP TABLE items"));
-        let sql = super::trim_query("items", "created_at", 80);
-        assert!(sql.contains("ORDER BY created_at DESC, ctid DESC LIMIT 80"));
+        let sql = super::trim_query("items", "created_at", 80, 1000);
+        assert!(sql.contains("ORDER BY created_at DESC NULLS LAST, ctid DESC"));
+        assert!(sql.contains("OFFSET 80 LIMIT 1000"));
     }
 
     /// Verify the migrator resolves and finds migration files.

@@ -141,7 +141,7 @@ impl DbManager {
                     (b->>'last_game_time')::float8 AS last_game_time,
                     (b->'payload')::text AS payload,
                     created_at
-             FROM mp_round_player_data, jsonb_array_elements(touch_batches) AS b
+             FROM mp_round_player_data, jsonb_array_elements(CASE WHEN jsonb_typeof(touch_batches) = 'array' THEN touch_batches ELSE '[]'::jsonb END) AS b
              WHERE (b->>'seq')::bigint > $1"
         );
         let mut bind_count = 1u8;
@@ -197,7 +197,7 @@ impl DbManager {
                     (b->>'last_game_time')::float8 AS last_game_time,
                     (b->'payload')::text AS payload,
                     created_at
-             FROM mp_round_player_data, jsonb_array_elements(judge_batches) AS b
+             FROM mp_round_player_data, jsonb_array_elements(CASE WHEN jsonb_typeof(judge_batches) = 'array' THEN judge_batches ELSE '[]'::jsonb END) AS b
              WHERE (b->>'seq')::bigint > $1"
         );
         let mut bind_count = 1u8;

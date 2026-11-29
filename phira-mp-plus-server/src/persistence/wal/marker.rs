@@ -101,16 +101,38 @@ impl PersistenceWal {
     }
 
     /// Read the max_sequence recorded in the instance marker, if any.
-    /// Returns 0 when the marker is absent or lacks the field.
-    pub(crate) async fn read_marker_max_sequence(&self) -> u64 {
+    /// A missing marker is `Ok(None)` (first boot); read/parse errors are
+    /// propagated so sequence recovery can fail closed instead of silently
+    /// regressing to 0.
+    pub(crate) async fn read_marker_max_sequence(&self) -> Result<Option<u64>, String> {
         let marker_path = self.path.with_extension("wal.instance");
-        let Ok(content) = tokio::fs::read_to_string(&marker_path).await else {
-            return 0;
+        let content = match tokio::fs::read_to_string(&marker_path).await {
+            Ok(content) => content,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => {
+                return Err(format!(
+                    "read instance marker {}: {error}",
+                    marker_path.display()
+                ))
+            }
         };
-        serde_json::from_str::<serde_json::Value>(&content)
-            .ok()
-            .and_then(|v| v.get("max_sequence").and_then(|s| s.as_u64()))
-            .unwrap_or(0)
+        let value: serde_json::Value = serde_json::from_str(&content)
+            .map_err(|error| format!("parse instance marker {}: {error}", marker_path.display()))?;
+        let version = value.get("version").and_then(|v| v.as_u64()).unwrap_or(0);
+        match value.get("max_sequence") {
+            Some(value) => value.as_u64().map(Some).ok_or_else(|| {
+                format!(
+                    "instance marker {} has invalid max_sequence",
+                    marker_path.display()
+                )
+            }),
+            // Pre-version markers may legitimately lack the field.
+            None if version == 0 => Ok(None),
+            None => Err(format!(
+                "instance marker {} is missing max_sequence",
+                marker_path.display()
+            )),
+        }
     }
 
     /// Update the marker to active state (WAL intentionally exists).
@@ -127,7 +149,10 @@ impl PersistenceWal {
     /// the parent fsync failed (audit §9 P0-05).
     pub(crate) async fn mark_marker_active(&self) -> Result<(), String> {
         let marker_path = self.path.with_extension("wal.instance");
-        if !marker_path.exists() {
+        let marker_exists = tokio::fs::try_exists(&marker_path)
+            .await
+            .map_err(|e| format!("stat instance marker {}: {e}", marker_path.display()))?;
+        if !marker_exists {
             // WAL has durable data but the deletion guard is missing.  Recreate
             // it as ACTIVE (clean=false) — a CLEAN marker would mask the loss.
             let max_sequence = self.admit_sequence.load(Ordering::Acquire);
@@ -157,7 +182,8 @@ impl PersistenceWal {
                         let old_max = val
                             .get("max_sequence")
                             .and_then(|s| s.as_u64())
-                            .unwrap_or(0);
+                            .unwrap_or(0)
+                            .max(self.admit_sequence.load(Ordering::Acquire));
                         let r = self.write_marker_inner(&marker_path, false, old_max).await;
                         if r.is_ok() {
                             // Marker successfully rewritten active — clear the
@@ -166,12 +192,16 @@ impl PersistenceWal {
                         }
                         return r;
                     }
-                    // Already ACTIVE.  Verified it parses — clear the marker
-                    // degraded reason.  This self-heals the parent-fsync-failure
-                    // case where the marker is actually active on disk while
-                    // MARKER degraded was latched (P0-D / §9 P0-05).
-                    self.clear_marker_degraded();
-                    Ok(())
+                    // Already ACTIVE. Refresh the recorded high-water mark from
+                    // the in-memory admit sequence; a stale marker would let a
+                    // later compaction restore an older sequence. The write is
+                    // file+parent fsynced by write_marker_inner.
+                    let max_sequence = self.admit_sequence.load(Ordering::Acquire);
+                    let r = self.write_marker_inner(&marker_path, false, max_sequence).await;
+                    if r.is_ok() {
+                        self.clear_marker_degraded();
+                    }
+                    r
                 }
                 Err(e) => {
                     // Marker exists but is corrupt/unreadable — mark degraded.
@@ -188,7 +218,10 @@ impl PersistenceWal {
     /// the WAL after all ACKs were confirmed.
     pub async fn check_instance_consistency(&self) -> Result<(), String> {
         let marker_path = self.path.with_extension("wal.instance");
-        if !marker_path.exists() {
+        let marker_exists = tokio::fs::try_exists(&marker_path)
+            .await
+            .map_err(|e| format!("stat marker {}: {e}", marker_path.display()))?;
+        if !marker_exists {
             return Ok(()); // first start, no instance yet
         }
 
@@ -200,7 +233,9 @@ impl PersistenceWal {
             .map_err(|e| format!("parse marker {}: {e}", marker_path.display()))?;
         let is_clean = marker.get("clean").and_then(|c| c.as_bool()).unwrap_or(false);
 
-        let wal_exists = tokio::fs::try_exists(&self.path).await.unwrap_or(false);
+        let wal_exists = tokio::fs::try_exists(&self.path)
+            .await
+            .map_err(|e| format!("stat WAL {}: {e}", self.path.display()))?;
         if !wal_exists {
             if is_clean {
                 // Compact-to-zero removed the WAL and left the marker clean.

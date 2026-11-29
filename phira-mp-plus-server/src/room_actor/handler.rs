@@ -295,6 +295,12 @@ async fn save_round_history(
 
     let mut play_results = Vec::new();
     for (uid, rec) in &results {
+        // A non-finite f32 serializes as JSON null and permanently poisons the
+        // WAL on replay. Sanitize before persistence even though the wire
+        // decoder already rejects NaN/Inf.
+        if !rec.accuracy.is_finite() || !rec.std.is_finite() || !rec.std_score.is_finite() {
+            warn!(user = *uid, "non-finite result sanitized before persistence");
+        }
         play_results.push(crate::room::PlayResult {
             user_id: *uid,
             record_id: rec.id,
@@ -303,7 +309,7 @@ async fn save_round_history(
                 .cloned()
                 .unwrap_or_else(|| format!("{}", uid)),
             score: rec.score,
-            accuracy: rec.accuracy,
+            accuracy: if rec.accuracy.is_finite() { rec.accuracy } else { 0.0 },
             perfect: rec.perfect,
             good: rec.good,
             bad: rec.bad,
@@ -311,8 +317,8 @@ async fn save_round_history(
             max_combo: rec.max_combo,
             full_combo: rec.full_combo,
             aborted: false,
-            std: rec.std,
-            std_score: rec.std_score,
+            std: if rec.std.is_finite() { rec.std } else { 0.0 },
+            std_score: if rec.std_score.is_finite() { rec.std_score } else { 0.0 },
         });
     }
     for uid in &aborted {

@@ -87,16 +87,6 @@ impl DbManager {
             .is_ok()
     }
 
-    /// Record a room snapshot via spawn-and-forget compatibility adapter.
-    /// New production paths should enqueue a typed `PersistenceEvent` instead.
-    pub fn record_room_snapshot_sync(&self, room_id: String, room_uuid: String, payload: Value) {
-        let Self::Pg(pool) = self;
-        let pool = pool.clone();
-        tokio::spawn(async move {
-            let _ = record_room_snapshot_pg(&pool, &room_id, &room_uuid, payload).await;
-        });
-    }
-
     /// Record a room event and return PostgreSQL acknowledgement.
     pub async fn record_room_event(
         &self,
@@ -123,40 +113,6 @@ impl DbManager {
         .is_ok()
     }
 
-    /// Synchronous compatibility adapter for a room event.
-    pub fn record_room_event_sync(
-        &self,
-        kind: &str,
-        room_id: Option<String>,
-        user_id: Option<i32>,
-        payload: Value,
-    ) {
-        let Self::Pg(pool) = self;
-        let pool = pool.clone();
-        let kind = kind.to_string();
-        tokio::spawn(async move {
-            let db = DbManager::Pg(pool);
-            let _ = db.record_room_event(&kind, room_id, user_id, payload).await;
-        });
-    }
-
-    /// Compatibility adapter for room join history. It delegates to the same
-    /// transactional implementation used by `PersistenceWorker`.
-    pub fn record_user_room_history_sync(
-        &self,
-        user_id: i32,
-        room_id: String,
-        room_uuid: String,
-        joined_at: i64,
-    ) {
-        let Self::Pg(pool) = self;
-        let db = DbManager::Pg(pool.clone());
-        tokio::spawn(async move {
-            let _ = db
-                .record_user_room_history(user_id, &room_id, &room_uuid, joined_at)
-                .await;
-        });
-    }
 }
 
 #[cfg(feature = "postgres")]
@@ -167,21 +123,31 @@ async fn record_room_snapshot_pg(
     payload: Value,
 ) -> Result<(), anyhow::Error> {
     let now = now_ms();
+    // Snapshots carry the actor event sequence; a replayed older snapshot must
+    // not overwrite a newer canonical one.
+    let room_seq = payload
+        .get("room_seq")
+        .and_then(Value::as_u64)
+        .unwrap_or(0) as i64;
     let mut transaction = pool.begin().await?;
     let snapshot_write = sqlx::query(
         "INSERT INTO mp_room_snapshots
-           (room_id, room_uuid, payload, created_at, updated_at, sequence)
-         VALUES ($1, $2, $3, $4, $4, nextval('mp_persist_sequence'))
+           (room_id, room_uuid, room_seq, payload, created_at, updated_at, sequence)
+         VALUES ($1, $2, $3, $4, $5, $5, nextval('mp_persist_sequence'))
          ON CONFLICT (room_id) DO UPDATE SET
            room_uuid = EXCLUDED.room_uuid,
+           room_seq = EXCLUDED.room_seq,
            payload = EXCLUDED.payload,
            updated_at = EXCLUDED.updated_at,
            sequence = EXCLUDED.sequence
-         WHERE mp_room_snapshots.room_uuid IS DISTINCT FROM EXCLUDED.room_uuid
-            OR mp_room_snapshots.payload IS DISTINCT FROM EXCLUDED.payload",
+         WHERE EXCLUDED.room_seq > mp_room_snapshots.room_seq
+            OR (EXCLUDED.room_seq = mp_room_snapshots.room_seq
+                AND (mp_room_snapshots.room_uuid IS DISTINCT FROM EXCLUDED.room_uuid
+                     OR mp_room_snapshots.payload IS DISTINCT FROM EXCLUDED.payload))",
     )
     .bind(room_id)
     .bind(room_uuid)
+    .bind(room_seq)
     .bind(&payload)
     .bind(now)
     .execute(&mut *transaction)
