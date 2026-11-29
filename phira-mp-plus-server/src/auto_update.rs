@@ -111,204 +111,28 @@ fn self_replace_blocked_reason() -> Option<&'static str> {
     None
 }
 
-/// Shared HTTP client policy: HTTPS only, TLS 1.2+, and redirects limited to
-/// GitHub release hosts so a compromised/malicious redirect cannot send the
-/// updater to an arbitrary origin.
-fn release_http_client(timeout_secs: u64) -> Result<reqwest::Client> {
-    let client = reqwest::Client::builder()
-        .connect_timeout(Duration::from_secs(15))
-        .timeout(Duration::from_secs(timeout_secs))
-        .https_only(true)
-        .min_tls_version(reqwest::tls::Version::TLS_1_2)
-        .redirect(reqwest::redirect::Policy::custom(|attempt| {
-            let allowed_host = attempt
-                .url()
-                .host_str()
-                .map(|host| {
-                    host.eq_ignore_ascii_case("github.com")
-                        || host.ends_with(".github.com")
-                        || host.eq_ignore_ascii_case("objects.githubusercontent.com")
-                        || host.ends_with(".githubusercontent.com")
-                })
-                .unwrap_or(false);
-            if !allowed_host || attempt.previous().len() >= 5 {
-                attempt.stop()
-            } else {
-                attempt.follow()
-            }
-        }))
-        .build()?;
-    Ok(client)
-}
-
-/// 更新完成标记文件：替换二进制后写入目标版本号；新进程启动时据此输出
-/// "更新完成"一次性提示（校验一致后删除）。
-const UPDATED_VERSION_MARKER: &str = "data/update/updated-version";
-
-/// 启动时调用：检测更新完成标记。
-///
-/// - 标记版本与当前 `CARGO_PKG_VERSION` 一致 → 返回"更新完成"提示，调用方
-///   用 `tracing::info` 输出，随后删除标记（一次性，不重复）。
-/// - 标记版本不一致（旧版残留/下载失败后的残留）→ 记 warn 并清除。
-pub fn check_updated_version_notice() -> Option<String> {
-    let content = std::fs::read_to_string(UPDATED_VERSION_MARKER).ok()?;
-    let _ = std::fs::remove_file(UPDATED_VERSION_MARKER);
-    let marker_version = content.trim();
-    if marker_version == env!("CARGO_PKG_VERSION") {
-        Some(format!("更新完成：已更新到 v{marker_version}"))
-    } else {
-        warn!(
-            target: "auto_update",
-            marker = marker_version,
-            current = env!("CARGO_PKG_VERSION"),
-            "更新标记版本与当前版本不一致，已清除"
-        );
-        None
-    }
-}
-
-/// 版本对比结果信息。
-#[derive(Debug, Clone)]
-pub struct UpdateInfo {
-    pub current_version: String,
-    pub latest_version: String,
-    pub update_available: bool,
-    pub release_tag: String,
-    pub release_url: String,
-    pub published_at: String,
-    /// 发布资产列表（apply 内部用于挑选当前平台资产）。
-    pub(crate) assets: Vec<ReleaseAsset>,
-}
-
-/// GitHub Release 资产。
-#[derive(Debug, Clone)]
-pub(crate) struct ReleaseAsset {
-    pub name: String,
-    pub download_url: String,
-}
-
-/// 解析版本号：去掉 `v` 前缀，按 `.` 拆分为数字段。
-/// 支持任意段数（如 `0.4.190`、`v0.5.2091`）；任何一段非纯数字返回 `None`
-/// （调用方视为无更新，不崩溃）。
-pub fn parse_version(tag: &str) -> Option<Vec<u64>> {
-    let s = tag.trim();
-    let s = s.strip_prefix('v').unwrap_or(s);
-    let mut parts = Vec::new();
-    for seg in s.split('.') {
-        match seg.parse::<u64>() {
-            Ok(n) => parts.push(n),
-            Err(_) => return None,
-        }
-    }
-    if parts.is_empty() {
-        return None;
-    }
-    Some(parts)
-}
-
-/// 按数字段逐段比较（非字典序）：`latest` 大于 `current` 才为真。
-/// 段数不足时按 0 补齐（`0.5` == `0.5.0`）。
-pub fn is_newer(latest: &[u64], current: &[u64]) -> bool {
-    let max_len = latest.len().max(current.len());
-    for i in 0..max_len {
-        let l = latest.get(i).copied().unwrap_or(0);
-        let c = current.get(i).copied().unwrap_or(0);
-        if l != c {
-            return l > c;
-        }
-    }
-    false
-}
-
-/// 比较两个版本 tag（均支持 `v` 前缀）：`a` 严格比 `b` 新才为真。
-/// 任一版本无法解析时返回 `false`（保守处理，不覆盖预约）。
-pub fn is_newer_tag(a: &str, b: &str) -> bool {
-    match (parse_version(a), parse_version(b)) {
-        (Some(a), Some(b)) => is_newer(&a, &b),
-        _ => false,
-    }
-}
-
-#[derive(Deserialize)]
-struct GithubRelease {
-    tag_name: String,
-    html_url: String,
-    published_at: String,
-    assets: Vec<GithubAsset>,
-}
-
-#[derive(Deserialize)]
-struct GithubAsset {
-    name: String,
-    browser_download_url: String,
-}
-
-/// 查询 GitHub 最新 Release 并与当前版本（CARGO_PKG_VERSION）对比。
-pub async fn check(repo: &str) -> Result<UpdateInfo> {
-    let url = format!("https://api.github.com/repos/{repo}/releases/latest");
-    let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(15))
-        .build()?;
-    let resp = client
-        .get(&url)
-        // GitHub API 要求显式 User-Agent，否则返回 403。
-        .header(
-            reqwest::header::USER_AGENT,
-            format!("phira-mp-plus-server/{}", env!("CARGO_PKG_VERSION")),
-        )
-        .send()
-        .await?;
-    if !resp.status().is_success() {
-        bail!("GitHub API 返回 {}（{url}）", resp.status());
-    }
-    let release: GithubRelease = resp.json().await?;
-
-    let current_tag = format!("v{}", env!("CARGO_PKG_VERSION"));
-    let latest = parse_version(&release.tag_name);
-    let current = parse_version(&current_tag);
-    let update_available = match (latest.as_deref(), current.as_deref()) {
-        (Some(latest), Some(current)) => is_newer(latest, current),
-        // 无法解析的 tag 视为无更新，仅告警，绝不崩溃。
-        (None, _) => {
-            warn!(
-                tag = %release.tag_name,
-                "无法解析最新 Release 版本号，跳过更新判定"
-            );
-            false
-        }
-        (Some(_), None) => {
-            warn!(
-                current = %current_tag,
-                "无法解析当前版本号，跳过更新判定"
-            );
-            false
-        }
-    };
-
-    Ok(UpdateInfo {
-        current_version: env!("CARGO_PKG_VERSION").to_string(),
-        latest_version: release.tag_name.clone(),
-        update_available,
-        release_tag: release.tag_name,
-        release_url: release.html_url,
-        published_at: release.published_at,
-        assets: release
-            .assets
-            .into_iter()
-            .map(|a| ReleaseAsset {
-                name: a.name,
-                download_url: a.browser_download_url,
+/// Redirect policy shared by both release clients: HTTPS is enforced by the
+/// client, and a redirect may only stay on GitHub release hosts (max 5 hops).
+fn release_redirect_policy() -> reqwest::redirect::Policy {
+    reqwest::redirect::Policy::custom(|attempt| {
+        let allowed_host = attempt
+            .url()
+            .host_str()
+            .map(|host| {
+                host.eq_ignore_ascii_case("github.com")
+                    || host.ends_with(".github.com")
+                    || host.eq_ignore_ascii_case("objects.githubusercontent.com")
+                    || host.ends_with(".githubusercontent.com")
             })
-            .collect(),
+            .unwrap_or(false);
+        if !allowed_host || attempt.previous().len() >= 5 {
+            attempt.stop()
+        } else {
+            attempt.follow()
+        }
     })
 }
 
-/// 选择匹配当前平台的发布资产。
-///
-/// Linux 产物统一为静态 musl（x86_64/aarch64 各一件，纯静态、无 glibc
-/// 依赖，兼容任意 Linux 版本）；Release 不再发布 glibc 构建。按优先级逐个
-/// needle 精确匹配。全部未命中返回 `None`，调用方给出明确错误、不下载
-/// 错误资产。
 fn pick_asset(assets: &[ReleaseAsset]) -> Option<&ReleaseAsset> {
     #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
     let needles: &[&str] = &["linux-musl", "x86_64-musl", "amd64-musl"];
@@ -333,7 +157,13 @@ async fn expected_asset_sha256(assets: &[ReleaseAsset], asset_name: &str) -> Res
         .iter()
         .find(|asset| asset.name.eq_ignore_ascii_case("SHA256SUMS") || asset.name.eq_ignore_ascii_case("SHA256SUMS.txt"))
         .ok_or_else(|| anyhow!("Release 缺少 SHA256SUMS，拒绝自动更新"))?;
-    let client = release_http_client(60)?;
+    let client = reqwest::Client::builder()
+        .connect_timeout(Duration::from_secs(15))
+        .timeout(Duration::from_secs(60))
+        .https_only(true)
+        .min_tls_version(reqwest::tls::Version::TLS_1_2)
+        .redirect(release_redirect_policy())
+        .build()?;
     let mut resp = client
         .get(&manifest.download_url)
         .header(
@@ -378,7 +208,13 @@ fn checksum_for_asset(text: &str, asset_name: &str) -> Option<String> {
 /// Stream an asset into a persistent `.part` file. Interrupted downloads are
 /// resumed with Range; servers that ignore Range safely restart from byte 0.
 async fn download_asset_to_part(download_url: &str, part_path: &std::path::Path) -> Result<()> {
-    let client = release_http_client(600)?;
+    let client = reqwest::Client::builder()
+        .connect_timeout(Duration::from_secs(15))
+        .timeout(Duration::from_secs(600))
+        .https_only(true)
+        .min_tls_version(reqwest::tls::Version::TLS_1_2)
+        .redirect(release_redirect_policy())
+        .build()?;
     let mut last_error = None;
     for attempt in 0..3u64 {
         let existing = std::fs::metadata(part_path).map(|meta| meta.len()).unwrap_or(0);
