@@ -159,6 +159,9 @@ struct AuthAcceptedState {
     /// 为 (previous_session, previous_generation)，使旧连接的 origin 判定重新
     /// 成立。仅 reconnect 路径为 `Some`，新用户路径为 `None`。
     previous_generation: Option<u64>,
+    /// 本次重连发生时旧 Session 是否处于 dangle 宽限期。失败时必须重新武装
+    /// 宽限清理，否则旧用户会永久幽灵在线。
+    previous_was_dangling: bool,
 }
 
 /// PMP44 P0-E: 认证回滚判定（纯逻辑，供单测）。成功路径为
@@ -228,6 +231,7 @@ async fn rollback_failed_auth(
     // 正在执行的绑定恢复与 rejection flush（且可能 abort 认证任务本身）。
     let user_id = user.map(|u| u.id).unwrap_or_default();
     let user_name = user.map(|u| u.name.clone()).unwrap_or_default();
+    let mut rearm_dangle: Option<(Arc<User>, Uuid)> = None;
     if let Some(user) = user {
         // PMP47 A 原子加固: 单一写锁内「检查并替换」。仅当失败的 B 仍是当前
         // 绑定且存在旧 A 时，一步恢复 A（绝不覆盖更新的 C）；B 曾绑定但无旧 A
@@ -250,6 +254,7 @@ async fn rollback_failed_auth(
                         prev_generation = *prev_gen,
                         "reconnect failed; atomically restored previous session binding"
                     );
+                    rearm_dangle = Some((Arc::clone(user), prev_session.id));
                 } else {
                     tracing::debug!(
                         user = user.id,
@@ -261,11 +266,24 @@ async fn rollback_failed_auth(
                 user.clear_session_if_matches(*session_id, *generation)
                     .await;
             }
-            (None, _) => {}
+            (None, Some((prev_session, _))) => {
+                // Binding was never replaced (failure before set_session); the
+                // previous session is still current, so its grace can be re-armed.
+                rearm_dangle = Some((Arc::clone(user), prev_session.id));
+            }
+            (None, None) => {}
         }
         // 本次认证新建的用户：仅当 server.users 仍指向该 User 时移除
         //（Arc::ptr_eq 守卫，与既有代码一致）。
         if newly_created {
+            // Registration removal and offline bookkeeping share the global
+            // registration gate with reconnect: a concurrent reconnect can
+            // never be mistaken for this failed auth and removed.
+            let registration_guard = if user.id >= 0 {
+                Some(server.user_registration_gate.lock().await)
+            } else {
+                None
+            };
             // PMP45 P0-E: 仅当该 User 未被更新的认证接管时才移除注册——
             // 判定绑定会话是否仍属于本次失败认证（或已无绑定）。
             let ours = {
@@ -291,8 +309,13 @@ async fn rollback_failed_auth(
                 {
                     users.remove(&user.id);
                 }
+                drop(users);
+                // Monitors (negative id) never affect the all-offline clock.
+                if user.id >= 0 {
+                    server.note_user_offline().await;
+                }
             }
-            server.note_user_offline().await;
+            drop(registration_guard);
         }
     }
     // PMP45 P0-A: WAL 事实已存在（durable）则补发断连 + 离线补偿，杜绝
@@ -336,6 +359,18 @@ async fn rollback_failed_auth(
     // Err；仅关闭传输交由 lost-connection worker 处理。
     if send_err {
         send_auth_rejection(send_tx, reason).await;
+    }
+    // The reconnect cancelled the old grace timer. Since this attempt failed and
+    // the old binding is current again, restart the grace so the old user cannot
+    // stay online forever.
+    let previous_was_dangling = this
+        .get()
+        .and_then(|session| session.previous_was_dangling.get().copied())
+        .unwrap_or(false);
+    if let Some((user, previous_session_id)) =
+        rearm_dangle.filter(|_| previous_was_dangling)
+    {
+        user.rearm_dangle_grace(previous_session_id).await;
     }
     if let Some(session) = this.get() {
         session.activation_state.store(2, Ordering::Release);
@@ -1107,6 +1142,16 @@ pub struct Session {
     /// advances past this Session after a reconnect.
     pub bound_generation: std::sync::OnceLock<u64>,
 
+    /// Reconnect handoff: the session this auth replaced, captured before
+    /// `set_session`. `accept` restores it if this auth never reaches Active
+    /// (timeout path), so a failed reconnect cannot leave the user unreachable.
+    pub(crate) previous_binding: std::sync::OnceLock<(std::sync::Weak<Session>, u64)>,
+    /// Whether this auth created the `User` record (timeout cleanup).
+    pub(crate) newly_created: std::sync::OnceLock<bool>,
+    /// Whether the replaced session was inside the dangle grace when this
+    /// reconnect started. Failure paths re-arm the grace explicitly.
+    pub(crate) previous_was_dangling: std::sync::OnceLock<bool>,
+
     /// P0-B outbound activation barrier. Created before the Stream so the auth
     /// callback can open it the moment `Authenticate(Ok)` is proven flushed.
     /// 构造后仅保留引用（出站任务持有同一 Arc）；`Session` 自身不再经此字段
@@ -1442,7 +1487,16 @@ impl Session {
                                         }
                                         if let Some(existing) = existing_user {
                                             info!("reconnect");
-                                            *existing.dangle_mark.lock().await = None;
+                                            // Take the pending dangle mark so the old grace
+                                            // timer cannot clean up during this handoff. If
+                                            // this reconnect fails, rollback restores the
+                                            // binding and re-arms the grace explicitly.
+                                            let previous_was_dangling = existing
+                                                .dangle_mark
+                                                .lock()
+                                                .await
+                                                .take()
+                                                .is_some();
                                             // PMP44 P0-E: 捕获被取代的旧 Session；其关闭推迟到
                                             // 新会话达到 AuthPhase::Active 之后（PMP45 P0-D/P0-C
                                             // 两阶段交接）。若中途失败，旧连接仍完整可回滚。
@@ -1477,6 +1531,7 @@ impl Session {
                                                     newly_created: false,
                                                     previous_session,
                                                     previous_generation,
+                                                    previous_was_dangling,
                                                 }),
                                             })
                                         } else {
@@ -1526,6 +1581,7 @@ impl Session {
                                                     newly_created: true,
                                                     previous_session: None,
                                                     previous_generation: None,
+                                                    previous_was_dangling: false,
                                                 }),
                                             })
                                         }
@@ -1550,6 +1606,7 @@ impl Session {
                                     newly_created,
                                     previous_session,
                                     previous_generation,
+                                    previous_was_dangling,
                                 }) = auth_resolved.accepted
                                 else {
                                     // Authentication was deliberately rejected and the Session
@@ -1572,7 +1629,29 @@ impl Session {
                                     // Accepted 已发出但 Session 未构造（oneshot 被丢弃）——
                                     // 防御性终止，不进入成功路径。
                                     panicked.store(true, Ordering::SeqCst);
+                                    // The reconnect took the old dangle mark; put the
+                                    // user back into grace instead of leaving a ghost.
+                                    if let Some(previous) = previous_session
+                                        .as_ref()
+                                        .filter(|_| previous_was_dangling)
+                                    {
+                                        Arc::clone(&user).rearm_dangle_grace(previous.id).await;
+                                    }
                                     return;
+                                }
+                                // Record what this auth replaced / created so the
+                                // accept-side timeout fallback can restore the old
+                                // binding or remove a newly created user.
+                                if let Some(session) = this.get() {
+                                    let _ = session.newly_created.set(newly_created);
+                                    let _ = session
+                                        .previous_was_dangling
+                                        .set(previous_was_dangling);
+                                    if let Some((previous, generation)) = &previous_restore {
+                                        let _ = session
+                                            .previous_binding
+                                            .set((Arc::downgrade(previous), *generation));
+                                    }
                                 }
                                 // Initialize per-session mailbox
                                 if let Some(session) = this.get() {
@@ -3066,6 +3145,9 @@ impl Session {
             user,
             category,
             bound_generation: std::sync::OnceLock::new(),
+            previous_binding: std::sync::OnceLock::new(),
+            newly_created: std::sync::OnceLock::new(),
+            previous_was_dangling: std::sync::OnceLock::new(),
             gate,
             active: OnceLock::new(),
             activation_state: std::sync::atomic::AtomicU8::new(0),

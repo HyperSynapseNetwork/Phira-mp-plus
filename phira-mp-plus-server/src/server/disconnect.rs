@@ -59,7 +59,14 @@ pub(crate) async fn run_admin_kick_user(
         .map(Arc::clone)
         .ok_or("user not found")?;
 
-    if let Some(room) = user.room.read().await.as_ref().map(Arc::clone) {
+    // Clone the room handle and drop the read guard before any await: holding
+    // `user.room` read across `remove_user().await` can deadlock against the
+    // room actor's write-lock paths.
+    let room = {
+        let guard = user.room.read().await;
+        guard.as_ref().map(Arc::clone)
+    };
+    if let Some(room) = room {
         // All membership changes, including administrative kicks, go through
         // the room actor. This keeps actor membership and connection
         // references from diverging and lets the actor own LeaveRoom events.
@@ -106,7 +113,9 @@ pub(crate) async fn run_admin_kick_user(
     drop(users);
     drop(registration_guard);
 
-    state.note_user_offline().await;
+    if target_id >= 0 {
+        state.note_user_offline().await;
+    }
 
     if let Some(session) = target_session {
         let mut args = fluent::FluentArgs::new();

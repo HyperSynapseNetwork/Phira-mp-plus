@@ -70,3 +70,45 @@ fn auth_snapshot_does_not_hold_room_read_guard_across_await() {
         "auth path must clone the room Arc out of the read guard"
     );
 }
+
+#[test]
+fn reconnect_takes_dangle_mark_and_rearms_on_failure() {
+    let source = session_source();
+
+    // Pre-fix shape: reconnect cleared the mark with `= None`, so a failed
+    // handoff left the user online with no grace timer.
+    assert!(
+        !source.contains("*existing.dangle_mark.lock().await = None"),
+        "reconnect must take the pending dangle mark instead of clearing it"
+    );
+    assert!(
+        source.contains("previous_was_dangling"),
+        "reconnect must remember whether the old session was dangling"
+    );
+
+    let body = rollback_body(&source);
+    assert!(
+        body.contains("previous_was_dangling") && body.contains("rearm_dangle_grace("),
+        "failed reconnect rollback must re-arm the old dangle grace"
+    );
+}
+
+#[test]
+fn accept_timeout_restores_previous_binding_or_removes_new_user() {
+    let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let source = std::fs::read_to_string(manifest.join("src/server/accept.rs"))
+        .expect("src/server/accept.rs should be readable");
+
+    assert!(
+        source.contains("session.previous_binding"),
+        "accept timeout must restore the previous binding"
+    );
+    assert!(
+        source.contains("session.newly_created"),
+        "accept timeout must remove a newly created user"
+    );
+    assert!(
+        source.contains("replace_binding_if_matches"),
+        "accept timeout must use the atomic binding restore helper"
+    );
+}
