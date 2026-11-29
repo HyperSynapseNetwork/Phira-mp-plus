@@ -31,8 +31,9 @@ pub fn spawn_runtime_event_observer(event_bus: Arc<crate::event_bus::EventBus>) 
 
 /// Subscribe to EventBus events and drive real side effects.
 pub fn spawn_event_subscribers(state: &Arc<PlusServerState>) {
+    // The subscriber only drains the bus; it must not hold a strong reference
+    // to the whole server state for the process lifetime.
     let mut rx = state.event_bus.subscribe();
-    let _state = Arc::clone(state);
     crate::supervisor_actor::spawn_critical("event-subscribers", async move {
         loop {
             match rx.recv().await {

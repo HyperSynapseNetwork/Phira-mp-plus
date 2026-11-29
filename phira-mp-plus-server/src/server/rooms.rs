@@ -36,27 +36,22 @@ impl PlusServerState {
 
     /// 获取房间 monitor 会话
     pub async fn get_room_monitor(&self) -> Option<Arc<crate::session::Session>> {
-        self.room_monitor
-            .read()
-            .await
-            .as_ref()
-            .and_then(Weak::upgrade)
+        self.handles().session().room_monitor().await
     }
     /// 设置房间 monitor 会话
     pub async fn set_room_monitor(&self, session: Weak<crate::session::Session>) {
-        *self.room_monitor.write().await = Some(session);
+        self.handles().session().set_room_monitor(session).await;
     }
     /// 获取游戏 monitor 会话
     pub async fn get_game_monitor(&self, player_id: i32) -> Option<Arc<crate::session::Session>> {
-        self.game_monitors
-            .read()
-            .await
-            .get(&player_id)
-            .and_then(Weak::upgrade)
+        self.handles().session().game_monitor(player_id).await
     }
     /// 设置游戏 monitor 会话
     pub async fn set_game_monitor(&self, player_id: i32, session: Weak<crate::session::Session>) {
-        self.game_monitors.write().await.insert(player_id, session);
+        self.handles()
+            .session()
+            .set_game_monitor(player_id, session)
+            .await;
     }
 
     // ── Room creation ────────────────────────────────────────────────

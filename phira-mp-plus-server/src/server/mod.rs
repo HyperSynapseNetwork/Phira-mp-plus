@@ -15,7 +15,21 @@
 //! | `query`       | State query dispatch (sync engine for CLI/WIT/Web) |
 //! | `rooms`       | Room management methods on PlusServerState  |
 //! | `snapshot`    | RoomSnapshot, UserSnapshot, build_snapshot, room_snapshot |
-//! | `state`       | PlusServerState, PlusServer, ServerStats struct definitions |
+//! | `state`       | PlusServerState, 7 narrow capability handles, PlusServer |
+//!
+//! **Layer contract (L0 → L3, target for the ongoing split):**
+//!
+//! | Layer | Contents |
+//! |-------|----------|
+//! | L0    | config values, `rate_limiter`, `db`, `wal` |
+//! | L1    | `session`, `room_actor`, `plugin`, `persistence`, `openuds` |
+//! | L2    | this module: `ServerHandles` façade, `init`, `rooms`, `events`, `query` |
+//! | L3    | `cli`, `plugin_http`, `main` |
+//!
+//! `PlusServerState::handles()` already exposes the seven capability areas,
+//! but the flat fields stay public for backward compatibility, so the DAG is
+//! a review convention today, not yet a compiler-enforced boundary. New
+//! subsystem code should take the matching handle instead of the container.
 //!
 //! **Compatibility:** All `crate::server::*` items are re-exported so
 //! existing callers keep working unchanged during the migration.
