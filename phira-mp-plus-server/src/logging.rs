@@ -531,7 +531,8 @@ pub fn init(
     let (sentry_guard, sentry_layer) = {
         let configured = std::env::var("SENTRY_DSN")
             .ok()
-            .filter(|value| !value.trim().is_empty())
+            .map(|value| value.trim().to_string())
+            .filter(|value| !value.is_empty())
             .or_else(|| {
                 sentry_dsn
                     .as_deref()

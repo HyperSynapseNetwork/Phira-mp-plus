@@ -36,7 +36,7 @@ max_sessions: 4096
 max_pending_auth: 256
 
 # SIGTERM/Ctrl+C 后，通知会话、插件事件、持久化 flush 与受监督任务退出共享的总时限。
-graceful_shutdown_timeout_secs: 15
+graceful_shutdown_timeout_secs: 20
 
 # ---- 认证 / Phira API ----
 

@@ -91,10 +91,15 @@ fn sanitize_asset_name(name: &str) -> Option<&str> {
 /// binary in place; `apply` reports this instead of corrupting the container
 /// layer or failing halfway through.
 fn self_replace_blocked_reason() -> Option<&'static str> {
-    if std::path::Path::new("/.dockerenv").exists()
-        || std::env::var_os("container").is_some()
-        || std::env::var_os("CONTAINER").is_some()
-    {
+    let container_var = ["container", "CONTAINER"]
+        .iter()
+        .find_map(|name| std::env::var(name).ok())
+        .map(|value| {
+            let value = value.trim().to_ascii_lowercase();
+            !(value.is_empty() || value == "false" || value == "0")
+        })
+        .unwrap_or(false);
+    if std::path::Path::new("/.dockerenv").exists() || container_var {
         return Some("running inside a container");
     }
     if std::env::var_os("INVOCATION_ID").is_some() || std::env::var_os("JOURNAL_STREAM").is_some()
@@ -176,6 +181,30 @@ pub(crate) struct ReleaseAsset {
 /// 解析版本号：去掉 `v` 前缀，按 `.` 拆分为数字段。
 /// 支持任意段数（如 `0.4.190`、`v0.5.2091`）；任何一段非纯数字返回 `None`
 /// （调用方视为无更新，不崩溃）。
+/// Split a tag into numeric core + prerelease flag.
+///
+/// `1.0.0-rc.1` parses as `([1,0,0], true)`: the numeric core is comparable and
+/// the prerelease marker makes it older than the final `1.0.0`.
+fn split_version(tag: &str) -> Option<(Vec<u64>, bool)> {
+    let tag = tag.trim();
+    let tag = tag.strip_prefix('v').or_else(|| tag.strip_prefix('V')).unwrap_or(tag);
+    let (core, rest) = match tag.split_once('-') {
+        Some((core, rest)) => (core, Some(rest)),
+        None => (tag, None),
+    };
+    // Ignore build metadata (`+...`) in both forms.
+    let core = core.split('+').next().unwrap_or(core);
+    let segments: Vec<u64> = core
+        .split('.')
+        .map(|segment| segment.parse::<u64>().ok())
+        .collect::<Option<_>>()?;
+    if segments.is_empty() {
+        return None;
+    }
+    let prerelease = rest.is_some() || tag.contains('-');
+    Some((segments, prerelease))
+}
+
 pub fn parse_version(tag: &str) -> Option<Vec<u64>> {
     let s = tag.trim();
     let s = s.strip_prefix('v').unwrap_or(s);
@@ -209,8 +238,13 @@ pub fn is_newer(latest: &[u64], current: &[u64]) -> bool {
 /// 比较两个版本 tag（均支持 `v` 前缀）：`a` 严格比 `b` 新才为真。
 /// 任一版本无法解析时返回 `false`（保守处理，不覆盖预约）。
 pub fn is_newer_tag(a: &str, b: &str) -> bool {
-    match (parse_version(a), parse_version(b)) {
-        (Some(a), Some(b)) => is_newer(&a, &b),
+    match (split_version(a), split_version(b)) {
+        (Some((a, a_pre)), Some((b, b_pre))) => match a.cmp(&b) {
+            std::cmp::Ordering::Greater => true,
+            std::cmp::Ordering::Less => false,
+            // Same numeric core: a final release is newer than its rc.
+            std::cmp::Ordering::Equal => !a_pre && b_pre,
+        },
         _ => false,
     }
 }
@@ -233,7 +267,11 @@ struct GithubAsset {
 pub async fn check(repo: &str) -> Result<UpdateInfo> {
     let url = format!("https://api.github.com/repos/{repo}/releases/latest");
     let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(15))
+        .connect_timeout(Duration::from_secs(15))
+        .timeout(Duration::from_secs(30))
+        .https_only(true)
+        .min_tls_version(reqwest::tls::Version::TLS_1_2)
+        .redirect(release_redirect_policy())
         .build()?;
     let resp = client
         .get(&url)
@@ -253,7 +291,7 @@ pub async fn check(repo: &str) -> Result<UpdateInfo> {
     let latest = parse_version(&release.tag_name);
     let current = parse_version(&current_tag);
     let update_available = match (latest.as_deref(), current.as_deref()) {
-        (Some(latest), Some(current)) => is_newer(latest, current),
+        (Some(_), Some(_)) => is_newer_tag(&release.tag_name, &current_tag),
         // 无法解析的 tag 视为无更新，仅告警，绝不崩溃。
         (None, _) => {
             warn!(
@@ -352,6 +390,13 @@ async fn expected_asset_sha256(assets: &[ReleaseAsset], asset_name: &str) -> Res
         .ok_or_else(|| anyhow!("SHA256SUMS 中没有资产 {asset_name}"))
 }
 
+/// Parse the start offset of a `Content-Range: bytes <start>-<end>/<total>`
+/// header.
+fn content_range_start(value: &str) -> Option<u64> {
+    let rest = value.trim().strip_prefix("bytes ")?;
+    rest.split('-').next()?.trim().parse().ok()
+}
+
 fn checksum_for_asset(text: &str, asset_name: &str) -> Option<String> {
     for line in text.lines() {
         let mut parts = line.split_whitespace();
@@ -391,21 +436,30 @@ async fn download_asset_to_part(download_url: &str, part_path: &std::path::Path)
         }
         match request.send().await {
             Ok(mut response) if response.status().is_success() => {
-                // Only resume when the server confirms the requested offset;
-                // a 206 with a different range start would silently splice two
-                // unrelated byte ranges into the artifact.
-                let resumed = existing > 0
-                    && response.status() == reqwest::StatusCode::PARTIAL_CONTENT
-                    && response
+                // Only resume when the server confirms the requested offset.
+                // A 206 that starts anywhere else must not be spliced into the
+                // existing bytes; `bytes 0-` means the server chose to send the
+                // whole file, which is safe to write from scratch.
+                let mut resumed = false;
+                if response.status() == reqwest::StatusCode::PARTIAL_CONTENT {
+                    let start = response
                         .headers()
                         .get(reqwest::header::CONTENT_RANGE)
                         .and_then(|value| value.to_str().ok())
-                        .map(|value| {
-                            value
-                                .trim_start()
-                                .starts_with(&format!("bytes {existing}-"))
-                        })
-                        .unwrap_or(false);
+                        .and_then(content_range_start);
+                    match start {
+                        Some(start) if existing > 0 && start == existing => resumed = true,
+                        Some(0) => resumed = false,
+                        _ => {
+                            drop(response);
+                            let _ = std::fs::remove_file(part_path);
+                            last_error = Some(anyhow!(
+                                "服务器返回非预期 Content-Range 起点，已清空临时文件"
+                            ));
+                            continue;
+                        }
+                    }
+                }
                 let stream_result: Result<()> = async {
                     let mut file = std::fs::OpenOptions::new()
                         .create(true)
@@ -508,7 +562,7 @@ fn replace_executable(tmp_path: &str, target: &std::path::Path) -> Result<()> {
 ///   （min_idle_minutes），不满足只返回原因、不预约；满足则立即执行。
 /// - `force=true` 跳过全部检查（预约执行器/`update force` 使用）。
 /// - 下载匹配平台的资产 → 写到 `data/update/` → 替换当前可执行文件 →
-///   以相同参数 spawn 新进程接管。
+///   置 `restart_requested`，由统一优雅停机管线 drain 后退出，交给服务管理器重启。
 pub async fn apply(state: &Arc<PlusServerState>, force: bool) -> Result<String> {
     // Single-flight: a scheduled runner, a CLI command and a plugin call can
     // all trigger an update; only one may download/replace at a time.
@@ -844,6 +898,22 @@ mod tests {
         ] {
             assert_eq!(super::sanitize_asset_name(good), Some(good));
         }
+    }
+
+    #[test]
+    fn prerelease_is_older_than_the_final_release() {
+        assert!(super::is_newer_tag("v1.0.0", "v1.0.0-rc.1"));
+        assert!(!super::is_newer_tag("v1.0.0-rc.1", "v1.0.0"));
+        assert!(!super::is_newer_tag("v1.0.0-rc.1", "v1.0.0-rc.1"));
+        assert!(super::is_newer_tag("v1.0.1", "v1.0.0-rc.1"));
+    }
+
+    #[test]
+    fn content_range_start_parses_only_well_formed_headers() {
+        assert_eq!(super::content_range_start("bytes 0-99/100"), Some(0));
+        assert_eq!(super::content_range_start("bytes 128-255/256"), Some(128));
+        assert_eq!(super::content_range_start("items 0-1/2"), None);
+        assert_eq!(super::content_range_start("bytes -/1"), None);
     }
 
     #[test]

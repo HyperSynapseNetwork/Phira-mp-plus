@@ -581,13 +581,28 @@ async fn main() -> Result<()> {
 
     // An auto-update replaced the binary and asked for a restart: use the
     // documented non-zero code so systemd (`Restart=on-failure`) and Docker
-    // restart into the new binary. Sessions/WAL were drained above.
-    if phira_mp_plus_server::auto_update::restart_requested() {
+    // restart into the new binary. Sessions/WAL were drained above; if the
+    // shutdown was not durable, fall through to the persistence error path so
+    // a data-loss exit is never disguised as a clean update restart.
+    let restart_requested = phira_mp_plus_server::auto_update::restart_requested();
+    let restart_safe =
+        restart_requested && persistence_ok && hf_recon.dropped == 0 && hf_recon.pending == 0;
+    if restart_safe {
+        info!("restarting to apply the downloaded update");
+        // Drain the non-blocking log worker before the hard exit; destructors
+        // do not run on `process::exit`.
+        drop(_log_guard);
         use std::io::Write;
         let _ = std::io::stdout().flush();
         let _ = std::io::stderr().flush();
-        info!("restarting to apply the downloaded update");
         std::process::exit(phira_mp_plus_server::auto_update::RESTART_EXIT_CODE);
+    }
+    if restart_requested {
+        return Err(anyhow!(
+            "update applied but shutdown was not durable (persistence_ok={persistence_ok},              hf_dropped={}, hf_pending={}); refusing to report a clean restart",
+            hf_recon.dropped,
+            hf_recon.pending
+        ));
     }
 
     if persistence_ok {
