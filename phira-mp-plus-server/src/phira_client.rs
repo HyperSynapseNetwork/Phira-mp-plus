@@ -19,6 +19,11 @@ use std::{
 use tokio::time;
 use tracing::warn;
 
+/// Hard cap for a single chart audio payload decompressed into memory. The ZIP
+/// central directory can claim 4 GiB uncompressed; preallocating that would OOM
+/// the server before any validation.
+const MAX_CHART_AUDIO_BYTES: usize = 32 * 1024 * 1024;
+
 pub const PHIRA_RETRY_NOTICE: &str = "Phira服务器太烂了，我们正在重试以保证你的流畅体验";
 pub const PHIRA_LEGACY_502_MARKER: &str = "认证失败 502错误";
 pub const PHIRA_LEGACY_502_TEXT: &str =
@@ -564,7 +569,13 @@ pub struct PhiraRetryClient {
 
 impl PhiraRetryClient {
     pub fn new(policy: PhiraHttpPolicy) -> Result<Self> {
-        let client = reqwest::Client::builder().timeout(policy.timeout).build()?;
+        let client = reqwest::Client::builder()
+            .timeout(policy.timeout)
+            .connect_timeout(Duration::from_secs(5))
+            // Never follow redirects blindly: an upstream/CDN response must not
+            // be able to redirect the server to an internal/private address.
+            .redirect(reqwest::redirect::Policy::none())
+            .build()?;
         let circuit_breaker = PhiraCircuitBreaker::new(policy.circuit_breaker.clone());
         Ok(Self {
             client,
@@ -690,14 +701,14 @@ impl PhiraRetryClient {
                         self.circuit_breaker.record_failure();
                         self.record_failure_kind(
                             PhiraHttpFailureKind::RetryableStatus,
-                            format!("Phira API request failed: {status} {body}"),
+                            format!("Phira API request failed: {status}"),
                         );
                     } else {
                         // Client-side/non-retryable statuses are real failures for the caller,
                         // but they should not open the upstream circuit breaker.
                         self.record_failure_kind(
                             PhiraHttpFailureKind::NonRetryableStatus,
-                            format!("Phira API request failed: {status} {body}"),
+                            format!("Phira API request failed: {status}"),
                         );
                     }
                     if status == reqwest::StatusCode::BAD_GATEWAY
@@ -705,7 +716,7 @@ impl PhiraRetryClient {
                     {
                         bail!(PHIRA_LEGACY_502_TEXT);
                     }
-                    bail!("Phira API request failed: {status} {body}");
+                    bail!("Phira API request failed: {status}");
                 }
                 Err(err) if phira_error_retryable(&err) && attempt < self.policy.max_retries => {
                     self.counters.retry_attempts.fetch_add(1, Ordering::Relaxed);
@@ -772,6 +783,87 @@ impl PhiraRetryClient {
         .ok()
     }
 
+    /// Reject URL literals that point at loopback/private/link-local/metadata
+    /// addresses. Domain names are allowed (the configured endpoint is
+    /// operator-controlled); redirects are already disabled.
+    fn url_is_denied(url: &str) -> bool {
+        let Ok(parsed) = reqwest::Url::parse(url) else {
+            return true;
+        };
+        let Some(host) = parsed.host_str() else {
+            return true;
+        };
+        // `Url::host_str()` keeps IPv6 brackets: [::1] -> ::1.
+        let host = host.trim_start_matches('[').trim_end_matches(']');
+        if host.eq_ignore_ascii_case("localhost") {
+            return true;
+        }
+        host.parse::<std::net::IpAddr>()
+            .map(Self::ip_is_denied)
+            .unwrap_or(false)
+    }
+
+    fn ip_is_denied(ip: std::net::IpAddr) -> bool {
+        match ip {
+            std::net::IpAddr::V4(v4) => {
+                v4.is_private()
+                    || v4.is_loopback()
+                    || v4.is_link_local()
+                    || v4.is_unspecified()
+                    || v4.is_broadcast()
+            }
+            std::net::IpAddr::V6(v6) => {
+                v6.is_loopback()
+                    || v6.is_unspecified()
+                    || v6.is_unique_local()
+                    || v6.is_unicast_link_local()
+            }
+        }
+    }
+
+    /// Resolve a hostname and fail closed if any A/AAAA answer is private.
+    /// The request itself re-resolves, so a rebinding attacker still has a
+    /// narrow window; full IP pinning would require a custom connector.
+    async fn host_resolves_to_denied(url: &str) -> bool {
+        let Ok(parsed) = reqwest::Url::parse(url) else {
+            return true;
+        };
+        let Some(host) = parsed.host_str() else {
+            return true;
+        };
+        let host = host.trim_start_matches('[').trim_end_matches(']');
+        if host.parse::<std::net::IpAddr>().is_ok() {
+            return false; // literal already checked by url_is_denied
+        }
+        let port = parsed.port_or_known_default().unwrap_or(443);
+        let resolved = tokio::time::timeout(
+            Duration::from_secs(3),
+            tokio::net::lookup_host((host, port)),
+        )
+        .await;
+        match resolved {
+            Ok(Ok(addrs)) => addrs.into_iter().any(|addr| Self::ip_is_denied(addr.ip())),
+            // DNS failure/timeout is fail-closed for an untrusted chart URL.
+            _ => true,
+        }
+    }
+
+    /// Read a response body with a hard byte cap. `Response::bytes()` buffers
+    /// the entire body, so a server that ignores Range and returns the whole
+    /// .phira file could OOM the process.
+    async fn read_body_limited(resp: reqwest::Response, max: usize) -> Option<Vec<u8>> {
+        let mut body = Vec::new();
+        let mut resp = resp;
+        while let Some(chunk) = resp.chunk().await.ok()? {
+            if body.len().saturating_add(chunk.len()) > max {
+                tracing::warn!(max, received = body.len(), "HTTP body exceeds safety cap");
+                return None;
+            }
+            body.extend_from_slice(&chunk);
+        }
+        Some(body)
+    }
+
     /// Fetch chart duration by downloading just the audio file from the
     /// .phira zip via HTTP Range requests and probing it with lofty
     /// (MP3/FLAC/WAV/OGG). Returns seconds, or None if unavailable.
@@ -780,6 +872,14 @@ impl PhiraRetryClient {
     /// 全局 5s 超时用宽松值，避免慢链路掐断下载导致时长回退 120s。
     pub async fn fetch_chart_duration(&self, file_url: &str) -> Option<f64> {
         const CHART_AUDIO_FETCH_TIMEOUT: Duration = Duration::from_secs(100);
+        if Self::url_is_denied(file_url) {
+            tracing::warn!(file_url, "chart_duration: refusing private/loopback chart URL");
+            return None;
+        }
+        if Self::host_resolves_to_denied(file_url).await {
+            tracing::warn!(file_url, "chart_duration: host resolves to a private/denied address");
+            return None;
+        }
 
         // 1. Download last 64KB to find EOCD + central directory offset
         let tail_resp = self
@@ -791,6 +891,10 @@ impl PhiraRetryClient {
             .await
             .ok()?;
         let tail_status = tail_resp.status().as_u16();
+        if tail_status != 206 {
+            tracing::debug!(file_url, tail_status, "chart_duration: server ignored tail Range");
+            return None;
+        }
         // 从 Content-Range 的 `/total` 解析文件总大小，用于钳制音频请求的 range_end
         //（避免超过 EOF 的非法 Range 在部分 CDN 节点上触发 416/错乱）。
         let file_total = tail_resp
@@ -799,7 +903,7 @@ impl PhiraRetryClient {
             .and_then(|v| v.to_str().ok())
             .and_then(|s| s.rsplit('/').next())
             .and_then(|s| s.parse::<u64>().ok());
-        let tail = tail_resp.bytes().await.ok()?;
+        let tail = Self::read_body_limited(tail_resp, 1024 * 1024).await?;
         tracing::debug!(file_url, tail_status, tail_len = tail.len(), "chart_duration: tail downloaded");
 
         // 2. Find EOCD signature (PK\x05\x06) from the end
@@ -825,7 +929,11 @@ impl PhiraRetryClient {
             .await
             .ok()?;
         let central_status = central_resp.status().as_u16();
-        let central_bytes = central_resp.bytes().await.ok()?;
+        if central_status != 206 {
+            tracing::debug!(file_url, central_status, "chart_duration: server ignored central Range");
+            return None;
+        }
+        let central_bytes = Self::read_body_limited(central_resp, 8 * 1024 * 1024).await?;
         // Range 被忽略（200 全文件）时裁出中央目录区段再遍历
         let central_end = central_offset.checked_add(central_size)?;
         let central: &[u8] =
@@ -906,10 +1014,18 @@ impl PhiraRetryClient {
             }
         };
         let audio_status = resp.status().as_u16();
-        let raw = match resp.bytes().await {
-            Ok(b) => b,
-            Err(e) => {
-                tracing::debug!(file_url, %e, "chart_duration: audio download bytes failed");
+        let raw = match Self::read_body_limited(
+            resp,
+            MAX_CHART_AUDIO_BYTES + 4 * 1024 * 1024,
+        )
+        .await
+        {
+            Some(body) => body,
+            None => {
+                tracing::debug!(
+                    file_url,
+                    "chart_duration: audio download exceeded safety cap or failed"
+                );
                 return None;
             }
         };
@@ -936,15 +1052,36 @@ impl PhiraRetryClient {
             return None;
         };
 
-        // 6. Decompress（stored 直读 / deflate 解压）
+        // 6. Decompress（stored 直读 / deflate 解压），严格限制解压体积。
+        if entry.uncompressed_size as u64 > MAX_CHART_AUDIO_BYTES as u64 {
+            tracing::warn!(
+                file_url,
+                uncompressed = entry.uncompressed_size,
+                "chart_duration: audio exceeds safety cap"
+            );
+            return None;
+        }
         let audio: Vec<u8> = if entry.compression == 0 {
             compressed.get(..entry.uncompressed_size as usize)?.to_vec()
         } else if entry.compression == 8 {
             use std::io::Read;
             let mut decoder = flate2::read::DeflateDecoder::new(compressed);
-            let mut buf = Vec::with_capacity(entry.uncompressed_size as usize);
-            if decoder.read_to_end(&mut buf).is_err() {
+            // Preallocate at most the cap and stop reading at cap+1 bytes so a
+            // zip bomb cannot expand past the limit.
+            let mut buf = Vec::with_capacity(
+                (entry.uncompressed_size as usize).min(MAX_CHART_AUDIO_BYTES),
+            );
+            if decoder
+                .by_ref()
+                .take((MAX_CHART_AUDIO_BYTES + 1) as u64)
+                .read_to_end(&mut buf)
+                .is_err()
+            {
                 tracing::debug!(file_url, "chart_duration: deflate decode failed");
+                return None;
+            }
+            if buf.len() > MAX_CHART_AUDIO_BYTES {
+                tracing::warn!(file_url, "chart_duration: deflate output exceeds safety cap");
                 return None;
             }
             buf
@@ -1355,5 +1492,27 @@ mod tests {
             before + 1,
             "StreamLogOnly must still count the retry for operator observability"
         );
+    }
+
+    #[test]
+    fn denies_private_loopback_and_metadata_chart_urls() {
+        for url in [
+            "http://127.0.0.1/chart.zip",
+            "http://10.0.0.1/chart.zip",
+            "http://169.254.169.254/latest/meta-data",
+            "http://[::1]/chart.zip",
+            "http://localhost/chart.zip",
+        ] {
+            assert!(
+                PhiraRetryClient::url_is_denied(url),
+                "{url} must be denied"
+            );
+        }
+        assert!(!PhiraRetryClient::url_is_denied(
+            "https://example.com/chart.zip"
+        ));
+        assert!(!PhiraRetryClient::url_is_denied(
+            "https://files.example.com/a.phi"
+        ));
     }
 }

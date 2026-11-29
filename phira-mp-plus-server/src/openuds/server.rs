@@ -17,6 +17,9 @@ use tokio::net::UnixListener;
 use tokio::sync::RwLock;
 use uuid::Uuid;
 
+#[cfg(unix)]
+use std::os::unix::fs::FileTypeExt;
+
 /// Start the OpenUDS server. Spawns the accept loop and returns immediately.
 ///
 /// Called from `PlusServer::new()` when `config.openuds.enabled` is true.
@@ -31,8 +34,28 @@ pub async fn start(state: Arc<PlusServerState>, config: &OpenUdsConfig) {
     let auth_token = config.auth_token.clone();
     let sock_path = socket_path.clone();
 
-    // Remove old socket file if it exists
-    let _ = tokio::fs::remove_file(&sock_path).await;
+    // Remove an old socket, but never a regular file/symlink at that path: a
+    // planted path could otherwise make startup delete an arbitrary file.
+    match tokio::fs::symlink_metadata(&sock_path).await {
+        Ok(meta) if meta.file_type().is_socket() => {
+            if let Err(e) = tokio::fs::remove_file(&sock_path).await {
+                tracing::error!("OpenUDS: failed to remove stale socket {}: {e}", sock_path);
+                return;
+            }
+        }
+        Ok(_) => {
+            tracing::error!(
+                "OpenUDS: refusing to remove non-socket path {}",
+                sock_path
+            );
+            return;
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => {
+            tracing::error!("OpenUDS: failed to stat {}: {e}", sock_path);
+            return;
+        }
+    }
 
     // Create the UDS listener
     let listener = match UnixListener::bind(&sock_path) {
@@ -50,7 +73,14 @@ pub async fn start(state: Arc<PlusServerState>, config: &OpenUdsConfig) {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        let _ = tokio::fs::set_permissions(&sock_path, std::fs::Permissions::from_mode(0o660)).await;
+        if let Err(e) =
+            tokio::fs::set_permissions(&sock_path, std::fs::Permissions::from_mode(0o660)).await
+        {
+            // Never keep a world-accessible control socket; abort startup.
+            tracing::error!("OpenUDS: failed to chmod {} to 0660: {e}", sock_path);
+            let _ = tokio::fs::remove_file(&sock_path).await;
+            return;
+        }
     }
 
     // Shared session registry
@@ -176,10 +206,27 @@ async fn handle_session(
     );
 
     let read_result: Result<(), String> = async {
+        let mut first_frame = true;
         loop {
-            let frame = protocol::read_frame_async(&mut read_half)
+            let frame = if first_frame {
+                first_frame = false;
+                // An unauthenticated connection must not occupy a slot forever.
+                match tokio::time::timeout(
+                    std::time::Duration::from_secs(5),
+                    protocol::read_frame_async(&mut read_half),
+                )
                 .await
-                .map_err(|e| format!("read error: {e}"))?;
+                {
+                    Ok(result) => result.map_err(|e| format!("read error: {e}"))?,
+                    Err(_) => {
+                        return Err("first frame timed out".to_string());
+                    }
+                }
+            } else {
+                protocol::read_frame_async(&mut read_half)
+                    .await
+                    .map_err(|e| format!("read error: {e}"))?
+            };
 
             // Check authentication
             if !session.is_authenticated() {
@@ -376,11 +423,16 @@ async fn deliver_heartbeat(
     });
 
     let event = Session::event_response("server.heartbeat", data);
-    let sessions_guard = sessions.read().await;
-    for (_id, session) in sessions_guard.iter() {
-        if session.is_authenticated() {
-            let _ = session.send(event.clone()).await;
-        }
+    let targets: Vec<std::sync::Arc<Session>> = {
+        let guard = sessions.read().await;
+        guard
+            .values()
+            .filter(|session| session.is_authenticated())
+            .cloned()
+            .collect()
+    };
+    for session in targets {
+        let _ = session.try_send(event.clone());
     }
 }
 

@@ -138,6 +138,13 @@ impl Session {
         self.tx.send(value).await.is_ok()
     }
 
+    /// Non-blocking delivery for broadcast/event subscribers. A slow consumer is
+    /// dropped instead of holding the sessions lock or back-pressuring the
+    /// dispatcher.
+    pub fn try_send(&self, value: Value) -> bool {
+        self.tx.try_send(value).is_ok()
+    }
+
     /// Build a standardized error response.
     pub fn error_response(id: Option<&str>, code: &str, message: &str) -> Value {
         let mut resp = serde_json::json!({
@@ -215,5 +222,22 @@ pub async fn session_writer(
                 tracing::warn!("session_writer: encode error: {e}");
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Session;
+
+    #[test]
+    fn try_send_drops_when_channel_is_full() {
+        let (session, _rx) = Session::new(1); // capacity is clamped to 64
+        for _ in 0..64 {
+            assert!(session.try_send(serde_json::json!(null)));
+        }
+        assert!(
+            !session.try_send(serde_json::json!(null)),
+            "a full channel must drop the event instead of blocking"
+        );
     }
 }

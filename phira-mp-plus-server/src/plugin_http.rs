@@ -101,6 +101,8 @@ impl PluginHttpServer {
             plugin_manager: Arc::clone(&server.plugin_manager),
             sse_streams: Arc::clone(&self.sse_streams),
             server_state: Arc::clone(&server),
+            ws_gate: Arc::new(tokio::sync::Semaphore::new(64)),
+            sse_gate: Arc::new(tokio::sync::Semaphore::new(128)),
         });
 
         // Build Router<()> with all routes. Health endpoints are registered
@@ -140,12 +142,19 @@ impl PluginHttpServer {
                         "failed to bind trusted-forwarded-header HTTP server on {proxy_addr}: {e}"
                     )
                 })?;
-            let proxy_app = app
-                .clone()
-                .layer(crate::trusted_forwarded_http::TrustForwardedForLayer);
+            let proxy_app = app.clone().layer(
+                crate::trusted_forwarded_http::TrustForwardedForLayer::new(
+                    server.config.proxy_allow_cidr.clone(),
+                ),
+            );
             tokio::spawn(async move {
                 info!(%proxy_addr, "HTTP server started (trusted X-Forwarded-For compatibility port)");
-                if let Err(err) = axum::serve(proxy_listener, proxy_app.into_make_service()).await {
+                if let Err(err) = axum::serve(
+                    proxy_listener,
+                    proxy_app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+                )
+                .await
+                {
                     error!(?err, "trusted-forwarded-header HTTP server stopped");
                 }
             });
@@ -171,11 +180,28 @@ impl api::HttpHandleInner for HttpHandleBridge {
             plugin: plugin.to_string(),
             event_types: event_types.to_vec(),
         };
-        if let Ok(mut streams) = self.0.sse_streams.try_write() {
-            streams.insert(path.clone(), config);
-            tracing::info!(path = %path, "SSE stream registered (plugin-backed)");
-        } else {
-            tracing::warn!(path = %path, "SSE stream registration deferred (lock contention)");
+        match self.0.sse_streams.try_write() {
+            Ok(mut streams) => {
+                streams.insert(path.clone(), config);
+                tracing::info!(path = %path, "SSE stream registered (plugin-backed)");
+            }
+            Err(_) => {
+                // Never drop a plugin registration silently: defer it to an
+                // async task that waits for the lock.
+                let server = Arc::clone(&self.0);
+                let deferred_path = path.clone();
+                tokio::spawn(async move {
+                    server
+                        .sse_streams
+                        .write()
+                        .await
+                        .insert(deferred_path.clone(), config);
+                    tracing::info!(
+                        path = %deferred_path,
+                        "SSE stream registered (deferred after lock contention)"
+                    );
+                });
+            }
         }
     }
 }
@@ -188,6 +214,10 @@ pub(super) struct HttpAppState {
     /// Server state for health checks and diagnostics.
     #[allow(dead_code)]
     server_state: Arc<PlusServerState>,
+    /// Bounds concurrent WebSocket streams so one client cannot exhaust memory.
+    ws_gate: Arc<tokio::sync::Semaphore>,
+    /// Bounds concurrent SSE streams.
+    sse_gate: Arc<tokio::sync::Semaphore>,
 }
 
 /// GET /health/live — lightweight process aliveness check.
@@ -215,11 +245,67 @@ async fn health_ready(Extension(_state): Extension<Arc<HttpAppState>>) -> Respon
     }
 }
 
-async fn general_sse_handler(Extension(state): Extension<Arc<HttpAppState>>) -> Response {
-    sse_response(
-        sse::general_stream(state.events.subscribe_general()),
-        Duration::from_secs(15),
-    )
+/// Browser requests must be same-origin (or loopback); native clients that do
+/// not send Origin are allowed. This blocks drive-by cross-site reads of the
+/// event streams without breaking CLI/UDS-style consumers.
+fn origin_allowed(headers: &axum::http::HeaderMap) -> bool {
+    let Some(origin) = headers
+        .get(axum::http::header::ORIGIN)
+        .and_then(|value| value.to_str().ok())
+    else {
+        return true;
+    };
+    let Ok(url) = reqwest::Url::parse(origin) else {
+        return false;
+    };
+    let Some(origin_host) = url.host_str() else {
+        return false;
+    };
+    if matches!(origin_host, "localhost" | "127.0.0.1" | "::1") {
+        return true;
+    }
+    let Some(host) = headers
+        .get(axum::http::header::HOST)
+        .and_then(|value| value.to_str().ok())
+    else {
+        return false;
+    };
+    let host_name = host.rsplit_once(':').map(|(name, _)| name).unwrap_or(host);
+    origin_host.eq_ignore_ascii_case(host_name)
+}
+
+/// Holds an SSE concurrency permit for the lifetime of the response stream.
+struct GatedEventStream {
+    inner: sse::EventStream,
+    _permit: tokio::sync::OwnedSemaphorePermit,
+}
+
+impl futures::Stream for GatedEventStream {
+    type Item = Result<axum::response::sse::Event, std::convert::Infallible>;
+
+    fn poll_next(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Option<Self::Item>> {
+        futures::Stream::poll_next(self.inner.as_mut(), cx)
+    }
+}
+
+async fn general_sse_handler(
+    headers: axum::http::HeaderMap,
+    Extension(state): Extension<Arc<HttpAppState>>,
+) -> Response {
+    if !origin_allowed(&headers) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    let Ok(permit) = state.sse_gate.clone().try_acquire_owned() else {
+        return StatusCode::TOO_MANY_REQUESTS.into_response();
+    };
+    let stream: sse::EventStream = Box::pin(GatedEventStream {
+        inner: sse::general_stream(state.events.subscribe_general()),
+        _permit: permit,
+    });
+    sse_response(stream, Duration::from_secs(15))
 }
 
 fn sse_response(stream: sse::EventStream, interval: Duration) -> Response {
