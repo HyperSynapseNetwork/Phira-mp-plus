@@ -63,14 +63,23 @@ valid_db_url() {
   [[ $1 == postgres://* || $1 == postgresql://* ]] ||
     die "invalid database URL: expected postgres:// or postgresql://"
 }
+trim() {
+  local value=$1
+  value=${value#"${value%%[![:space:]]*}"}
+  value=${value%"${value##*[![:space:]]}"}
+  printf '%s' "$value"
+}
+
 valid_id_list() {
   local list=$1 item
   [[ -z $list ]] && return 0
   IFS=',' read -r -a items <<<"$list"
   for item in "${items[@]}"; do
-    item=${item//[[:space:]]/}
+    item=$(trim "$item")
     [[ -z $item ]] && continue
-    is_uint "$item" && (( item > 0 )) || die "invalid ID in list: $item"
+    # Only trim around the item: an internal space ("12 3") is a typo, not a
+    # reason to silently merge two IDs into "123".
+    [[ $item =~ ^[0-9]+$ ]] && (( item > 0 )) || die "invalid ID in list: $item"
   done
 }
 
@@ -79,7 +88,7 @@ normalize_ids() {
   [[ -z $list ]] && { printf ''; return 0; }
   IFS=',' read -r -a items <<<"$list"
   for item in "${items[@]}"; do
-    item=${item//[[:space:]]/}
+    item=$(trim "$item")
     [[ -n $item ]] && out+=("$item")
   done
   (IFS=','; printf '%s' "${out[*]}")
@@ -191,6 +200,7 @@ run_self_test() {
   if ( valid_port 0 ) 2>/dev/null; then die "self-test: port 0 accepted"; fi
   if ( valid_http_port 70000 ) 2>/dev/null; then die "self-test: port 70000 accepted"; fi
   if ( valid_db_url mysql://x ) 2>/dev/null; then die "self-test: mysql URL accepted"; fi
+  if ( valid_id_list '12 3' ) 2>/dev/null; then die "self-test: merged IDs accepted"; fi
 
   local unit
   unit=$(render_systemd "$tmp")
