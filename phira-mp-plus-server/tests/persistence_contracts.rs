@@ -218,3 +218,74 @@ async fn retention_trims_with_equal_and_null_timestamps() {
         .await
         .expect("drop probe table");
 }
+
+#[tokio::test]
+async fn old_database_with_duplicate_user_visits_upgrades_cleanly() {
+    let Ok(base_url) = std::env::var("PM_TEST_DATABASE_URL") else {
+        return;
+    };
+    let Some((prefix, _)) = base_url.rsplit_once('/') else {
+        return;
+    };
+    let admin_url = format!("{prefix}/postgres");
+    let db_name = format!("pmp_upgrade_{}", uuid::Uuid::new_v4().simple());
+    let db_url = format!("{prefix}/{db_name}");
+
+    let admin = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(1)
+        .connect(&admin_url)
+        .await
+        .expect("connect admin postgres");
+    sqlx::query(&format!("CREATE DATABASE {db_name}"))
+        .execute(&admin)
+        .await
+        .expect("create upgrade probe database");
+
+    let probe = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(1)
+        .connect(&db_url)
+        .await
+        .expect("connect upgrade probe database");
+    sqlx::query(
+        "CREATE TABLE mp_user_visits (
+             visit_id BIGSERIAL PRIMARY KEY,
+             event_id TEXT NOT NULL,
+             session_id TEXT NOT NULL,
+             user_id INTEGER NOT NULL,
+             connected_at BIGINT NOT NULL,
+             created_at BIGINT NOT NULL,
+             UNIQUE(event_id)
+         )",
+    )
+    .execute(&probe)
+    .await
+    .expect("create pre-constraint user visits table");
+    sqlx::query(
+        "INSERT INTO mp_user_visits (event_id, session_id, user_id, connected_at, created_at)
+         VALUES ('e1','dup-session',1,0,0), ('e2','dup-session',1,0,0), ('e3','dup-session',1,0,0)",
+    )
+    .execute(&probe)
+    .await
+    .expect("insert duplicate sessions");
+    drop(probe);
+
+    // Startup runs the pre-migration de-dup hook, then the immutable migration
+    // adds UNIQUE(session_id). It must not fail with 23505.
+    let manager = phira_mp_plus_server::db::DbManager::new(&db_url)
+        .await
+        .expect("old database must upgrade cleanly");
+    let phira_mp_plus_server::db::DbManager::Pg(pool) = &manager;
+    let remaining: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM mp_user_visits WHERE session_id = 'dup-session'",
+    )
+    .fetch_one(pool)
+    .await
+    .expect("count deduped visits");
+    assert_eq!(remaining, 1, "one row per session_id must remain");
+    drop(manager);
+
+    sqlx::query(&format!("DROP DATABASE {db_name} WITH (FORCE)"))
+        .execute(&admin)
+        .await
+        .expect("drop upgrade probe database");
+}
