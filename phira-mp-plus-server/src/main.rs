@@ -792,7 +792,7 @@ cli_enabled: true
 # 断线重连宽限时间（秒）
 # idle:
 #   dangle_grace_secs: 10
-#   heartbeat_timeout_secs: 15
+#   heartbeat_timeout_secs: 30
 
 # ---- WASM 运行时 ----
 

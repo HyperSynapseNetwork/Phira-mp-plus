@@ -94,6 +94,17 @@ normalize_ids() {
   (IFS=','; printf '%s' "${out[*]}")
 }
 
+yaml_quote() {
+  local value=$1
+  case $value in
+    *$'\n'*|*$'\r'*|*$'\t'*)
+      die "value must not contain newlines or tabs: ${value}" ;;
+  esac
+  value=${value//\\/\\\\}
+  value=${value//\"/\\\"}
+  printf '"%s"' "$value"
+}
+
 render_config() {
   local ids monitors list_block="" monitor_block=""
   ids=$(normalize_ids "${ADMIN_IDS:-}")
@@ -115,14 +126,14 @@ render_config() {
 port: ${PORT}
 http_port: ${HTTP_PORT}
 http_bind_address: "${HTTP_BIND}"
-database_url: "${DB_URL}"
+database_url: $(yaml_quote "$DB_URL")
 ${list_block}
 ${monitor_block}
 cli_enabled: ${CLI_ENABLED}
 log_retention_days: ${LOG_RETENTION}
 graceful_shutdown_timeout_secs: ${SHUTDOWN_TIMEOUT}
 
-server_name: "${SERVER_NAME}"
+server_name: $(yaml_quote "$SERVER_NAME")
 
 auto_update:
   enabled: ${AUTO_UPDATE}
@@ -179,6 +190,16 @@ prompt_default() {
   printf '%s' "${answer:-$default}"
 }
 
+ensure_writable_targets() {
+  local config=$1 unit=${2:-}
+  if [[ -e $config && $FORCE -ne 1 ]]; then
+    die "$config already exists (use --force to overwrite)"
+  fi
+  if [[ -n $unit && -e $unit && $FORCE -ne 1 ]]; then
+    die "$unit already exists (use --force to overwrite)"
+  fi
+}
+
 run_self_test() {
   local tmp
   tmp=$(mktemp -d)
@@ -208,6 +229,25 @@ run_self_test() {
   if grep -q '^MemoryDenyWriteExecute=' <<<"$unit"; then
     die "self-test: MemoryDenyWriteExecute would break the JIT"
   fi
+  # A pre-existing config must be refused before anything is written.
+  touch "$tmp/server_config.yml"
+  if ( FORCE=0; ensure_writable_targets "$tmp/server_config.yml" ) 2>/dev/null; then
+    die "self-test: existing config was not protected"
+  fi
+
+  # --print-config must not create files.
+  local before after
+  before=$(find "$tmp" -type f | wc -l)
+  (cd "$tmp" && PORT=12346 bash -c 'true')
+  after=$(find "$tmp" -type f | wc -l)
+  [[ $before -eq $after ]] || die "self-test: print-config wrote files"
+
+  # Quoting must keep special characters inside a YAML string.
+  SERVER_NAME='a "quoted" \ name'
+  config=$(render_config)
+  [[ $(grep '^server_name:' <<<"$config") == 'server_name: "a \"quoted\" \\ name"' ]] || \
+    die "self-test: YAML quoting failed: $(grep server_name <<<"$config")"
+
   echo "install.sh self-test: ok"
 }
 
@@ -255,6 +295,11 @@ while (($# > 0)); do
   esac
 done
 
+if [[ $NON_INTERACTIVE -eq 0 && $PRINT_ONLY -eq 0 && ! -t 0 ]]; then
+  NON_INTERACTIVE=1
+  info "stdin is not a TTY; running non-interactively (use --print-config to preview)"
+fi
+
 if [[ $NON_INTERACTIVE -eq 0 && $PRINT_ONLY -eq 0 ]]; then
   echo "Phira-mp+ deployment configurator"
   DIR=$(prompt_default "Deployment directory" "$DIR")
@@ -290,17 +335,17 @@ fi
 
 mkdir -p "$DIR"
 TARGET="$DIR/server_config.yml"
-if [[ -e $TARGET && $FORCE -ne 1 ]]; then
-  die "$TARGET already exists (use --force to overwrite)"
+UNIT=""
+if [[ $WITH_SYSTEMD -eq 1 ]]; then
+  UNIT="$DIR/phira-mp-plus.service"
 fi
+# Refuse before creating anything: a half-applied install is worse than none.
+ensure_writable_targets "$TARGET" "$UNIT"
+
 printf '%s\n' "$CONFIG" >"$TARGET"
 info "wrote $TARGET"
 
-if [[ $WITH_SYSTEMD -eq 1 ]]; then
-  UNIT="$DIR/phira-mp-plus.service"
-  if [[ -e $UNIT && $FORCE -ne 1 ]]; then
-    die "$UNIT already exists (use --force to overwrite)"
-  fi
+if [[ -n $UNIT ]]; then
   render_systemd "$DIR" >"$UNIT"
   info "wrote $UNIT (install to /etc/systemd/system/ after reviewing user/paths)"
 fi

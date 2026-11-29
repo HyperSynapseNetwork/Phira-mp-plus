@@ -28,6 +28,12 @@ services:
       # Or read the DSN from a file to keep it out of the environment:
       # PM_DATABASE_URL_FILE: "/run/secrets/database_url"
       RUST_LOG: info
+      # Keep the container health probe in sync with server_config.yml
+      # (`http_port`). Set http_port: 0 in the config to disable HTTP together
+      # with a compose healthcheck override.
+      PM_HTTP_PORT: "12347"
+    # Bind-mounted directories must be writable by the image user 10001:10001
+    # (e.g. `sudo chown -R 10001:10001 ./data ./plugins ./log`).
     volumes:
       - ./server_config.yml:/etc/pmp/server_config.yml:ro
       - ./data:/var/lib/pmp/data
