@@ -297,6 +297,8 @@ pub(super) fn build_snapshot(
 /// （含 `std`），是 OpenUDS / 插件查询历史记录的单一序列化来源。
 pub(crate) fn result_json(res: &crate::room::PlayResult) -> Value {
     serde_json::json!({
+        "id": res.record_id,
+        "record_id": res.record_id,
         "player": res.user_id,
         "user_id": res.user_id,
         "user_name": res.user_name.clone(),

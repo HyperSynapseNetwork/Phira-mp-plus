@@ -4,6 +4,28 @@ use phira_mp_common::{RoomEvent, RoomId, ServerCommand};
 use serde_json::Value;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Weak};
+
+static FORCE_MOVE_TOKEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+/// Serializes force-move against a concurrent JoinRoom using the same per-user
+/// joining_room slot. Clears only its own token.
+struct ForceMoveReservation {
+    user: Arc<crate::session::User>,
+    token: u64,
+}
+
+impl Drop for ForceMoveReservation {
+    fn drop(&mut self) {
+        let mut joining = self
+            .user
+            .joining_room
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if *joining == Some(self.token) {
+            *joining = None;
+        }
+    }
+}
 use tracing::{trace, warn};
 
 use super::config::normalize_phira_api_endpoint;
@@ -401,6 +423,23 @@ impl PlusServerState {
                 .ok_or("user not found")?
         };
 
+        // Serialize with JoinRoom: both paths reserve the same per-user slot.
+        let token = FORCE_MOVE_TOKEN.fetch_add(1, Ordering::Relaxed);
+        {
+            let mut joining = user
+                .joining_room
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if joining.is_some() {
+                return Err("user is currently joining a room".to_string());
+            }
+            *joining = Some(token);
+        }
+        let _force_reservation = ForceMoveReservation {
+            user: Arc::clone(&user),
+            token,
+        };
+
         let old_room = user.room.read().await.as_ref().map(Arc::clone);
         let old_room_id = old_room.as_ref().map(|room| room.id.to_string());
         let was_monitor = user.monitor.load(Ordering::SeqCst);
@@ -496,10 +535,9 @@ impl PlusServerState {
             return Err(err);
         }
 
-        // Step 3: Update connection registry.
-        target_room
-            .force_add_user(Arc::downgrade(&user), monitor)
-            .await;
+        // Step 3: The actor AddUser already attached the connection and wrote
+        // the Room registry; only install the user.room handle here. Calling
+        // force_add_user again would duplicate the registry entry.
         *user.room.write().await = Some(Arc::clone(&target_room));
 
         // Step 4: Set monitor live flag.

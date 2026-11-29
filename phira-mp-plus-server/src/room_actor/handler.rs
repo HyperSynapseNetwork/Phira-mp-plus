@@ -929,6 +929,24 @@ pub(super) async fn force_start_playing(
         room_id: lc.room().id.to_string(),
     })
     .await;
+
+    // If every player was unready (all aborted), end the round immediately so a
+    // direct caller cannot leave the room stuck in Playing until the timeout.
+    let all_aborted = match &state.lifecycle {
+        InternalRoomState::Playing { results, aborted } => {
+            let users = lc.users().await;
+            !users.is_empty()
+                && users
+                    .iter()
+                    .all(|u| results.contains_key(&u.id) || aborted.contains(&u.id))
+        }
+        _ => false,
+    };
+    if all_aborted {
+        // No display-name map is available on this path; aborted records are
+        // name-less but the room transitions correctly.
+        force_end_playing(lc, state, &std::collections::HashMap::new()).await;
+    }
 }
 
 /// End the playing phase due to timeout. Unfinished players are marked aborted,
@@ -1209,8 +1227,6 @@ impl RoomCommandHandler {
                 room_id, target_id, ..
             } => {
                 let as_ = ctx.expect_actor_state();
-                // PMP46 Blocker 2: 权威状态变更前递增序号（audit §7.5）。
-                let _seq = bump_room_seq(lc, &mut as_.state).await;
                 // Find the target user (if any) and get display name from actor_state
                 let (_host_id, host_name, system_host) = match target_id {
                     Some(uid) => {
@@ -1220,6 +1236,9 @@ impl RoomCommandHandler {
                         if !users.iter().any(|u| u.id == *uid) {
                             return err("target is not a room member");
                         }
+                        // Only advance the room sequence once the command is
+                        // certain to commit.
+                        let _seq = bump_room_seq(lc, &mut as_.state).await;
                         let fallback_name = users
                             .iter()
                             .find(|u| u.id == *uid)
@@ -1276,6 +1295,7 @@ impl RoomCommandHandler {
                         (Some(*uid), name, false)
                     }
                     None => {
+                        let _seq = bump_room_seq(lc, &mut as_.state).await;
                         lc.room().send_system_msg_simple("host-set-to-system").await;
                         // Notify old host
                         if let Some(old_uid) = as_.state.control.host_id {
@@ -1334,6 +1354,7 @@ impl RoomCommandHandler {
                     .await;
                 for user in lc.users().await {
                     *user.room.write().await = None;
+                    crate::internal_hooks::playtime_room_leave(user.id, lc.server_state());
                     user.try_send(ServerCommand::LeaveRoom(Ok(())), room_seq(lc))
                         .await;
                     lc.publish_room_event(RoomEvent::LeaveRoom {
@@ -1347,6 +1368,16 @@ impl RoomCommandHandler {
                     monitor
                         .try_send(ServerCommand::LeaveRoom(Ok(())), room_seq(lc))
                         .await;
+                }
+                {
+                    // Clear authoritative actor state before the room is removed
+                    // so a stale Arc<Room> cannot expose residual members.
+                    let as_ = ctx.expect_actor_state();
+                    as_.player_data.clear();
+                    as_.display_names.clear();
+                    as_.state.members.users.clear();
+                    as_.state.members.monitors.clear();
+                    as_.state.progress_subscribers.clear();
                 }
                 lc.remove_room(&lc.room().id).await;
                 lc.dispatch_plugin_event(PluginEvent::RoomModify {

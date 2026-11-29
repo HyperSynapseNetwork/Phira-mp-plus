@@ -427,6 +427,12 @@ impl JoinCompensationGuard {
         self.committed = true;
     }
 
+    /// The mailbox reply was lost/timed out after enqueue. The actor may have
+    /// committed, so the drop guard must still issue the idempotent removal.
+    fn mark_uncertain(&mut self) {
+        self.committed = true;
+    }
+
     /// 连接映射成功（或补偿已同步完成）——撤销 Drop 补偿，避免双重补偿。
     fn disarm(&mut self) {
         self.disarmed = true;
@@ -464,18 +470,21 @@ impl Drop for JoinCompensationGuard {
                         room_origin,
                     )
                     .await;
-                if compensation.is_err() {
-                    // 补偿也失败：Ghost member 遗留——房间置 degraded，阻塞后续
-                    // Join，直到操作员 / 未来 reconcile 清空。
-                    warn!(
-                        user = user_id,
-                        room = %room_id,
-                        "drop-guard compensating remove_user failed; marking room degraded"
-                    );
-                    let _ = server
-                        .room_commands
-                        .set_degraded(&server, &room_id, true)
-                        .await;
+                if let Err(error) = compensation {
+                    // A never-committed AddUser leaves no member to remove; the
+                    // idempotent "not found" result is expected and must not
+                    // degrade the room.
+                    if !error.contains("not found") {
+                        warn!(
+                            user = user_id,
+                            room = %room_id,
+                            "drop-guard compensating remove_user failed; marking room degraded"
+                        );
+                        let _ = server
+                            .room_commands
+                            .set_degraded(&server, &room_id, true)
+                            .await;
+                    }
                 }
             },
         );
@@ -720,9 +729,10 @@ pub async fn join_room(
             delivery: RoomCommandDelivery::Uncertain,
             error,
         } => {
-            // The actor may or may not have committed. Close the origin so the
-            // client reconnects; the still-armed compensation guard removes any
-            // committed membership/registry entry on drop.
+            // The actor may or may not have committed. Mark the guard so the
+            // idempotent compensation runs on drop, then close the origin so the
+            // client reconnects.
+            join_guard.mark_uncertain();
             origin.close_uncertain().await;
             bail!("{}", tr(error));
         }
@@ -741,16 +751,6 @@ pub async fn join_room(
     );
     user.monitor.store(effective_monitor, Ordering::SeqCst);
 
-    // P0-I: the actor AddUser promotes the first non-monitor joiner to host
-    // WITHOUT broadcasting ChangeHost(true) (§15). Detect the promotion here so
-    // the ChangeHost(true) packet can be deferred to the post-response compat
-    // queue — never delivered before JoinRoom(Ok) and never to a new session.
-    let became_host = user
-        .server
-        .assign_room_host_if_missing(&room, &user, monitor, false)
-        .await;
-    tracing::debug!(user = user.id, room = %room.id, became_host, "join became_host");
-
     {
         let mut room_slot = user.room.write().await;
         if room_slot.is_some() {
@@ -766,6 +766,18 @@ pub async fn join_room(
     // the user-to-room binding is also installed; cancellation before this
     // point must remove the actor membership and registry entry.
     join_guard.disarm();
+
+    // P0-I: the actor AddUser promotes the first non-monitor joiner to host
+    // WITHOUT broadcasting ChangeHost(true) (§15). Run this only after the
+    // user.room slot commit: a failed commit must not leave a host behind.
+    // Cancellation from here on leaves the user joined (the guard is disarmed)
+    // and a later join/assign can still promote a host.
+    let became_host = user
+        .server
+        .assign_room_host_if_missing(&room, &user, monitor, false)
+        .await;
+    tracing::debug!(user = user.id, room = %room.id, became_host, "join became_host");
+
     // 清除进行中游戏加入确认标记
     user.join_pending_game.write().await.take();
 
