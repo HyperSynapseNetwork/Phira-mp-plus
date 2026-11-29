@@ -75,6 +75,7 @@ impl RoomSnapshot {
         Self {
             room_id: state.room_id.clone(),
             room_uuid: state.room_uuid.clone(),
+            room_seq: state.state.room_event_seq,
             locked: state.state.control.locked,
             cycle: state.state.control.cycle,
             tournament: state.state.control.tournament,
