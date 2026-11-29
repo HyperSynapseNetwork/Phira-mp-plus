@@ -244,7 +244,28 @@ impl WitPluginComponent {
                     .map_err(|e| format!("node key derivation: {e}"))?,
             )),
             timers: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
-            timer_callback: None,
+            timer_callback: Some({
+                // Production wiring: a fired timer becomes an async
+                // `on_api("timer:fired", timer_id)` call into the owning
+                // plugin. Previously the callback was `None`, so `set_timer`
+                // spawned tasks that could never deliver anything.
+                let pm = Arc::clone(&server.plugin_manager);
+                Arc::new(move |plugin: String, timer_id: String| {
+                    let pm = Arc::clone(&pm);
+                    tokio::spawn(async move {
+                        if let Err(error) = pm
+                            .call_plugin_api(
+                                &plugin,
+                                "timer:fired",
+                                vec![serde_json::json!(timer_id)],
+                            )
+                            .await
+                        {
+                            tracing::debug!(plugin = %plugin, %error, "timer dispatch failed");
+                        }
+                    });
+                })
+            }),
             tcp: server.plugin_tcp_tx.clone(),
             tcp_callback,
             room_state_query: None, // Replaced by direct state_query.call() in phira-room-state
@@ -355,11 +376,14 @@ impl WitPluginComponent {
         let host_instance_id = instance_id.clone();
         let host = crate::wit_host::WitPluginHost::new(ctx.clone(), plugin_name.clone(), instance_id);
         let memory_bytes = runtime.max_memory_mb.max(1).saturating_mul(1024 * 1024);
+        // `memory_size` is per memory, so a large `memories` count multiplies
+        // the real cap. A component plugin needs one memory per core module it
+        // instantiates; a handful is generous, while 128 allowed 128x.
         let limits = wasmtime::StoreLimitsBuilder::new()
             .memory_size(memory_bytes)
-            .instances(128)
-            .memories(128)
-            .tables(128)
+            .instances(8)
+            .memories(4)
+            .tables(16)
             .trap_on_grow_failure(true)
             .build();
         let host_state = WitHostState { host, limits };
@@ -417,11 +441,14 @@ impl WitPluginComponent {
             self.plugin_name.clone(),
             self.instance_id.clone(),
         );
+        // Same per-memory multiplication as the component constructor: keep
+        // the number of core instances/memories small so `memory_size` is a
+        // real total bound rather than a 128x allowance.
         let limits = wasmtime::StoreLimitsBuilder::new()
             .memory_size(self.max_memory_bytes)
-            .instances(128)
-            .memories(128)
-            .tables(128)
+            .instances(8)
+            .memories(4)
+            .tables(16)
             .trap_on_grow_failure(true)
             .build();
         let host_state = WitHostState { host, limits };

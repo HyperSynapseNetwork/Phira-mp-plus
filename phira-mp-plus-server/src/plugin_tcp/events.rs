@@ -18,6 +18,7 @@ use tracing::{error, info};
 
 pub(crate) async fn tcp_connect(
     addr: &str,
+    allow_private: bool,
     handle: u64,
     plugin_id: String,
     conn_map: ConnectionMap,
@@ -27,13 +28,25 @@ pub(crate) async fn tcp_connect(
     plugin_read_bytes: Arc<Mutex<HashMap<String, usize>>>,
     event_channel: Arc<PluginEventChannel>,
 ) -> Result<(mpsc::Sender<Vec<u8>>, oneshot::Sender<()>), String> {
-    let stream = tokio::time::timeout(
-        std::time::Duration::from_secs(10),
-        TcpStream::connect(addr),
-    )
-    .await
-    .map_err(|_| format!("TCP connect to {addr}: timed out after 10s"))?
-    .map_err(|e| format!("TCP connect to {addr}: {e}"))?;
+    let targets = resolve_connect_targets(addr, allow_private).await?;
+    let mut connected = None;
+    let mut last_error = String::from("no usable address");
+    for target in targets {
+        match tokio::time::timeout(
+            std::time::Duration::from_secs(10),
+            TcpStream::connect(target),
+        )
+        .await
+        {
+            Ok(Ok(stream)) => {
+                connected = Some(stream);
+                break;
+            }
+            Ok(Err(e)) => last_error = format!("{target}: {e}"),
+            Err(_) => last_error = format!("{target}: timed out after 10s"),
+        }
+    }
+    let stream = connected.ok_or_else(|| format!("TCP connect to {addr}: {last_error}"))?;
 
     let (data_tx, data_rx) = mpsc::channel::<Vec<u8>>(64);
     let (close_tx, close_rx) = oneshot::channel();
@@ -51,6 +64,41 @@ pub(crate) async fn tcp_connect(
     });
 
     Ok((data_tx, close_tx))
+}
+
+/// Resolve a plugin connect target and (unless `allow_private`) drop every
+/// address that is loopback/private/link-local/reserved — including the cloud
+/// metadata endpoint. The returned addresses are then connected to directly,
+/// so the checked answer is the address actually used (no second DNS lookup
+/// that a rebinding attacker could win).
+async fn resolve_connect_targets(
+    addr: &str,
+    allow_private: bool,
+) -> Result<Vec<std::net::SocketAddr>, String> {
+    let resolved = tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        tokio::net::lookup_host(addr),
+    )
+    .await
+    .map_err(|_| format!("TCP connect to {addr}: DNS resolution timed out"))?
+    .map_err(|e| format!("TCP connect to {addr}: DNS resolution failed: {e}"))?;
+    let addresses: Vec<std::net::SocketAddr> = resolved.collect();
+    if addresses.is_empty() {
+        return Err(format!("TCP connect to {addr}: no addresses"));
+    }
+    if allow_private {
+        return Ok(addresses);
+    }
+    let allowed: Vec<std::net::SocketAddr> = addresses
+        .into_iter()
+        .filter(|address| !crate::wasm_host_helpers::is_disallowed_plugin_ip(address.ip()))
+        .collect();
+    if allowed.is_empty() {
+        return Err(format!(
+            "TCP connect to {addr}: target resolves only to private or reserved addresses"
+        ));
+    }
+    Ok(allowed)
 }
 
 pub(crate) async fn tcp_listen(
@@ -291,5 +339,40 @@ async fn tcp_read_task(
             }
             _ = &mut close_rx => break,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::resolve_connect_targets;
+
+    #[tokio::test]
+    async fn rejects_private_loopback_and_metadata_targets() {
+        for addr in [
+            "127.0.0.1:9",
+            "10.1.2.3:9",
+            "172.16.0.1:9",
+            "192.168.1.1:9",
+            "169.254.169.254:80",
+            "0.0.0.0:9",
+            "[::1]:9",
+        ] {
+            let error = resolve_connect_targets(addr, false)
+                .await
+                .expect_err("private target must be refused");
+            assert!(
+                error.contains("private or reserved"),
+                "{addr} produced {error}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn private_targets_are_allowed_only_when_opted_in() {
+        let addresses = resolve_connect_targets("127.0.0.1:9", true)
+            .await
+            .expect("opt-in allows loopback");
+        assert!(!addresses.is_empty());
+        assert!(addresses.iter().all(|address| address.ip().is_loopback()));
     }
 }

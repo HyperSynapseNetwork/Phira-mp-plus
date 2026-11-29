@@ -39,8 +39,7 @@ use tokio::sync::{mpsc, oneshot, Mutex as TokioMutex, Notify};
 
 // ── Resource limits (PMP25 P5) ──────────────────────────────────────
 pub(crate) use quota::{
-    MAX_CONNECTIONS_PER_PLUGIN,
-    MAX_LISTENERS_PER_PLUGIN,
+    MAX_CONNECTIONS_PER_PLUGIN, MAX_LISTENERS_PER_PLUGIN, MAX_PENDING_ACCEPTS_PER_LISTENER,
     MAX_PENDING_EVENTS_PER_PLUGIN,
 };
 
@@ -83,6 +82,9 @@ pub enum PluginTcpCommand {
     Connect {
         plugin_id: String,
         addr: String,
+        /// Caller-provided policy flag: when false, private/loopback/link-local
+        /// and metadata targets are refused before any socket is opened.
+        allow_private: bool,
         reply: SyncReply<u64>,
     },
     Listen {
@@ -333,6 +335,22 @@ impl PluginEventChannel {
                 drop(state);
                 self.notify.notify_one();
                 return outcome;
+            }
+        }
+
+        // P0-G: merging can legitimately fail (the last event is full, is a
+        // different connection, ...).  The non-merge path must enforce the
+        // same per-connection pending bound, otherwise one connection can
+        // hoard the plugin-wide budget with many small receive events.
+        if !is_lifecycle {
+            if let Some(conn) = state.mailboxes.get(&handle) {
+                if conn.pending_bytes.saturating_add(incoming_bytes)
+                    > crate::plugin_tcp::quota::MAX_PENDING_EVENT_BYTES_PER_CONNECTION
+                {
+                    drop(state);
+                    self.bump_dropped(false, incoming_bytes);
+                    return PushOutcome::Dropped;
+                }
             }
         }
 

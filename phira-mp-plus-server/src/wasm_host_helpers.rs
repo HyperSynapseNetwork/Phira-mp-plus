@@ -99,6 +99,11 @@ pub fn load_manifest_capabilities(plugin_path: &str) -> Result<HashSet<String>, 
         "crypto",
         "timer",
         "tcp",
+        // Both are checked by the host (room state queries and HTTP
+        // handlers) but were missing here, so a manifest could never grant
+        // them and `room-state` was only reachable through the defaults.
+        "room-state",
+        "handler",
     ]
     .into_iter()
     .collect();
@@ -116,11 +121,36 @@ pub fn load_manifest_capabilities(plugin_path: &str) -> Result<HashSet<String>, 
     Ok(capabilities)
 }
 
-/// Reject path components that look like symlink traversal (..).
+/// Reject path traversal and symlinked components.
+///
+/// The lexical check rejects `..`; the metadata walk then refuses any existing
+/// component that is a symlink, because a symlinked parent directory would
+/// redirect every later write outside the plugin tree.
 pub fn reject_symlink_components(path: &Path) -> Result<(), String> {
     for component in path.components() {
         if let std::path::Component::ParentDir = component {
             return Err("path must not contain '..'".to_string());
+        }
+    }
+    let mut current = std::path::PathBuf::new();
+    for component in path.components() {
+        current.push(component.as_os_str());
+        match std::fs::symlink_metadata(&current) {
+            Ok(metadata) if metadata.file_type().is_symlink() => {
+                return Err(format!(
+                    "refusing symlinked path component: {}",
+                    current.display()
+                ));
+            }
+            Ok(_) => {}
+            // Not existing yet is fine: create_dir_all will make a real dir.
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => {
+                return Err(format!(
+                    "cannot inspect path component {}: {error}",
+                    current.display()
+                ));
+            }
         }
     }
     Ok(())
@@ -168,6 +198,7 @@ pub fn required_capability(method: &str) -> Option<&'static str> {
         | "room.set_tournament"
         | "room.set_live"
         | "room.set_chart"
+        | "room.set_cycle"
         | "room.close" => Some("room.manage"),
         value
             if value.starts_with("room.")
@@ -182,7 +213,8 @@ pub fn required_capability(method: &str) -> Option<&'static str> {
                 || value == "rooms.by_name"
                 || value == "rooms.by_user"
                 || value == "rooms.history"
-                || value == "auth.visited_count"
+                || value == "rooms.chat_history"
+                || value.starts_with("auth.")
                 || value == "user_name"
                 || value == "users.list"
                 || value == "user.is_online"
@@ -201,7 +233,10 @@ pub fn required_capability(method: &str) -> Option<&'static str> {
         value if value.starts_with("crypto.") => Some("crypto"),
         value if value.starts_with("timer.") => Some("timer"),
         value if value.starts_with("tcp.") => Some("tcp"),
-        _ => None, // No capability required (public API)
+        // Fail closed: an unknown method must not become reachable just
+        // because nobody remembered to map it. Public helpers are the explicit
+        // `None` arms above; everything else needs at least read access.
+        _ => Some("state.read"),
     }
 }
 
@@ -211,7 +246,7 @@ pub fn config_path(plugin: &str) -> std::path::PathBuf {
 }
 
 /// Return whether an address must never be reached by an unprivileged plugin.
-fn is_disallowed_plugin_ip(ip: std::net::IpAddr) -> bool {
+pub(crate) fn is_disallowed_plugin_ip(ip: std::net::IpAddr) -> bool {
     match ip {
         std::net::IpAddr::V4(v4) => {
             let [a, b, c, d] = v4.octets();
@@ -255,15 +290,45 @@ fn is_disallowed_plugin_ip(ip: std::net::IpAddr) -> bool {
     }
 }
 
-/// Validate an HTTP(S) URL for plugin HTTP requests.
+/// Maximum number of concurrent synchronous DNS lookups for plugin HTTP URLs.
+/// The lookup runs on a detached thread because the host call is blocking, so
+/// bounding in-flight lookups bounds worst-case thread growth against a slow or
+/// hostile resolver that never answers.
+const MAX_CONCURRENT_DNS_LOOKUPS: usize = 8;
+
+static DNS_LOOKUPS_IN_FLIGHT: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(0);
+
+struct DnsLookupGuard;
+
+impl Drop for DnsLookupGuard {
+    fn drop(&mut self) {
+        DNS_LOOKUPS_IN_FLIGHT.fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+/// A validated HTTP target whose DNS answer should be pinned for the request,
+/// so the connection uses exactly the address that passed validation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PinnedHttpTarget {
+    pub host: String,
+    pub address: std::net::SocketAddr,
+}
+
+/// Validate an HTTP(S) URL and, for hostname targets, return the address the
+/// caller must pin (via `ClientBuilder::resolve`) for the request.
 ///
 /// Parsing is delegated to `reqwest::Url`, which correctly handles credentials,
-/// ports and bracketed IPv6 literals. Hostnames are resolved before dispatch and
-/// every returned address is checked. Redirects are disabled by the caller, so a
-/// validated public URL cannot redirect into a private network. This validation
-/// reduces SSRF exposure but does not provide a DNS pin; fully untrusted plugins
-/// still require process/network namespace isolation.
-pub fn validate_http_url(value: &str, allow_private: bool) -> Result<(), String> {
+/// ports and bracketed IPv6 literals. Every address returned by DNS must pass
+/// [`is_disallowed_plugin_ip`]; IP literals are checked inline. Redirects are
+/// disabled by the caller, so a validated public URL cannot redirect into a
+/// private network. Pinning closes the validation→connect DNS-rebinding window;
+/// process/network-namespace isolation is still required for fully untrusted
+/// plugins.
+pub fn resolve_pinned_http_target(
+    value: &str,
+    allow_private: bool,
+) -> Result<Option<PinnedHttpTarget>, String> {
     if value.len() > 8192 {
         return Err("HTTP URL too long".to_string());
     }
@@ -280,7 +345,7 @@ pub fn validate_http_url(value: &str, allow_private: bool) -> Result<(), String>
         .host_str()
         .ok_or_else(|| "HTTP URL must contain a host".to_string())?;
     if allow_private {
-        return Ok(());
+        return Ok(None);
     }
     if host.eq_ignore_ascii_case("localhost") || host.ends_with(".localhost") {
         return Err(format!("private network address not allowed: {host}"));
@@ -292,7 +357,7 @@ pub fn validate_http_url(value: &str, allow_private: bool) -> Result<(), String>
                 "private or reserved network address not allowed: {host}"
             ))
         } else {
-            Ok(())
+            Ok(None)
         };
     }
 
@@ -301,6 +366,14 @@ pub fn validate_http_url(value: &str, allow_private: bool) -> Result<(), String>
     let port = parsed
         .port_or_known_default()
         .ok_or_else(|| "HTTP URL has no usable port".to_string())?;
+    let in_flight = DNS_LOOKUPS_IN_FLIGHT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    if in_flight >= MAX_CONCURRENT_DNS_LOOKUPS {
+        DNS_LOOKUPS_IN_FLIGHT.fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
+        return Err(format!(
+            "too many concurrent DNS lookups ({MAX_CONCURRENT_DNS_LOOKUPS}); retry later"
+        ));
+    }
+    let _guard = DnsLookupGuard;
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
         let result = (host_for_dns.as_str(), port)
@@ -325,7 +398,15 @@ pub fn validate_http_url(value: &str, allow_private: bool) -> Result<(), String>
         ));
     }
 
-    Ok(())
+    Ok(Some(PinnedHttpTarget {
+        host: host.to_string(),
+        address: addresses[0],
+    }))
+}
+
+/// Validate an HTTP(S) URL for plugin HTTP requests.
+pub fn validate_http_url(value: &str, allow_private: bool) -> Result<(), String> {
+    resolve_pinned_http_target(value, allow_private).map(|_| ())
 }
 
 #[cfg(test)]
@@ -485,7 +566,35 @@ mod tests {
         assert_eq!(required_capability("ban.check"), Some("admin"));
         assert_eq!(required_capability("cli.execute"), Some("admin"));
         assert_eq!(required_capability("runtime.status"), Some("state.read"));
-        assert_eq!(required_capability("not.a.real.method"), None);
+        assert_eq!(required_capability("rooms.chat_history"), Some("state.read"));
+        assert_eq!(required_capability("room.set_cycle"), Some("room.manage"));
+        assert_eq!(required_capability("auth.total_visit_count"), Some("state.read"));
+        assert_eq!(required_capability("uuid.v4"), None);
+        assert_eq!(required_capability("time.now"), None);
+        // Unknown methods fail closed instead of becoming public.
+        assert_eq!(required_capability("not.a.real.method"), Some("state.read"));
+    }
+
+    #[test]
+    fn manifest_accepts_room_state_and_handler_capabilities() {
+        let dir = std::env::temp_dir().join(format!(
+            "caps_manifest_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let wasm = dir.join("plugin.wasm");
+        std::fs::write(&wasm, b"\0asm").unwrap();
+        let sidecar = dir.join("plugin.capabilities.json");
+        std::fs::write(&sidecar, r#"["room-state","handler"]"#).unwrap();
+        let caps = load_manifest_capabilities(wasm.to_str().unwrap())
+            .expect("room-state and handler must be grantable");
+        assert!(caps.contains("room-state"));
+        assert!(caps.contains("handler"));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -500,5 +609,53 @@ mod tests {
     #[test]
     fn atomic_write_rejects_symlink_traversal() {
         assert!(atomic_write(Path::new("/../tmp/evil.txt"), b"data").is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn atomic_write_rejects_symlinked_parent_directory() {
+        use std::os::unix::fs::symlink;
+        let base = std::env::temp_dir().join(format!("atomic_symlink_{}", std::process::id()));
+        let real = base.join("real");
+        std::fs::create_dir_all(&real).unwrap();
+        let link = base.join("link");
+        let _ = std::fs::remove_file(&link);
+        symlink(&real, &link).unwrap();
+        let target = link.join("nested").join("file.txt");
+        let error = atomic_write(&target, b"data")
+            .expect_err("a symlinked parent directory must be refused");
+        assert!(error.contains("symlinked path component"), "{error}");
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn pinned_http_target_rejects_private_and_metadata_targets() {
+        for url in [
+            "http://127.0.0.1/x",
+            "http://10.0.0.5/x",
+            "http://172.16.0.1:8080/x",
+            "http://192.168.0.1/x",
+            "http://169.254.169.254/latest/meta-data",
+            "http://[::1]/x",
+            "http://localhost/x",
+            "http://svc.localhost/x",
+        ] {
+            assert!(
+                resolve_pinned_http_target(url, false).is_err(),
+                "{url} must be refused"
+            );
+        }
+    }
+
+    #[test]
+    fn pinned_http_target_returns_none_for_public_literal_and_opt_in() {
+        assert_eq!(
+            resolve_pinned_http_target("http://8.8.8.8/x", false).unwrap(),
+            None
+        );
+        assert_eq!(
+            resolve_pinned_http_target("http://127.0.0.1/x", true).unwrap(),
+            None
+        );
     }
 }
