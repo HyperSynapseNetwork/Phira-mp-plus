@@ -141,6 +141,31 @@ fn scan_targets_exist_and_cover_server_directory() {
     );
 }
 
+fn find_violations(rel_path: &str, content: &str, allowed_patterns: &[&str]) -> Vec<String> {
+    let mut failures = Vec::new();
+    for pattern in REQWEST_PATTERNS {
+        for (line_no, line) in content.lines().enumerate() {
+            if !line.contains(pattern) {
+                continue;
+            }
+            // Skip lines that are known non-bare-reqwest (e.g. PhiraRetryClient::new)
+            if EXCLUDED_PATTERNS.iter().any(|e| line.contains(e)) {
+                continue;
+            }
+            if allowed_patterns.iter().any(|p| line.contains(p)) {
+                continue;
+            }
+            failures.push(format!(
+                "  {}:{}: contains '{}'",
+                rel_path,
+                line_no + 1,
+                pattern
+            ));
+        }
+    }
+    failures
+}
+
 #[test]
 fn banned_core_paths_have_no_bare_reqwest() {
     let root = workspace_root();
@@ -148,26 +173,7 @@ fn banned_core_paths_have_no_bare_reqwest() {
     for (rel_path, full_path, allowed_patterns) in scan_targets(&root) {
         let content = std::fs::read_to_string(&full_path)
             .unwrap_or_else(|e| panic!("cannot read {}: {e}", full_path.display()));
-        for pattern in REQWEST_PATTERNS {
-            for (line_no, line) in content.lines().enumerate() {
-                if !line.contains(pattern) {
-                    continue;
-                }
-                // Skip lines that are known non-bare-reqwest (e.g. PhiraRetryClient::new)
-                if EXCLUDED_PATTERNS.iter().any(|e| line.contains(e)) {
-                    continue;
-                }
-                if allowed_patterns.iter().any(|p| line.contains(p)) {
-                    continue;
-                }
-                failures.push(format!(
-                    "  {}:{}: contains '{}'",
-                    rel_path,
-                    line_no + 1,
-                    pattern
-                ));
-            }
-        }
+        failures.extend(find_violations(&rel_path, &content, allowed_patterns));
     }
     if !failures.is_empty() {
         panic!(
@@ -177,6 +183,22 @@ fn banned_core_paths_have_no_bare_reqwest() {
             failures.join("\n")
         );
     }
+}
+
+#[test]
+fn scanner_detects_bare_reqwest_and_honours_allowlist() {
+    // Negative control: the detector must actually flag bare reqwest even
+    // though the current tree is clean.
+    assert!(!find_violations("x.rs", "let c = reqwest::get(url);", &[]).is_empty());
+    assert!(!find_violations("x.rs", "let c = reqwest::Client::new();", &[]).is_empty());
+    // Documented exceptions stay allowed.
+    assert!(find_violations("x.rs", "let c = PhiraRetryClient::new();", &[]).is_empty());
+    assert!(find_violations(
+        "auto_update.rs",
+        "let c = reqwest::Client::builder();",
+        &["reqwest::Client::builder()"]
+    )
+    .is_empty());
 }
 
 #[test]
