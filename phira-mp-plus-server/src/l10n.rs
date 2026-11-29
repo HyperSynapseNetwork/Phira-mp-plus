@@ -29,10 +29,21 @@ impl std::str::FromStr for Language {
 type Bundle = FluentBundle<FluentResource>;
 
 fn make_bundle(source: &str, locale: &'static str) -> Bundle {
-    let res = FluentResource::try_new(source.to_owned()).expect("failed to create resource");
+    // Never panic on a malformed translation file: a broken locale should
+    // degrade to missing keys (which fall back to the key name), not take the
+    // whole process (and every test that touches l10n) down with it.
+    let res = match FluentResource::try_new(source.to_owned()) {
+        Ok(res) => res,
+        Err((res, errors)) => {
+            error!(locale, errors = ?errors, "locale resource has parse errors");
+            res
+        }
+    };
     let langid: LanguageIdentifier = locale.parse().expect("valid langid");
     let mut bundle = FluentBundle::new_concurrent(vec![langid]);
-    bundle.add_resource(res).expect("failed to add resource");
+    if let Err(errors) = bundle.add_resource(res) {
+        error!(locale, errors = ?errors, "failed to add locale resource");
+    }
     // Fluent 默认在 placeable 前后插入双向隔离字符（\u{2068}/\u{2069}），
     // 部分客户端会渲染成方块，统一关闭。
     bundle.set_use_isolating(false);

@@ -77,12 +77,13 @@ system-broadcast-prefix = [Broadcast]
 
 # ── Welcome message ──
 
-welcome-message = Welcome [user_name] to Phira-mp+! [player-count] player(s) online right now. Rooms starting with - are hidden; in-progress rooms can still be joined.\nYou have played [playtime] here. Charts are loading, fingers crossed...\n--------------------------------------------------\nPlaytime leaderboard: [top_playtime]\n--------------------------------------------------\nActive rooms: [active_rooms]
-You have played [playtime] here. Charts are loading, fingers crossed...
---------------------------------------------------
-Playtime leaderboard: [top_playtime]
---------------------------------------------------
-Active rooms: [active_rooms]
+welcome-message =
+    Welcome [user_name] to Phira-mp+! [player-count] player(s) online right now. Rooms starting with - are hidden; in-progress rooms can still be joined.
+    You have played [playtime] here. Charts are loading, fingers crossed...
+    --------------------------------------------------
+    Playtime leaderboard: [top_playtime]
+    --------------------------------------------------
+    Active rooms: [active_rooms]
 welcome-no-rooms = No active rooms
 welcome-locked = locked
 welcome-cycling = cycling
