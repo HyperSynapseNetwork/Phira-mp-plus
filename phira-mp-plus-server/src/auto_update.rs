@@ -7,8 +7,8 @@
 //! 不影响服务器启动与运行。
 //!
 //! 资产选择优先 `linux-musl`（纯静态、无 glibc 依赖，兼容旧版 Linux）；
-//! 替换二进制后 spawn 新进程接管，当前进程退出以释放监听端口（直接运行
-//! 由新进程接管，systemd/Docker 由服务管理器重启）。
+//! 替换二进制后置 `restart_requested`，由 main 的统一优雅停机管线 drain
+//! 完会话/WAL 再以 `RESTART_EXIT_CODE` 退出，交给 systemd/Docker 重启。
 
 use anyhow::{anyhow, bail, Result};
 use serde::Deserialize;
@@ -26,18 +26,122 @@ static LAST_APPLIED_TAG: std::sync::Mutex<Option<String>> = std::sync::Mutex::ne
 
 /// 更新替换成功后当前进程的退出码。非零以触发 systemd `Restart=on-failure`
 /// 重启（二进制已替换，重启即运行新版本）；Docker `restart: unless-stopped`
-/// 无视退出码都会重启容器；直接运行场景由新 spawn 的进程完成接管。
-const EXIT_CODE_RESTART: i32 = 10;
+/// 无视退出码都会重启容器。优雅停机完成后由 main 使用。
+pub const RESTART_EXIT_CODE: i32 = 10;
 
 /// 更新完成标记文件：替换二进制后写入目标版本号；新进程启动时据此输出
 /// "更新完成"一次性提示（校验一致后删除）。
 const UPDATED_VERSION_MARKER: &str = "data/update/updated-version";
 
-/// 启动时调用：检测更新完成标记。
-///
-/// - 标记版本与当前 `CARGO_PKG_VERSION` 一致 → 返回"更新完成"提示，调用方
-///   用 `tracing::info` 输出，随后删除标记（一次性，不重复）。
-/// - 标记版本不一致（旧版残留/下载失败后的残留）→ 记 warn 并清除。
+/// Set when an update has replaced the binary and the process should finish
+/// the shared graceful-shutdown pipeline, then exit with `RESTART_EXIT_CODE`.
+static RESTART_REQUESTED: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+/// True once `apply` has replaced the executable and asked for a restart.
+pub fn restart_requested() -> bool {
+    RESTART_REQUESTED.load(std::sync::atomic::Ordering::SeqCst)
+}
+
+/// Process-wide single-flight guard: concurrent `update apply` calls (CLI,
+/// scheduled runner, plugin) must not download/replace the binary twice.
+static APPLY_IN_FLIGHT: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+struct ApplyFlightGuard;
+
+impl ApplyFlightGuard {
+    fn acquire() -> Option<Self> {
+        APPLY_IN_FLIGHT
+            .compare_exchange(
+                false,
+                true,
+                std::sync::atomic::Ordering::AcqRel,
+                std::sync::atomic::Ordering::Acquire,
+            )
+            .ok()
+            .map(|_| Self)
+    }
+}
+
+impl Drop for ApplyFlightGuard {
+    fn drop(&mut self) {
+        APPLY_IN_FLIGHT.store(false, std::sync::atomic::Ordering::Release);
+    }
+}
+
+const MAX_UPDATE_BYTES: u64 = 128 * 1024 * 1024;
+
+/// Release asset names must be plain file names: reject path separators,
+/// `..`, and anything outside the safe alphabet before they reach a path.
+fn sanitize_asset_name(name: &str) -> Option<&str> {
+    if name.is_empty()
+        || name == "."
+        || name == ".."
+        || !name
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '.' | '_' | '-'))
+    {
+        return None;
+    }
+    Some(name)
+}
+
+/// Docker/systemd/read-only deployments cannot safely replace a running
+/// binary in place; `apply` reports this instead of corrupting the container
+/// layer or failing halfway through.
+fn self_replace_blocked_reason() -> Option<&'static str> {
+    let container_var = ["container", "CONTAINER"]
+        .iter()
+        .find_map(|name| std::env::var(name).ok())
+        .map(|value| {
+            let value = value.trim().to_ascii_lowercase();
+            !(value.is_empty() || value == "false" || value == "0")
+        })
+        .unwrap_or(false);
+    if std::path::Path::new("/.dockerenv").exists() || container_var {
+        return Some("running inside a container");
+    }
+    if std::env::var_os("INVOCATION_ID").is_some() || std::env::var_os("JOURNAL_STREAM").is_some()
+    {
+        return Some("running under systemd");
+    }
+    let exe = std::env::current_exe().ok()?;
+    let dir = exe.parent()?;
+    let readonly = std::fs::metadata(&exe)
+        .map(|meta| meta.permissions().readonly())
+        .unwrap_or(true)
+        && std::fs::metadata(dir)
+            .map(|meta| meta.permissions().readonly())
+            .unwrap_or(true);
+    if readonly {
+        return Some("executable or its directory is read-only");
+    }
+    None
+}
+
+/// Redirect policy shared by both release clients: HTTPS is enforced by the
+/// client, and a redirect may only stay on GitHub release hosts (max 5 hops).
+fn release_redirect_policy() -> reqwest::redirect::Policy {
+    reqwest::redirect::Policy::custom(|attempt| {
+        let allowed_host = attempt
+            .url()
+            .host_str()
+            .map(|host| {
+                host.eq_ignore_ascii_case("github.com")
+                    || host.ends_with(".github.com")
+                    || host.eq_ignore_ascii_case("objects.githubusercontent.com")
+                    || host.ends_with(".githubusercontent.com")
+            })
+            .unwrap_or(false);
+        if !allowed_host || attempt.previous().len() >= 5 {
+            attempt.stop()
+        } else {
+            attempt.follow()
+        }
+    })
+}
+
 pub fn check_updated_version_notice() -> Option<String> {
     let content = std::fs::read_to_string(UPDATED_VERSION_MARKER).ok()?;
     let _ = std::fs::remove_file(UPDATED_VERSION_MARKER);
@@ -55,8 +159,7 @@ pub fn check_updated_version_notice() -> Option<String> {
     }
 }
 
-/// 版本对比结果信息。
-#[derive(Debug, Clone)]
+
 pub struct UpdateInfo {
     pub current_version: String,
     pub latest_version: String,
@@ -78,6 +181,30 @@ pub(crate) struct ReleaseAsset {
 /// 解析版本号：去掉 `v` 前缀，按 `.` 拆分为数字段。
 /// 支持任意段数（如 `0.4.190`、`v0.5.2091`）；任何一段非纯数字返回 `None`
 /// （调用方视为无更新，不崩溃）。
+/// Split a tag into numeric core + prerelease flag.
+///
+/// `1.0.0-rc.1` parses as `([1,0,0], true)`: the numeric core is comparable and
+/// the prerelease marker makes it older than the final `1.0.0`.
+fn split_version(tag: &str) -> Option<(Vec<u64>, bool)> {
+    let tag = tag.trim();
+    let tag = tag.strip_prefix('v').or_else(|| tag.strip_prefix('V')).unwrap_or(tag);
+    let (core, rest) = match tag.split_once('-') {
+        Some((core, rest)) => (core, Some(rest)),
+        None => (tag, None),
+    };
+    // Ignore build metadata (`+...`) in both forms.
+    let core = core.split('+').next().unwrap_or(core);
+    let segments: Vec<u64> = core
+        .split('.')
+        .map(|segment| segment.parse::<u64>().ok())
+        .collect::<Option<_>>()?;
+    if segments.is_empty() {
+        return None;
+    }
+    let prerelease = rest.is_some() || tag.contains('-');
+    Some((segments, prerelease))
+}
+
 pub fn parse_version(tag: &str) -> Option<Vec<u64>> {
     let s = tag.trim();
     let s = s.strip_prefix('v').unwrap_or(s);
@@ -111,8 +238,13 @@ pub fn is_newer(latest: &[u64], current: &[u64]) -> bool {
 /// 比较两个版本 tag（均支持 `v` 前缀）：`a` 严格比 `b` 新才为真。
 /// 任一版本无法解析时返回 `false`（保守处理，不覆盖预约）。
 pub fn is_newer_tag(a: &str, b: &str) -> bool {
-    match (parse_version(a), parse_version(b)) {
-        (Some(a), Some(b)) => is_newer(&a, &b),
+    match (split_version(a), split_version(b)) {
+        (Some((a, a_pre)), Some((b, b_pre))) => match a.cmp(&b) {
+            std::cmp::Ordering::Greater => true,
+            std::cmp::Ordering::Less => false,
+            // Same numeric core: a final release is newer than its rc.
+            std::cmp::Ordering::Equal => !a_pre && b_pre,
+        },
         _ => false,
     }
 }
@@ -135,7 +267,11 @@ struct GithubAsset {
 pub async fn check(repo: &str) -> Result<UpdateInfo> {
     let url = format!("https://api.github.com/repos/{repo}/releases/latest");
     let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(15))
+        .connect_timeout(Duration::from_secs(15))
+        .timeout(Duration::from_secs(30))
+        .https_only(true)
+        .min_tls_version(reqwest::tls::Version::TLS_1_2)
+        .redirect(release_redirect_policy())
         .build()?;
     let resp = client
         .get(&url)
@@ -155,7 +291,7 @@ pub async fn check(repo: &str) -> Result<UpdateInfo> {
     let latest = parse_version(&release.tag_name);
     let current = parse_version(&current_tag);
     let update_available = match (latest.as_deref(), current.as_deref()) {
-        (Some(latest), Some(current)) => is_newer(latest, current),
+        (Some(_), Some(_)) => is_newer_tag(&release.tag_name, &current_tag),
         // 无法解析的 tag 视为无更新，仅告警，绝不崩溃。
         (None, _) => {
             warn!(
@@ -224,6 +360,9 @@ async fn expected_asset_sha256(assets: &[ReleaseAsset], asset_name: &str) -> Res
     let client = reqwest::Client::builder()
         .connect_timeout(Duration::from_secs(15))
         .timeout(Duration::from_secs(60))
+        .https_only(true)
+        .min_tls_version(reqwest::tls::Version::TLS_1_2)
+        .redirect(release_redirect_policy())
         .build()?;
     let mut resp = client
         .get(&manifest.download_url)
@@ -251,6 +390,13 @@ async fn expected_asset_sha256(assets: &[ReleaseAsset], asset_name: &str) -> Res
         .ok_or_else(|| anyhow!("SHA256SUMS 中没有资产 {asset_name}"))
 }
 
+/// Parse the start offset of a `Content-Range: bytes <start>-<end>/<total>`
+/// header.
+fn content_range_start(value: &str) -> Option<u64> {
+    let rest = value.trim().strip_prefix("bytes ")?;
+    rest.split('-').next()?.trim().parse().ok()
+}
+
 fn checksum_for_asset(text: &str, asset_name: &str) -> Option<String> {
     for line in text.lines() {
         let mut parts = line.split_whitespace();
@@ -272,6 +418,9 @@ async fn download_asset_to_part(download_url: &str, part_path: &std::path::Path)
     let client = reqwest::Client::builder()
         .connect_timeout(Duration::from_secs(15))
         .timeout(Duration::from_secs(600))
+        .https_only(true)
+        .min_tls_version(reqwest::tls::Version::TLS_1_2)
+        .redirect(release_redirect_policy())
         .build()?;
     let mut last_error = None;
     for attempt in 0..3u64 {
@@ -287,7 +436,30 @@ async fn download_asset_to_part(download_url: &str, part_path: &std::path::Path)
         }
         match request.send().await {
             Ok(mut response) if response.status().is_success() => {
-                let resumed = existing > 0 && response.status() == reqwest::StatusCode::PARTIAL_CONTENT;
+                // Only resume when the server confirms the requested offset.
+                // A 206 that starts anywhere else must not be spliced into the
+                // existing bytes; `bytes 0-` means the server chose to send the
+                // whole file, which is safe to write from scratch.
+                let mut resumed = false;
+                if response.status() == reqwest::StatusCode::PARTIAL_CONTENT {
+                    let start = response
+                        .headers()
+                        .get(reqwest::header::CONTENT_RANGE)
+                        .and_then(|value| value.to_str().ok())
+                        .and_then(content_range_start);
+                    match start {
+                        Some(start) if existing > 0 && start == existing => resumed = true,
+                        Some(0) => resumed = false,
+                        _ => {
+                            drop(response);
+                            let _ = std::fs::remove_file(part_path);
+                            last_error = Some(anyhow!(
+                                "服务器返回非预期 Content-Range 起点，已清空临时文件"
+                            ));
+                            continue;
+                        }
+                    }
+                }
                 let stream_result: Result<()> = async {
                     let mut file = std::fs::OpenOptions::new()
                         .create(true)
@@ -297,8 +469,14 @@ async fn download_asset_to_part(download_url: &str, part_path: &std::path::Path)
                         .open(part_path)?;
                     let mut wrote = 0u64;
                     while let Some(chunk) = response.chunk().await? {
-                        file.write_all(&chunk)?;
                         wrote += chunk.len() as u64;
+                        if existing + wrote > MAX_UPDATE_BYTES {
+                            bail!(
+                                "更新包超过 {} MiB 上限，拒绝下载",
+                                MAX_UPDATE_BYTES / (1024 * 1024)
+                            );
+                        }
+                        file.write_all(&chunk)?;
                     }
                     file.sync_all()?;
                     let final_size = std::fs::metadata(part_path)?.len();
@@ -384,8 +562,17 @@ fn replace_executable(tmp_path: &str, target: &std::path::Path) -> Result<()> {
 ///   （min_idle_minutes），不满足只返回原因、不预约；满足则立即执行。
 /// - `force=true` 跳过全部检查（预约执行器/`update force` 使用）。
 /// - 下载匹配平台的资产 → 写到 `data/update/` → 替换当前可执行文件 →
-///   以相同参数 spawn 新进程接管。
+///   置 `restart_requested`，由统一优雅停机管线 drain 后退出，交给服务管理器重启。
 pub async fn apply(state: &Arc<PlusServerState>, force: bool) -> Result<String> {
+    // Single-flight: a scheduled runner, a CLI command and a plugin call can
+    // all trigger an update; only one may download/replace at a time.
+    let _flight = ApplyFlightGuard::acquire()
+        .ok_or_else(|| anyhow!("已有更新任务在进行中，请稍后再试"))?;
+    if let Some(reason) = self_replace_blocked_reason() {
+        return Ok(format!(
+            "检测到当前部署方式（{reason}）不支持自替换；请通过镜像/包管理器更新"
+        ));
+    }
     let repo = state.live_config.read().await.auto_update.github_repo.clone();
     let info = check(&repo).await?;
     if !info.update_available {
@@ -427,14 +614,22 @@ pub async fn apply(state: &Arc<PlusServerState>, force: bool) -> Result<String> 
         }
     }
 
+    // Defense in depth: never replace the binary with an older or equal
+    // version even if the release API/mirror is compromised.
+    if !info.update_available || !is_newer_tag(&info.release_tag, &format!("v{}", info.current_version)) {
+        bail!("拒绝降级/重复更新：当前 v{}，目标 {}", info.current_version, info.release_tag);
+    }
+
     let asset = pick_asset(&info.assets)
         .ok_or_else(|| anyhow!("未找到匹配当前平台的发布资产"))?;
+    let asset_name = sanitize_asset_name(&asset.name)
+        .ok_or_else(|| anyhow!("发布资产名包含非法字符: {}", asset.name))?;
 
     std::fs::create_dir_all("data/update")
         .map_err(|e| anyhow!("创建 data/update 失败: {e}"))?;
-    let tmp_path = format!("data/update/{}", asset.name);
+    let tmp_path = format!("data/update/{asset_name}");
     let part_path = format!("{tmp_path}.part");
-    let expected_sha256 = expected_asset_sha256(&info.assets, &asset.name).await?;
+    let expected_sha256 = expected_asset_sha256(&info.assets, asset_name).await?;
     download_asset_to_part(&asset.download_url, std::path::Path::new(&part_path)).await?;
     if let Err(error) = verify_file_sha256(std::path::Path::new(&part_path), &expected_sha256) {
         let _ = std::fs::remove_file(&part_path);
@@ -462,56 +657,19 @@ pub async fn apply(state: &Arc<PlusServerState>, force: bool) -> Result<String> 
 
     *LAST_APPLIED_TAG.lock().unwrap_or_else(|e| e.into_inner()) = Some(info.release_tag.clone());
 
-    // 以相同参数 spawn 新进程接管，然后让当前（旧）进程退出以释放监听端口。
-    // - 直接运行：新进程（已替换的二进制）成功 bind 后接管服务。
-    // - systemd/Docker：非零退出码触发服务管理器重启（二进制已替换）。
-    // 新进程启动时若端口尚未释放（旧进程刚退出），listener 绑定处有短暂重试。
-    let args: Vec<String> = std::env::args().skip(1).collect();
-    // stdin 重开到 /dev/tty：让重启进程继续附着同一终端，管理控制台可用。
-    // 无控制终端（systemd/后台运行）时回退 /dev/null（控制台读 EOF 退出，服务照常）。
-    // PMP_RESTARTED 标记让新进程跳过交互提示（如低兼容终端确认）。
-    let stdin = std::fs::File::open("/dev/tty")
-        .unwrap_or_else(|_| std::fs::File::open("/dev/null").expect("open /dev/null"));
-    let spawn_ok = match std::process::Command::new(&current_exe)
-        .args(&args)
-        .env("PMP_RESTARTED", "1")
-        .stdin(stdin)
-        // stdout/stderr 默认继承，日志续传。
-        .spawn()
-    {
-        Ok(_child) => true,
-        Err(e) => {
-            warn!(target: "auto_update", "启动新版本进程失败: {e}");
-            false
-        }
-    };
-
-    if spawn_ok {
-        info!(
-            target: "auto_update",
-            "更新完成（v{} → {}），已启动新版本进程，旧进程退出以完成接管",
-            info.current_version,
-            info.latest_version
-        );
-        // 硬退出前向 stdout 直接打印完成确认并 flush：CLI（apply/force）与
-        // 预约执行器都会在返回值打印前退出，tracing 若只写文件则终端无提示，
-        // 必须显式输出（println! 在 exit 下不保证 flush，需手动 flush）。
-        {
-            use std::io::Write;
-            let _ = writeln!(
-                std::io::stdout(),
-                "  ✓ 更新完成（v{} → {}），正在重启接管",
-                info.current_version,
-                info.latest_version
-            );
-            let _ = std::io::stdout().flush();
-            let _ = std::io::stderr().flush();
-        }
-        std::process::exit(EXIT_CODE_RESTART);
-    }
+    // Hand off to the shared graceful-shutdown pipeline instead of spawning a
+    // second process while the old one still owns the listener. The caller
+    // returns, main drains sessions/WAL, then exits with RESTART_EXIT_CODE so
+    // systemd/Docker restarts the already-replaced binary.
+    RESTART_REQUESTED.store(true, std::sync::atomic::Ordering::SeqCst);
+    state
+        .shutting_down
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    state.shutdown.notify_waiters();
+    state.shutdown.notify_one();
 
     Ok(format!(
-        "更新完成（v{} → {}），但启动新进程失败，请手动重启服务",
+        "更新完成（v{} → {}），正在优雅停机以切换到新版本",
         info.current_version, info.latest_version
     ))
 }
@@ -726,5 +884,42 @@ mod tests {
             Some(hash.to_ascii_lowercase())
         );
         assert_eq!(checksum_for_asset(&manifest, "pmp-linux"), None);
+    }
+
+    #[test]
+    fn asset_names_must_be_plain_file_names() {
+        for bad in ["", ".", "..", "../evil", "a/b", "a b", "x;y", "naïve"] {
+            assert_eq!(super::sanitize_asset_name(bad), None, "{bad:?}");
+        }
+        for good in [
+            "phira-mp-plus-server-linux-musl",
+            "pmp.v1.2.3_linux",
+            "SHA256SUMS",
+        ] {
+            assert_eq!(super::sanitize_asset_name(good), Some(good));
+        }
+    }
+
+    #[test]
+    fn prerelease_is_older_than_the_final_release() {
+        assert!(super::is_newer_tag("v1.0.0", "v1.0.0-rc.1"));
+        assert!(!super::is_newer_tag("v1.0.0-rc.1", "v1.0.0"));
+        assert!(!super::is_newer_tag("v1.0.0-rc.1", "v1.0.0-rc.1"));
+        assert!(super::is_newer_tag("v1.0.1", "v1.0.0-rc.1"));
+    }
+
+    #[test]
+    fn content_range_start_parses_only_well_formed_headers() {
+        assert_eq!(super::content_range_start("bytes 0-99/100"), Some(0));
+        assert_eq!(super::content_range_start("bytes 128-255/256"), Some(128));
+        assert_eq!(super::content_range_start("items 0-1/2"), None);
+        assert_eq!(super::content_range_start("bytes -/1"), None);
+    }
+
+    #[test]
+    fn downgrade_and_equal_versions_are_rejected() {
+        assert!(super::is_newer_tag("v1.0.2", "v1.0.1"));
+        assert!(!super::is_newer_tag("v1.0.1", "v1.0.1"));
+        assert!(!super::is_newer_tag("v1.0.0", "v1.0.1"));
     }
 }

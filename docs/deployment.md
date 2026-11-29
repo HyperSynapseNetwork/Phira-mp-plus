@@ -64,7 +64,7 @@ port: 12346
 http_port: 12347
 max_sessions: 4096
 max_pending_auth: 256
-graceful_shutdown_timeout_secs: 15
+graceful_shutdown_timeout_secs: 20
 monitors:
   - 2
 plugins_dir: plugins
@@ -84,7 +84,7 @@ http_port: 12347
 # trusted_forwarded_http_port: 12344  # 可信 X-Forwarded-For 兼容监听；不是 PROXY v1/v2
 max_sessions: 4096
 max_pending_auth: 256
-graceful_shutdown_timeout_secs: 15
+graceful_shutdown_timeout_secs: 20
 
 # ---- 认证 / Phira API ----
 monitors:
@@ -151,7 +151,7 @@ wasm_runtime:
 | `chat_history_limit` | `usize` | `50` | 每房间内存保留的最近聊天消息条数（新人加入时回放；0 = 不缓存）。 |
 | `max_sessions` | `usize` | `4096` | 在线/已注册会话硬上限；容量名额从认证前预留到 Session 生命周期结束。 |
 | `max_pending_auth` | `usize` | `256` | 并发认证握手上限；必须大于 0 且不超过 `max_sessions`。 |
-| `graceful_shutdown_timeout_secs` | `u64` | `15` | 会话通知、插件事件、持久化 flush 和后台任务退出共享的总时限。 |
+| `graceful_shutdown_timeout_secs` | `u64` | `20` | 会话通知、插件事件、持久化 flush 和后台任务退出共享的总时限。 |
 | `log_retention_days` | `u32` | `7` | `log/` 日志保留天数（已完成日打包成 tar.gz，超保留期的明文/归档删除；0 = 不清理），默认 7 天。 |
 | `connection_rate_limit` | `u32` | `30` | 每个统计窗口内允许的连接次数。 |
 | `connection_rate_window` | `u32` | `10` | 连接限速窗口，单位秒。 |
