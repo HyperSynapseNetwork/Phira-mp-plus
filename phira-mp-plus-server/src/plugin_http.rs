@@ -245,6 +245,35 @@ async fn health_ready(Extension(_state): Extension<Arc<HttpAppState>>) -> Respon
     }
 }
 
+/// Browser requests must be same-origin (or loopback); native clients that do
+/// not send Origin are allowed. This blocks drive-by cross-site reads of the
+/// event streams without breaking CLI/UDS-style consumers.
+fn origin_allowed(headers: &axum::http::HeaderMap) -> bool {
+    let Some(origin) = headers
+        .get(axum::http::header::ORIGIN)
+        .and_then(|value| value.to_str().ok())
+    else {
+        return true;
+    };
+    let Ok(url) = reqwest::Url::parse(origin) else {
+        return false;
+    };
+    let Some(origin_host) = url.host_str() else {
+        return false;
+    };
+    if matches!(origin_host, "localhost" | "127.0.0.1" | "::1") {
+        return true;
+    }
+    let Some(host) = headers
+        .get(axum::http::header::HOST)
+        .and_then(|value| value.to_str().ok())
+    else {
+        return false;
+    };
+    let host_name = host.rsplit_once(':').map(|(name, _)| name).unwrap_or(host);
+    origin_host.eq_ignore_ascii_case(host_name)
+}
+
 /// Holds an SSE concurrency permit for the lifetime of the response stream.
 struct GatedEventStream {
     inner: sse::EventStream,
@@ -262,7 +291,13 @@ impl futures::Stream for GatedEventStream {
     }
 }
 
-async fn general_sse_handler(Extension(state): Extension<Arc<HttpAppState>>) -> Response {
+async fn general_sse_handler(
+    headers: axum::http::HeaderMap,
+    Extension(state): Extension<Arc<HttpAppState>>,
+) -> Response {
+    if !origin_allowed(&headers) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
     let Ok(permit) = state.sse_gate.clone().try_acquire_owned() else {
         return StatusCode::TOO_MANY_REQUESTS.into_response();
     };

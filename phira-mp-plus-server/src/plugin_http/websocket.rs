@@ -14,9 +14,13 @@ use std::sync::Arc;
 use tokio::sync::broadcast;
 
 pub async fn handler(
+    headers: axum::http::HeaderMap,
     ws: WebSocketUpgrade,
     Extension(state): Extension<Arc<HttpAppState>>,
 ) -> axum::response::Response {
+    if !super::origin_allowed(&headers) {
+        return axum::http::StatusCode::FORBIDDEN.into_response();
+    }
     let Ok(permit) = state.ws_gate.clone().try_acquire_owned() else {
         return axum::http::StatusCode::TOO_MANY_REQUESTS.into_response();
     };

@@ -796,9 +796,12 @@ impl PhiraRetryClient {
         if host.eq_ignore_ascii_case("localhost") {
             return true;
         }
-        let Ok(ip) = host.parse::<std::net::IpAddr>() else {
-            return false;
-        };
+        host.parse::<std::net::IpAddr>()
+            .map(Self::ip_is_denied)
+            .unwrap_or(false)
+    }
+
+    fn ip_is_denied(ip: std::net::IpAddr) -> bool {
         match ip {
             std::net::IpAddr::V4(v4) => {
                 v4.is_private()
@@ -813,6 +816,32 @@ impl PhiraRetryClient {
                     || v6.is_unique_local()
                     || v6.is_unicast_link_local()
             }
+        }
+    }
+
+    /// Resolve a hostname and fail closed if any A/AAAA answer is private.
+    /// The request itself re-resolves, so a rebinding attacker still has a
+    /// narrow window; full IP pinning would require a custom connector.
+    async fn host_resolves_to_denied(url: &str) -> bool {
+        let Ok(parsed) = reqwest::Url::parse(url) else {
+            return true;
+        };
+        let Some(host) = parsed.host_str() else {
+            return true;
+        };
+        if host.parse::<std::net::IpAddr>().is_ok() {
+            return false; // literal already checked by url_is_denied
+        }
+        let port = parsed.port_or_known_default().unwrap_or(443);
+        match tokio::time::timeout(
+            Duration::from_secs(3),
+            tokio::net::lookup_host((host, port)),
+        )
+        .await
+        {
+            Ok(Ok(addrs)) => addrs.into_iter().any(|addr| Self::ip_is_denied(addr.ip())),
+            // DNS failure/timeout is fail-closed for an untrusted chart URL.
+            _ => true,
         }
     }
 
@@ -844,6 +873,10 @@ impl PhiraRetryClient {
             tracing::warn!(file_url, "chart_duration: refusing private/loopback chart URL");
             return None;
         }
+        if Self::host_resolves_to_denied(file_url).await {
+            tracing::warn!(file_url, "chart_duration: host resolves to a private/denied address");
+            return None;
+        }
 
         // 1. Download last 64KB to find EOCD + central directory offset
         let tail_resp = self
@@ -855,6 +888,10 @@ impl PhiraRetryClient {
             .await
             .ok()?;
         let tail_status = tail_resp.status().as_u16();
+        if tail_status != 206 {
+            tracing::debug!(file_url, tail_status, "chart_duration: server ignored tail Range");
+            return None;
+        }
         // 从 Content-Range 的 `/total` 解析文件总大小，用于钳制音频请求的 range_end
         //（避免超过 EOF 的非法 Range 在部分 CDN 节点上触发 416/错乱）。
         let file_total = tail_resp
@@ -889,6 +926,10 @@ impl PhiraRetryClient {
             .await
             .ok()?;
         let central_status = central_resp.status().as_u16();
+        if central_status != 206 {
+            tracing::debug!(file_url, central_status, "chart_duration: server ignored central Range");
+            return None;
+        }
         let central_bytes = Self::read_body_limited(central_resp, 8 * 1024 * 1024).await?;
         // Range 被忽略（200 全文件）时裁出中央目录区段再遍历
         let central_end = central_offset.checked_add(central_size)?;
