@@ -86,7 +86,8 @@ impl EventDispatcher {
                 serde_json::json!({
                     "user_id": user_id,
                     "name": user_name,
-                    "ip": user_ip,
+                    // Never expose the full player IP over the control plane.
+                    "ip": mask_ip(user_ip),
                 }),
             )),
             MpEvent::UserDisconnected {
@@ -204,5 +205,34 @@ impl EventDispatcher {
             | MpEvent::PluginEventDispatched(..)
             | MpEvent::Custom { .. } => None,
         }
+    }
+}
+
+/// Mask a player IP for control-plane diagnostics: keep the network prefix,
+/// never the host part.
+fn mask_ip(ip: &str) -> String {
+    match ip.parse::<std::net::IpAddr>() {
+        Ok(std::net::IpAddr::V4(v4)) => {
+            let o = v4.octets();
+            format!("{}.{}.{}.0", o[0], o[1], o[2])
+        }
+        Ok(std::net::IpAddr::V6(v6)) => {
+            let s = v6.segments();
+            format!("{:x}:{:x}:{:x}:{:x}::", s[0], s[1], s[2], s[3])
+        }
+        Err(_) => "***".to_string(),
+    }
+}
+
+
+#[cfg(test)]
+mod mask_tests {
+    use super::mask_ip;
+
+    #[test]
+    fn player_ip_is_masked() {
+        assert_eq!(mask_ip("203.0.113.42"), "203.0.113.0");
+        assert_eq!(mask_ip("2001:db8:1:2:3:4:5:6"), "2001:db8:1:2::");
+        assert_eq!(mask_ip("not-an-ip"), "***");
     }
 }
