@@ -992,11 +992,21 @@ impl CliHandler {
                         return;
                     }
                 };
+                // Use the room's effective endpoint (its override when set),
+                // not the global one: rooms can point at a different Phira API.
+                let endpoint = {
+                    let room_endpoint = room.control_snapshot().phira_api_endpoint;
+                    if room_endpoint.is_empty() {
+                        self.state.config.phira_api_endpoint.clone()
+                    } else {
+                        room_endpoint
+                    }
+                };
                 let chart_name = match self
                     .state
                     .phira_client
                     .get_json::<crate::server::Chart>(
-                        &self.state.config.phira_api_endpoint,
+                        &endpoint,
                         None,
                         &format!("/chart/{cid}"),
                         None,
@@ -1008,17 +1018,23 @@ impl CliHandler {
                     Ok(chart) => chart.name,
                     Err(_) => format!("chart_{cid}"),
                 };
-                // Route chart selection through the gateway.
-                self.state
+                // Route chart selection through the gateway and surface a
+                // failure instead of printing success unconditionally.
+                match self
+                    .state
                     .room_commands
                     .set_chart(&self.state, room_id, cid, &chart_name, 0, None, None)
                     .await
-                    .ok();
-                self.out(format!("  {} 谱面已切换为 ID {}", c::green("✓"), cid));
+                {
+                    Ok(_) => {
+                        self.out(format!("  {} 谱面已切换为 ID {}", c::green("✓"), cid))
+                    }
+                    Err(e) => self.out(format!("  {} 切换谱面失败: {}", c::red("✗"), e)),
+                }
             }
             _ => {
                 self.out(format!("  {} 未知字段: {}", c::red("✗"), field));
-                self.out(format!("  {} 支持: lock, cycle, hidden, persistent, degraded, host, chart-id, phira_api_endpoint", c::dim("▸")));
+                self.out(format!("  {} 支持: lock, cycle, hidden, persistent, degraded, tournament, live, host, chart-id, phira_api_endpoint", c::dim("▸")));
             }
         }
     }

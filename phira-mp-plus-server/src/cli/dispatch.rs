@@ -12,6 +12,13 @@ impl CliHandler {
             "exit" => {
                 self.out(format!("  {} 正在关闭服务器...", c::yellow("⟳")));
                 *self.running.write().await = false;
+                // Flip the persistent flag first so accept/auth paths stop
+                // admitting work, then wake every waiter (not just one) plus
+                // leave a permit for a waiter that starts later.
+                self.state
+                    .shutting_down
+                    .store(true, std::sync::atomic::Ordering::SeqCst);
+                self.state.shutdown.notify_waiters();
                 self.state.shutdown.notify_one();
                 self.out(format!("  {} 已发送关闭信号", c::green("✓")));
                 false

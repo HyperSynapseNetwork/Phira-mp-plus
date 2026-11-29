@@ -75,7 +75,7 @@ pub fn specs() -> Vec<CommandSpec> {
         CommandSpec::new(
             "room set",
             "rooms",
-            "修改房间设置（field: lock/cycle/hidden/persistent/degraded/host/chart/api_endpoint/tournament/live）。",
+            "修改房间设置（field: lock/cycle/hidden/persistent/degraded/tournament/live/host/chart-id/phira_api_endpoint）。",
             "room set <room_id> <field> <value>",
         )
         .handler(room_sub("set")),
