@@ -269,7 +269,41 @@ pub(crate) async fn append_event_pg(
 }
 
 #[cfg(feature = "postgres")]
+/// Pre-migration, idempotent de-duplication for historical dirty databases.
+///
+/// `mp_user_visits` gained a UNIQUE(session_id) constraint in a later migration;
+/// old databases may contain duplicates that make the migration fail with 23505.
+/// Deleting all but one row per session_id before `sqlx::migrate!` keeps the
+/// historical migration file untouched while allowing the upgrade.
+async fn dedupe_before_migrate(pool: &sqlx::PgPool) -> Result<()> {
+    let table_exists: bool =
+        sqlx::query_scalar("SELECT to_regclass('mp_user_visits') IS NOT NULL")
+            .fetch_one(pool)
+            .await?;
+    if !table_exists {
+        return Ok(());
+    }
+    let constraint_exists: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'mp_user_visits_session_id_key')",
+    )
+    .fetch_one(pool)
+    .await?;
+    if constraint_exists {
+        return Ok(());
+    }
+    sqlx::query(
+        "DELETE FROM mp_user_visits a USING mp_user_visits b          WHERE a.session_id = b.session_id AND a.ctid < b.ctid",
+    )
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
 async fn init_tables(pool: &sqlx::PgPool) -> Result<()> {
+    // Historical migrations are immutable (sqlx checks their SHA-384), so any
+    // de-duplication required by a new UNIQUE constraint must happen before
+    // the migrator runs. This hook is idempotent and a no-op on fresh DBs.
+    dedupe_before_migrate(pool).await?;
     // Apply managed schema migrations via sqlx.
     migrator().run(pool).await?;
 
