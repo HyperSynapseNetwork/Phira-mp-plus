@@ -66,11 +66,14 @@ impl CliHandler {
             {
                 // The reply channel is std::sync; wait off the async worker so a
                 // slow TCP actor cannot stall the runtime.
-                let stats = tokio::task::spawn_blocking(move || {
-                    rx.recv_timeout(std::time::Duration::from_secs(2))
-                })
+                let stats = tokio::time::timeout(
+                    std::time::Duration::from_secs(3),
+                    tokio::task::spawn_blocking(move || {
+                        rx.recv_timeout(std::time::Duration::from_secs(2))
+                    }),
+                )
                 .await;
-                if let Ok(Ok(Ok(stats))) = stats {
+                if let Ok(Ok(Ok(Ok(stats)))) = stats {
                     let mut total_pending: u64 = 0;
                     let mut total_dropped: u64 = 0;
                     let mut total_bytes: u64 = 0;

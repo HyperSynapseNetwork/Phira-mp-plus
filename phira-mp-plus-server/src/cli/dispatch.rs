@@ -10,8 +10,16 @@ impl CliHandler {
     pub(super) async fn dispatch_command(&self, command: &str, args: &[&str]) -> bool {
         match command {
             "exit" => {
+                // Idempotent: a second `exit` must not re-notify or leave extra
+                // permits behind.
+                let was_running = {
+                    let mut running = self.running.write().await;
+                    std::mem::replace(&mut *running, false)
+                };
+                if !was_running {
+                    return false;
+                }
                 self.out(format!("  {} 正在关闭服务器...", c::yellow("⟳")));
-                *self.running.write().await = false;
                 // Flip the persistent flag first so accept/auth paths stop
                 // admitting work, then wake every waiter (not just one) plus
                 // leave a permit for a waiter that starts later.
