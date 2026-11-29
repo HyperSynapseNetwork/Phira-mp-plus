@@ -9,13 +9,11 @@ use std::sync::OnceLock;
 static SERVER_INSTANCE_ID: OnceLock<String> = OnceLock::new();
 
 /// Generate and store the server instance ID on startup.
-/// Panics if called more than once.
+/// Idempotent: repeated initialization keeps the first generated ID.
 pub fn init() -> &'static str {
-    let id = uuid::Uuid::new_v4().to_string();
     SERVER_INSTANCE_ID
-        .set(id)
-        .expect("server instance ID already initialized");
-    SERVER_INSTANCE_ID.get().expect("just set")
+        .get_or_init(|| uuid::Uuid::new_v4().to_string())
+        .as_str()
 }
 
 /// Return the current server instance ID.
@@ -23,4 +21,14 @@ pub fn init() -> &'static str {
 /// in normal operation, but provides a safe fallback).
 pub fn current() -> &'static str {
     SERVER_INSTANCE_ID.get().map(|s| s.as_str()).unwrap_or("unknown")
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn init_is_idempotent() {
+        let first = super::init();
+        let second = super::init();
+        assert_eq!(first, second, "repeated init must not panic or change the id");
+    }
 }
