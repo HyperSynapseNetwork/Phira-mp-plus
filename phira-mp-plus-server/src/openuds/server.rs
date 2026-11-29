@@ -17,6 +17,9 @@ use tokio::net::UnixListener;
 use tokio::sync::RwLock;
 use uuid::Uuid;
 
+#[cfg(unix)]
+use std::os::unix::fs::FileTypeExt;
+
 /// Start the OpenUDS server. Spawns the accept loop and returns immediately.
 ///
 /// Called from `PlusServer::new()` when `config.openuds.enabled` is true.
