@@ -18,8 +18,8 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
 
-# 默认只读；写权限按 job 最小化授予（release 需要 contents:write，
-# build 需要 provenance 的 id-token/attestations）。
+# 默认只读；写权限按 job 最小化授予：发布 job 需要 contents:write，
+# 发布构建 job 需要 provenance 的 id-token/attestations。
 permissions:
   contents: read
 

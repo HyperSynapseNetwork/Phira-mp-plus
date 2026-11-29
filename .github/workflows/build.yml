@@ -107,6 +107,10 @@ jobs:
 
   build:
     needs: [auto-patch, check]
+    # 发布构建只在 main push 执行，供 build 产物归档；PR 只跑 check /
+    # check-windows / clippy / test，避免每个 PR 都做 musl + windows 全量
+    # release 构建（10+ 分钟）。正式发布仍由 release.yml 在 tag 上构建。
+    if: github.event_name == 'push'
     strategy:
       matrix:
         include:
