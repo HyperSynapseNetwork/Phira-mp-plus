@@ -430,6 +430,12 @@ async fn check_all_ready(
         } => {
             // 只算玩家（非观战）——观战无需准备，不应阻塞开赛。
             let total: Vec<_> = lc.users().await;
+            // A normal room must have at least one player. An empty player set
+            // makes `all(started)` vacuously true and must never open a round.
+            if total.is_empty() {
+                debug!(room = %lc.room().id, "cannot start: no players in room");
+                return ReadyCheckOutcome::Waiting;
+            }
             let ready_count = total.iter().filter(|it| started.contains(&it.id)).count();
             if ready_count < total.len() {
                 debug!(
@@ -442,7 +448,6 @@ async fn check_all_ready(
             if *admin_started || total.iter().all(|it| started.contains(&it.id)) {
                 // All ready — transition to Playing
                 let prev_ready_countdown = as_.state.ready_countdown_started_at.take();
-                let prev_admin_pending = as_.state.control.admin_start_pending;
                 if *admin_started {
                     // Finish admin start
                     as_.state.control.admin_start_pending = false;
@@ -519,7 +524,11 @@ async fn check_all_ready(
                             *admin_started = false;
                         }
                         as_.state.round.round_id = None;
-                        as_.state.control.admin_start_pending = prev_admin_pending;
+                        // A failed open_round must not leave a pending admin
+                        // start behind: the room has been forced back to
+                        // WaitForReady with admin_started=false, so keeping the
+                        // flag true would brick the next start attempt.
+                        as_.state.control.admin_start_pending = false;
                         as_.state.ready_countdown_started_at = prev_ready_countdown;
                         lc.room()
                             .send_system_msg_simple("game-start-failed-retry")
@@ -697,6 +706,9 @@ async fn check_all_ready(
                 as_.state.chart_duration = None;
                 as_.state.playing_started_at = None;
                 as_.state.progress_subscribers.clear();
+                // Safety net: leaving Playing must always clear a stale pending
+                // admin start, regardless of which path ended the round.
+                as_.state.control.admin_start_pending = false;
                 as_.state.lifecycle = InternalRoomState::SelectChart;
                 if as_.state.control.cycle
                     && !as_.state.control.system_host

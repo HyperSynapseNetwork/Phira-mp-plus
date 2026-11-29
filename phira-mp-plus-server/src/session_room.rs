@@ -1260,6 +1260,11 @@ pub async fn request_start(
 }
 
 pub async fn ready(user: Arc<User>, deadline: Instant, origin: &CommandOrigin) -> Result<()> {
+    // Monitors are read-only spectators: a silent Ok, never counted in the
+    // room-actor ready set and never broadcast (official monitor compatibility).
+    if user.monitor.load(std::sync::atomic::Ordering::Relaxed) {
+        return Ok(());
+    }
     let room = current_room(&user).await?;
     user.server
         .room_commands
@@ -1280,6 +1285,10 @@ pub async fn cancel_ready(
     deadline: Instant,
     origin: &CommandOrigin,
 ) -> Result<()> {
+    // Monitors never entered the ready set; CancelReady is a silent no-op.
+    if user.monitor.load(std::sync::atomic::Ordering::Relaxed) {
+        return Ok(());
+    }
     let room = current_room(&user).await?;
     user.server
         .room_commands
