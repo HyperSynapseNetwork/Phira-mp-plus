@@ -333,6 +333,12 @@ impl PluginTcpActor {
                                     if matches!(outcome, PushOutcome::Overflow { .. }) {
                                         warn!(%conn_handle, %pid, "quota error lifecycle event overflowed");
                                     }
+                                    // Close the just-accepted socket and drop
+                                    // the data sender; leaving either alive
+                                    // leaks a live connection and its task
+                                    // while the plugin counts it as refused.
+                                    let _ = close_tx.send(());
+                                    drop(data_tx);
                                     let _ = plugin_id_tx.send(String::new());
                                     continue;
                                 }

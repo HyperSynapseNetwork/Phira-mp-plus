@@ -156,20 +156,48 @@ pub fn reject_symlink_components(path: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// Atomic file write: write to a temp file, then rename.
+/// Atomic file write: write to a fresh temp file, fsync, then rename.
+///
+/// `create_new` refuses a pre-existing path (including a planted symlink), and
+/// the temp name carries a process-wide counter so concurrent writers cannot
+/// collide. The path walk still cannot fully close a TOCTOU against a
+/// directory replaced between the check and the write; that needs dirfd-relative
+/// operations, which std does not expose.
 pub fn atomic_write(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    use std::io::Write;
+
+    static TEMP_COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
     let parent = path.parent().ok_or("path has no parent")?;
     std::fs::create_dir_all(parent).map_err(|e| format!("create directory: {e}"))?;
     reject_symlink_components(parent)?;
+    let nonce = TEMP_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let temp = parent.join(format!(
-        ".{}.{}.tmp",
+        ".{}.{}.{}.tmp",
         path.file_name()
             .and_then(|n| n.to_str())
             .unwrap_or("unknown"),
-        std::process::id()
+        std::process::id(),
+        nonce
     ));
-    std::fs::write(&temp, bytes).map_err(|e| format!("write temp: {e}"))?;
-    std::fs::rename(&temp, path).map_err(|e| format!("rename: {e}"))?;
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&temp)
+        .map_err(|e| format!("create temp file: {e}"))?;
+    if let Err(error) = file.write_all(bytes) {
+        let _ = std::fs::remove_file(&temp);
+        return Err(format!("write temp: {error}"));
+    }
+    if let Err(error) = file.sync_all() {
+        let _ = std::fs::remove_file(&temp);
+        return Err(format!("sync temp: {error}"));
+    }
+    drop(file);
+    if let Err(error) = std::fs::rename(&temp, path) {
+        let _ = std::fs::remove_file(&temp);
+        return Err(format!("rename: {error}"));
+    }
     Ok(())
 }
 
@@ -214,7 +242,9 @@ pub fn required_capability(method: &str) -> Option<&'static str> {
                 || value == "rooms.by_user"
                 || value == "rooms.history"
                 || value == "rooms.chat_history"
-                || value.starts_with("auth.")
+                || value == "auth.visited_count"
+                || value == "auth.unique_visitor_count"
+                || value == "auth.total_visit_count"
                 || value == "user_name"
                 || value == "users.list"
                 || value == "user.is_online"
@@ -279,6 +309,26 @@ pub(crate) fn is_disallowed_plugin_ip(ip: std::net::IpAddr) -> bool {
                 return is_disallowed_plugin_ip(std::net::IpAddr::V4(v4));
             }
             let segments = v6.segments();
+            // 6to4 embeds an IPv4 address in segments 1..=2.
+            if segments[0] == 0x2002 {
+                let embedded = std::net::Ipv4Addr::new(
+                    (segments[1] >> 8) as u8,
+                    segments[1] as u8,
+                    (segments[2] >> 8) as u8,
+                    segments[2] as u8,
+                );
+                return is_disallowed_plugin_ip(std::net::IpAddr::V4(embedded));
+            }
+            // NAT64 64:ff9b::/96 carries an IPv4 address in the last 32 bits.
+            if segments[0] == 0x0064 && segments[1] == 0xff9b {
+                let embedded = std::net::Ipv4Addr::new(
+                    (segments[6] >> 8) as u8,
+                    segments[6] as u8,
+                    (segments[7] >> 8) as u8,
+                    segments[7] as u8,
+                );
+                return is_disallowed_plugin_ip(std::net::IpAddr::V4(embedded));
+            }
             let documentation = segments[0] == 0x2001 && segments[1] == 0x0db8;
             v6.is_loopback()
                 || v6.is_unspecified()
@@ -373,9 +423,13 @@ pub fn resolve_pinned_http_target(
             "too many concurrent DNS lookups ({MAX_CONCURRENT_DNS_LOOKUPS}); retry later"
         ));
     }
-    let _guard = DnsLookupGuard;
+    let guard = DnsLookupGuard;
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
+        // The guard travels with the thread: a resolver that outlives the
+        // caller's timeout still counts as in-flight, so the cap reflects
+        // real threads instead of being released early.
+        let _guard = guard;
         let result = (host_for_dns.as_str(), port)
             .to_socket_addrs()
             .map(|iter| iter.collect::<Vec<std::net::SocketAddr>>());
@@ -626,6 +680,19 @@ mod tests {
             .expect_err("a symlinked parent directory must be refused");
         assert!(error.contains("symlinked path component"), "{error}");
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn ipv6_embedded_ipv4_ranges_are_denied() {
+        // 6to4 2002:0a00:0001:: embeds 10.0.0.1
+        let six_to_four: std::net::IpAddr = "2002:0a00:0001::".parse().unwrap();
+        assert!(is_disallowed_plugin_ip(six_to_four));
+        // NAT64 64:ff9b::/96 embeds 10.0.0.1
+        let nat64: std::net::IpAddr = "64:ff9b::10.0.0.1".parse().unwrap();
+        assert!(is_disallowed_plugin_ip(nat64));
+        // A global unicast address stays allowed.
+        let public: std::net::IpAddr = "2001:4860:4860::8888".parse().unwrap();
+        assert!(!is_disallowed_plugin_ip(public));
     }
 
     #[test]

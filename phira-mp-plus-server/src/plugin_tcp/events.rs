@@ -66,11 +66,14 @@ pub(crate) async fn tcp_connect(
     Ok((data_tx, close_tx))
 }
 
-/// Resolve a plugin connect target and (unless `allow_private`) drop every
-/// address that is loopback/private/link-local/reserved — including the cloud
-/// metadata endpoint. The returned addresses are then connected to directly,
-/// so the checked answer is the address actually used (no second DNS lookup
-/// that a rebinding attacker could win).
+/// Resolve a plugin connect target and, unless `allow_private`, refuse the
+/// whole target if *any* DNS answer is loopback/private/link-local/reserved
+/// (including the cloud metadata endpoint). Mixed public/private answers are a
+/// rebinding signal, not a reason to connect to the "good" subset.
+///
+/// Pass 1 validates, pass 2 hands back the same addresses, so the checked
+/// answer is the address actually connected to (no second lookup a rebinding
+/// attacker could win).
 async fn resolve_connect_targets(
     addr: &str,
     allow_private: bool,
@@ -83,22 +86,32 @@ async fn resolve_connect_targets(
     .map_err(|_| format!("TCP connect to {addr}: DNS resolution timed out"))?
     .map_err(|e| format!("TCP connect to {addr}: DNS resolution failed: {e}"))?;
     let addresses: Vec<std::net::SocketAddr> = resolved.collect();
+    validate_connect_targets(addr, addresses, allow_private)
+}
+
+/// Pure policy step, separated so mixed-answer behaviour is testable without
+/// network access.
+fn validate_connect_targets(
+    addr: &str,
+    addresses: Vec<std::net::SocketAddr>,
+    allow_private: bool,
+) -> Result<Vec<std::net::SocketAddr>, String> {
     if addresses.is_empty() {
         return Err(format!("TCP connect to {addr}: no addresses"));
     }
     if allow_private {
         return Ok(addresses);
     }
-    let allowed: Vec<std::net::SocketAddr> = addresses
-        .into_iter()
-        .filter(|address| !crate::wasm_host_helpers::is_disallowed_plugin_ip(address.ip()))
-        .collect();
-    if allowed.is_empty() {
+    if let Some(denied) = addresses
+        .iter()
+        .find(|address| crate::wasm_host_helpers::is_disallowed_plugin_ip(address.ip()))
+    {
         return Err(format!(
-            "TCP connect to {addr}: target resolves only to private or reserved addresses"
+            "TCP connect to {addr}: target resolves to a private or reserved address ({})",
+            denied.ip()
         ));
     }
-    Ok(allowed)
+    Ok(addresses)
 }
 
 pub(crate) async fn tcp_listen(
@@ -365,6 +378,25 @@ mod tests {
                 "{addr} produced {error}"
             );
         }
+    }
+
+    #[test]
+    fn mixed_public_and_private_answers_fail_closed() {
+        let mixed = vec![
+            "93.184.216.34:443".parse().unwrap(),
+            "10.0.0.7:443".parse().unwrap(),
+        ];
+        let error = super::validate_connect_targets("mixed.example:443", mixed, false)
+            .expect_err("a mixed answer must be refused entirely");
+        assert!(error.contains("private or reserved"), "{error}");
+    }
+
+    #[test]
+    fn public_answers_are_returned_unchanged() {
+        let public = vec!["93.184.216.34:443".parse().unwrap()];
+        let accepted = super::validate_connect_targets("example.com:443", public.clone(), false)
+            .expect("public answers are allowed");
+        assert_eq!(accepted, public);
     }
 
     #[tokio::test]

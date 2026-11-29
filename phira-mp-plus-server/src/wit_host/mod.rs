@@ -1141,15 +1141,18 @@ mod wit_trait_impls {
                 .lock()
                 .map_err(|e| format!("timer lock: {e}"))?;
             let timers = registry.entry(plugin_name.clone()).or_default();
+            // Check capacity before touching the existing entry: a rejected
+            // call must not silently drop the timer it was trying to replace.
+            let replacing = timers.contains_key(&timer_id);
+            if !replacing && timers.len() >= MAX_TIMERS_PER_PLUGIN {
+                return Err(format!(
+                    "timer quota exceeded ({MAX_TIMERS_PER_PLUGIN}) for plugin '{plugin_name}'"
+                ));
+            }
             // Replacing an id must cancel the previous sleep, otherwise the old
             // task still fires later.
             if let Some(previous) = timers.remove(&timer_id) {
                 previous.abort();
-            }
-            if timers.len() >= MAX_TIMERS_PER_PLUGIN {
-                return Err(format!(
-                    "timer quota exceeded ({MAX_TIMERS_PER_PLUGIN}) for plugin '{plugin_name}'"
-                ));
             }
 
             let handle = tokio::spawn(async move {
