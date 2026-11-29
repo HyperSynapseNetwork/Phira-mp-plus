@@ -2181,15 +2181,26 @@ impl RoomCommandHandler {
                         let was_monitor = user.monitor.load(std::sync::atomic::Ordering::SeqCst);
                         let should_drop = lc.on_user_leave(&user).await
                             && !lc.room().control_snapshot().persistent_empty;
-                        if should_drop {
-                            lc.remove_room(&lc.room().id).await;
-                        }
                         if !was_monitor {
+                            // Publish while the room still exists; a dropped room
+                            // must not emit events that make external monitors
+                            // look up a room that no longer exists.
                             lc.publish_room_event(RoomEvent::LeaveRoom {
                                 room: lc.room().id.clone(),
                                 user: *user_id,
                             })
                             .await;
+                        }
+                        if should_drop {
+                            lc.remove_room(&lc.room().id).await;
+                            crate::internal_hooks::playtime_room_leave(*user_id, lc.server_state());
+                            // The room is gone: never run check_all_ready or any
+                            // further broadcast against a removed room.
+                            return ok(RoomCommandPayload::UserRemoved {
+                                room_id: room_id.clone().to_string(),
+                                user_id: *user_id,
+                                room_dropped: true,
+                            });
                         }
                         // Clean up cached player data and display names for the removed user,
                         // and remove from authoritative members list.

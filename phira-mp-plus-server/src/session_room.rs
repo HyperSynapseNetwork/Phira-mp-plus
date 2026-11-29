@@ -1003,7 +1003,6 @@ pub async fn leave_room(
         room = room.id.to_string(),
         "user leave room"
     );
-    let was_monitor = user.monitor.load(Ordering::SeqCst);
     // Route through mailbox for actor_state.members update and Room cleanup.
     let result = user
         .server
@@ -1033,14 +1032,8 @@ pub async fn leave_room(
     // dangle-grace, and kick) — the previous block here only covered the
     // explicit-leave path and was broken because `host_id` was never cleared,
     // so assign_room_host_if_missing bailed when `host_id.is_some()`.
-    if category == SessionCategory::Normal && !was_monitor && !room_dropped {
-        user.server
-            .publish_room_event(RoomEvent::LeaveRoom {
-                room: room.id.clone(),
-                user: user.id,
-            })
-            .await;
-    }
+    // LeaveRoom is published once by the RoomActor RemoveUser choke point;
+    // publishing here as well duplicated the event for every explicit leave.
 
     if category == SessionCategory::Normal {
         user.server
