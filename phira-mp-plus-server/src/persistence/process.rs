@@ -278,7 +278,10 @@ pub async fn process_event_through_pipeline(
                         durable = false;
                         outcome = ProcessOutcome::DatabaseCommitted; // Flush is always terminal
                     } else {
-                        durable = false;
+                        // Intentionally not persisted (no DB target). The event
+                        // is still terminal: ACK its WAL entry so it does not
+                        // replay forever or block compaction.
+                        durable = true;
                         outcome = ProcessOutcome::DatabaseCommitted;
                         record_production_persist_skipped(worker_stats).await;
                     }
