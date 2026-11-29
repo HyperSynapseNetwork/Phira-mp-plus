@@ -180,11 +180,28 @@ impl api::HttpHandleInner for HttpHandleBridge {
             plugin: plugin.to_string(),
             event_types: event_types.to_vec(),
         };
-        if let Ok(mut streams) = self.0.sse_streams.try_write() {
-            streams.insert(path.clone(), config);
-            tracing::info!(path = %path, "SSE stream registered (plugin-backed)");
-        } else {
-            tracing::warn!(path = %path, "SSE stream registration deferred (lock contention)");
+        match self.0.sse_streams.try_write() {
+            Ok(mut streams) => {
+                streams.insert(path.clone(), config);
+                tracing::info!(path = %path, "SSE stream registered (plugin-backed)");
+            }
+            Err(_) => {
+                // Never drop a plugin registration silently: defer it to an
+                // async task that waits for the lock.
+                let server = Arc::clone(&self.0);
+                let deferred_path = path.clone();
+                tokio::spawn(async move {
+                    server
+                        .sse_streams
+                        .write()
+                        .await
+                        .insert(deferred_path.clone(), config);
+                    tracing::info!(
+                        path = %deferred_path,
+                        "SSE stream registered (deferred after lock contention)"
+                    );
+                });
+            }
         }
     }
 }
