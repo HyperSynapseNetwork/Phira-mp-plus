@@ -63,7 +63,10 @@ pub fn specs() -> Vec<CommandSpec> {
                             return lines;
                         }
                     };
-                    let mut count = 0usize;
+                    // Parse everything first, then hand one ordered batch to a
+                    // single task. One spawn per line turned a large dead-letter
+                    // file into an unbounded task burst against the worker.
+                    let mut replay = Vec::new();
                     for line in content.lines() {
                         let line = line.trim();
                         if line.is_empty() { continue; }
@@ -71,15 +74,21 @@ pub fn specs() -> Vec<CommandSpec> {
                             let event: Option<crate::persistence::message::PersistenceEvent> =
                                 val.get("event").and_then(|v| serde_json::from_value(v.clone()).ok());
                             if let Some(ev) = event {
-                                let pw = Arc::clone(&state.persistence_worker);
-                                tokio::task::spawn(async move {
-                                    if let Err(e) = pw.enqueue(ev).await {
-                                        tracing::warn!(kind = %e.kind(), "dead-letter replay enqueue failed");
-                                    }
-                                });
-                                count += 1;
+                                replay.push(ev);
                             }
                         }
+                    }
+                    let count = replay.len();
+                    if !replay.is_empty() {
+                        let pw = Arc::clone(&state.persistence_worker);
+                        tokio::task::spawn(async move {
+                            for ev in replay {
+                                if let Err(e) = pw.enqueue(ev).await {
+                                    tracing::warn!(kind = %e.kind(), "dead-letter replay enqueue failed");
+                                    break;
+                                }
+                            }
+                        });
                     }
                     lines.push(format!("  ✓ 已提交 {count} 个事件到持久化队列"));
                     lines

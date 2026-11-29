@@ -323,7 +323,10 @@ fn parse_benchmark_duration(value: &str) -> Result<std::time::Duration, String> 
         let mins: u64 = mins
             .parse()
             .map_err(|_| format!("invalid duration (minutes): {value}"))?;
-        Ok(std::time::Duration::from_secs(mins * 60))
+        let secs = mins
+            .checked_mul(60)
+            .ok_or_else(|| format!("duration too large (minutes): {value}"))?;
+        Ok(std::time::Duration::from_secs(secs))
     } else if let Some(hours) = value
         .strip_suffix('h')
         .or_else(|| value.strip_suffix('H'))
@@ -331,7 +334,10 @@ fn parse_benchmark_duration(value: &str) -> Result<std::time::Duration, String> 
         let hours: u64 = hours
             .parse()
             .map_err(|_| format!("invalid duration (hours): {value}"))?;
-        Ok(std::time::Duration::from_secs(hours * 3600))
+        let secs = hours
+            .checked_mul(3600)
+            .ok_or_else(|| format!("duration too large (hours): {value}"))?;
+        Ok(std::time::Duration::from_secs(secs))
     } else {
         let secs: u64 = value
             .parse()
@@ -346,4 +352,26 @@ enum OutputFormat {
     Text,
     Json,
     Markdown,
+}
+
+#[cfg(test)]
+mod duration_tests {
+    use super::parse_benchmark_duration;
+    use std::time::Duration;
+
+    #[test]
+    fn parses_supported_units() {
+        assert_eq!(parse_benchmark_duration("30").unwrap(), Duration::from_secs(30));
+        assert_eq!(parse_benchmark_duration("30s").unwrap(), Duration::from_secs(30));
+        assert_eq!(parse_benchmark_duration("2m").unwrap(), Duration::from_secs(120));
+        assert_eq!(parse_benchmark_duration("2h").unwrap(), Duration::from_secs(7200));
+    }
+
+    #[test]
+    fn rejects_overflowing_values_instead_of_wrapping() {
+        // u64::MAX minutes/hours used to overflow and wrap in release builds.
+        assert!(parse_benchmark_duration("18446744073709551615m").is_err());
+        assert!(parse_benchmark_duration("18446744073709551615h").is_err());
+        assert!(parse_benchmark_duration("not-a-number").is_err());
+    }
 }

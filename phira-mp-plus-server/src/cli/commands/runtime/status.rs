@@ -64,7 +64,16 @@ impl CliHandler {
                 .try_send(crate::plugin_tcp::PluginTcpCommand::Stats { reply })
                 .is_ok()
             {
-                if let Ok(Ok(stats)) = rx.recv_timeout(std::time::Duration::from_secs(2)) {
+                // The reply channel is std::sync; wait off the async worker so a
+                // slow TCP actor cannot stall the runtime.
+                let stats = tokio::time::timeout(
+                    std::time::Duration::from_secs(3),
+                    tokio::task::spawn_blocking(move || {
+                        rx.recv_timeout(std::time::Duration::from_secs(2))
+                    }),
+                )
+                .await;
+                if let Ok(Ok(Ok(Ok(stats)))) = stats {
                     let mut total_pending: u64 = 0;
                     let mut total_dropped: u64 = 0;
                     let mut total_bytes: u64 = 0;
