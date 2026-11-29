@@ -100,15 +100,55 @@ fn accept_timeout_restores_previous_binding_or_removes_new_user() {
         .expect("src/server/accept.rs should be readable");
 
     assert!(
-        source.contains("session.previous_binding"),
+        source.contains(".previous_binding"),
         "accept timeout must restore the previous binding"
     );
     assert!(
-        source.contains("session.newly_created"),
+        source.contains(".newly_created"),
         "accept timeout must remove a newly created user"
     );
     assert!(
         source.contains("replace_binding_if_matches"),
         "accept timeout must use the atomic binding restore helper"
     );
+}
+
+#[test]
+fn room_monitor_cannot_join_a_room() {
+    use phira_mp_common::{ClientCommand, RoomId};
+    use phira_mp_plus_server::session::SessionCategory;
+    use phira_mp_plus_server::session_permissions::is_command_permitted;
+
+    let room_id = RoomId::try_from("1".to_string()).expect("valid room id");
+    // RoomMonitor is global-list/event only; single-room spectator goes
+    // through GameMonitor.
+    assert!(!is_command_permitted(
+        SessionCategory::RoomMonitor,
+        &ClientCommand::JoinRoom {
+            id: room_id.clone(),
+            monitor: true,
+        }
+    ));
+    assert!(!is_command_permitted(
+        SessionCategory::RoomMonitor,
+        &ClientCommand::JoinRoom {
+            id: room_id.clone(),
+            monitor: false,
+        }
+    ));
+    // GameMonitor may join only as a read-only monitor.
+    assert!(is_command_permitted(
+        SessionCategory::GameMonitor,
+        &ClientCommand::JoinRoom {
+            id: room_id.clone(),
+            monitor: true,
+        }
+    ));
+    assert!(!is_command_permitted(
+        SessionCategory::GameMonitor,
+        &ClientCommand::JoinRoom {
+            id: room_id,
+            monitor: false,
+        }
+    ));
 }

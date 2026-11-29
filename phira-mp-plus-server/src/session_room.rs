@@ -517,14 +517,24 @@ pub async fn join_room(
         bail!("{}", tl!("room-not-found"))
     };
     check_deadline!();
-    // Compute effective_monitor from category to prevent Normal/Console sessions
-    // from bypassing lock/ban/game-state gates by sending monitor=true.
-    let effective_monitor = match category {
+    // Role matrix: RoomMonitor never joins (permission gate), GameMonitor must
+    // request monitor:true, and Normal may join as a read-only monitor only
+    // when explicitly whitelisted (official TeamFlos/phira-monitor).
+    let mut effective_monitor = match category {
         SessionCategory::RoomMonitor | SessionCategory::GameMonitor => true,
         SessionCategory::Normal | SessionCategory::Console => false,
     };
     if monitor && !effective_monitor {
-        bail!("monitor access requires dedicated monitor authentication");
+        let monitor_whitelisted = category == SessionCategory::Normal
+            && user.server.config.monitors.contains(&user.id);
+        if monitor_whitelisted {
+            effective_monitor = true;
+        } else {
+            bail!("monitor access requires dedicated monitor authentication");
+        }
+    }
+    if !monitor && effective_monitor {
+        bail!("monitor sessions must join with monitor: true");
     }
     check_deadline!();
 
@@ -657,7 +667,7 @@ pub async fn join_room(
             user.id,
             &user.name,
             Some(Arc::clone(&user)),
-            monitor,
+            effective_monitor,
             deadline,
             origin.to_room_origin(),
         )
@@ -673,10 +683,10 @@ pub async fn join_room(
     info!(
         user = user.id,
         room = id.to_string(),
-        monitor,
+        monitor = effective_monitor,
         "user join room"
     );
-    user.monitor.store(monitor, Ordering::SeqCst);
+    user.monitor.store(effective_monitor, Ordering::SeqCst);
 
     // P0-I: the actor AddUser promotes the first non-monitor joiner to host
     // WITHOUT broadcasting ChangeHost(true) (§15). Detect the promotion here so

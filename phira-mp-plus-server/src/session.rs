@@ -1247,7 +1247,7 @@ impl Session {
                 move |send_tx, cmd| {
                     let this = Arc::clone(&this);
                     let this_inited = Arc::clone(&this_inited);
-                    let tx = if matches!(
+                    let mut tx = if matches!(
                         &cmd,
                         ClientCommand::Authenticate { .. }
                             | ClientCommand::ConsoleAuthenticate { .. }
@@ -1277,6 +1277,32 @@ impl Session {
                             return;
                         }
                         if waiting_for_authenticate.load(Ordering::SeqCst) {
+                            // Unified pre-auth IP ban check for every auth entry.
+                            // Canonicalize IPv4-mapped IPv6 so the ban list sees
+                            // the same family regardless of listener/PROXY form.
+                            if matches!(
+                                &cmd,
+                                ClientCommand::Authenticate { .. }
+                                    | ClientCommand::ConsoleAuthenticate { .. }
+                                    | ClientCommand::RoomMonitorAuthenticate { .. }
+                                    | ClientCommand::GameMonitorAuthenticate { .. }
+                            ) {
+                                let client_ip =
+                                    crate::server::proxy_protocol::canonicalize_ip(addr.ip());
+                                if server.ban_manager.is_ip_banned(&client_ip).await {
+                                    warn!(
+                                        ip = %client_ip,
+                                        "connection rejected: IP banned (auth)"
+                                    );
+                                    send_auth_rejection(&send_tx, ip_ban_rejection_message())
+                                        .await;
+                                    if let Some(tx) = tx.take() {
+                                        let _ = tx.send(AuthenticationOutcome::Rejected);
+                                    }
+                                    panicked.store(true, Ordering::SeqCst);
+                                    return;
+                                }
+                            }
                             if let ClientCommand::Authenticate { token } = &cmd {
                                 let Some(tx) = tx else { return };
                                 // P0-B: record the Authenticate receive time at the dispatch
@@ -1300,35 +1326,6 @@ impl Session {
                                     let server = Arc::clone(&server);
                                     let auth_tx = &mut auth_tx;
                                     async move {
-                                        // ── IP ban check (pre-auth) ────────────────
-                                        // The accept layer used to drop IP-banned
-                                        // connections silently, so the client only saw
-                                        // a timeout with no explanation. Rejecting
-                                        // here mirrors the user-ban path: send
-                                        // `Authenticate(Err(reason))` so the client
-                                        // can display the ban reason, then report
-                                        // `Rejected` so the session is never built.
-                                        // The language is the default: the client has
-                                        // not authenticated yet, so its locale is
-                                        // unknown.
-                                        if server.ban_manager.is_ip_banned(&addr.ip()).await {
-                                            warn!(
-                                                ip = %addr.ip(),
-                                                "connection rejected: IP banned (auth)"
-                                            );
-                                            let rejection = ip_ban_rejection_message();
-                                            send_auth_rejection(
-                                                retry_send_tx.as_ref(),
-                                                rejection,
-                                            )
-                                            .await;
-                                            if let Some(tx) = auth_tx.take() {
-                                                let _ = tx.send(
-                                                    AuthenticationOutcome::Rejected,
-                                                );
-                                            }
-                                            return Ok(AuthResolved { accepted: None });
-                                        }
                                         let token = token.clone().into_inner();
                                         if token.len() > 32 {
                                             bail!("invalid token");
@@ -1471,6 +1468,7 @@ impl Session {
                                                 .language
                                                 .parse::<crate::l10n::Language>()
                                                 .unwrap_or_default();
+                                            drop(_registration_guard);
                                             send_auth_rejection(
                                                 retry_send_tx.as_ref(),
                                                 crate::l10n::try_translate(
@@ -1487,6 +1485,32 @@ impl Session {
                                         }
                                         if let Some(existing) = existing_user {
                                             info!("reconnect");
+                                            // A user banned while offline must not be
+                                            // able to reconnect. Re-check under the
+                                            // registration gate, then release it before
+                                            // the rejection flush.
+                                            if let Some(reason) =
+                                                server.ban_manager.ban_reason(existing.id).await
+                                            {
+                                                warn!(
+                                                    user = existing.id,
+                                                    "banned user tried to reconnect"
+                                                );
+                                                drop(_registration_guard);
+                                                send_auth_rejection(
+                                                    retry_send_tx.as_ref(),
+                                                    ban_rejection_message(
+                                                        &user_info.language,
+                                                        &reason,
+                                                    ),
+                                                )
+                                                .await;
+                                                let _ = auth_tx
+                                                    .take()
+                                                    .unwrap()
+                                                    .send(AuthenticationOutcome::Rejected);
+                                                return Ok(AuthResolved { accepted: None });
+                                            }
                                             // Take the pending dangle mark so the old grace
                                             // timer cannot clean up during this handoff. If
                                             // this reconnect fails, rollback restores the
@@ -1542,6 +1566,7 @@ impl Session {
                                                     &user_info.language,
                                                     &reason,
                                                 );
+                                                drop(_registration_guard);
                                                 send_auth_rejection(
                                                     retry_send_tx.as_ref(),
                                                     rejection,
@@ -2128,6 +2153,22 @@ impl Session {
                                 .await
                                 {
                                     Ok(info) => {
+                                        // Console users are still subject to the
+                                        // user ban list; reject before creating any
+                                        // session state.
+                                        if let Some(reason) =
+                                            server.ban_manager.ban_reason(info.id).await
+                                        {
+                                            warn!(user = info.id, "banned console user tried to connect");
+                                            send_auth_rejection(
+                                                &send_tx,
+                                                ban_rejection_message(&info.language, &reason),
+                                            )
+                                            .await;
+                                            let _ = tx.send(AuthenticationOutcome::Rejected);
+                                            panicked.store(true, Ordering::SeqCst);
+                                            return;
+                                        }
                                         let user = Arc::new(User::new(
                                             info.id,
                                             info.name,
@@ -2626,6 +2667,22 @@ impl Session {
                                 .await
                                 {
                                     Ok(info) => {
+                                        // Game monitors map to a negative user id,
+                                        // but the ban list is keyed by the real
+                                        // Phira id; check it before any state.
+                                        if let Some(reason) =
+                                            server.ban_manager.ban_reason(info.id).await
+                                        {
+                                            warn!(user = info.id, "banned game monitor tried to connect");
+                                            send_auth_rejection(
+                                                &send_tx,
+                                                ban_rejection_message(&info.language, &reason),
+                                            )
+                                            .await;
+                                            let _ = tx.send(AuthenticationOutcome::Rejected);
+                                            panicked.store(true, Ordering::SeqCst);
+                                            return;
+                                        }
                                         let monitor_id = -info.id; // negative to avoid conflicting with normal session
                                         let user = Arc::new(User::new(
                                             monitor_id,
