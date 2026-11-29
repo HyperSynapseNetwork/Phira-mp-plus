@@ -1016,6 +1016,47 @@ pub(super) async fn force_end_playing(
         state.progress_subscribers.clear();
         lc.send_msg(Message::GameEnd).await;
         state.lifecycle = InternalRoomState::SelectChart;
+        state.control.admin_start_pending = false;
+        if state.control.cycle
+            && !state.control.system_host
+            && !state.control.tournament
+        {
+            debug!(room = lc.room().id.to_string(), "cycling");
+            let users = lc.users().await;
+            let host_id = state.control.host_id;
+            let new_host = {
+                if users.is_empty() {
+                    None
+                } else {
+                    let index = users
+                        .iter()
+                        .position(|it| Some(it.id) == host_id)
+                        .map(|it| (it + 1) % users.len())
+                        .unwrap_or_default();
+                    users.into_iter().nth(index)
+                }
+            };
+            if let Some(new_host) = new_host {
+                let old_id = state.control.host_id;
+                state.control.host_id = Some(new_host.id);
+                state.control.system_host = false;
+                lc.send_msg(Message::NewHost { user: new_host.id }).await;
+                if let Some(old_uid) = old_id {
+                    if let Some(old) = lc.users().await.iter().find(|u| u.id == old_uid) {
+                        old.try_send(ServerCommand::ChangeHost(false), room_seq(lc))
+                            .await;
+                    }
+                }
+                new_host
+                    .try_send(ServerCommand::ChangeHost(true), room_seq(lc))
+                    .await;
+                lc.publish_update(PartialRoomData {
+                    host: Some(new_host.id),
+                    ..Default::default()
+                })
+                .await;
+            }
+        }
         broadcast_state_change(lc, &state.lifecycle, state.chart).await;
     }
 }
