@@ -17,6 +17,9 @@ impl PlusServerState {
     /// resurrect the user; the slow room/stream teardown happens after the gate
     /// is released.
     pub async fn disconnect_banned_user(&self, user_id: i32, reason: &str) -> bool {
+        let registration_guard = self.user_registration_gate.lock().await;
+        // Enumerate under the gate so a concurrent reconnect cannot slip a new
+        // session into the snapshot between enumeration and registry removal.
         let sessions: Vec<_> = {
             let guard = self.sessions.read().await;
             guard
@@ -35,7 +38,6 @@ impl PlusServerState {
         };
         let had_sessions = !sessions.is_empty();
 
-        let registration_guard = self.user_registration_gate.lock().await;
         let user = {
             let mut users = self.users.write().await;
             let user = users.remove(&user_id);

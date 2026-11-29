@@ -129,7 +129,22 @@ mod stream_impl {
         pub async fn new<F>(
             version: Option<u8>,
             stream: TcpStream,
+            handler: Box<dyn FnMut(Arc<StreamSender<S>>, R) -> F + Send + Sync>,
+        ) -> Result<Self>
+        where
+            F: Future<Output = ()> + Send + 'static,
+        {
+            Self::new_with_frame_limit(version, stream, handler, 2 * 1024 * 1024).await
+        }
+
+        /// Like [`Self::new`], but the inbound frame cap is fixed before the
+        /// receive task starts, so an unauthenticated peer cannot race a later
+        /// setter with a large first frame.
+        pub async fn new_with_frame_limit<F>(
+            version: Option<u8>,
+            stream: TcpStream,
             mut handler: Box<dyn FnMut(Arc<StreamSender<S>>, R) -> F + Send + Sync>,
+            initial_frame_limit: usize,
         ) -> Result<Self>
         where
             F: Future<Output = ()> + Send + 'static,
@@ -216,7 +231,7 @@ mod stream_impl {
                 }
             });
 
-            let frame_limit = Arc::new(AtomicUsize::new(2 * 1024 * 1024));
+            let frame_limit = Arc::new(AtomicUsize::new(initial_frame_limit.max(1024)));
             let recv_frame_limit = Arc::clone(&frame_limit);
             let recv_task_handle = tokio::spawn({
                 #[allow(clippy::read_zero_byte_vec)]

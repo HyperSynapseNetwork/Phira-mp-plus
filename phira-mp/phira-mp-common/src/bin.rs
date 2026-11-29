@@ -432,39 +432,55 @@ fn read_value(r: &mut BinaryReader<'_>, depth: usize) -> Result<Value> {
     }
 }
 
+fn write_value(value: &Value, w: &mut BinaryWriter<'_>, depth: usize) -> Result<()> {
+    if depth > MAX_JSON_DEPTH {
+        return Err(anyhow!("json value nesting too deep"));
+    }
+    match value {
+        Value::Null => 0u8.write_binary(w)?,
+        Value::Bool(f) => {
+            1u8.write_binary(w)?;
+            f.write_binary(w)?;
+        }
+        Value::Number(n) => {
+            2u8.write_binary(w)?;
+            n.write_binary(w)?;
+        }
+        Value::String(n) => {
+            3u8.write_binary(w)?;
+            n.write_binary(w)?;
+        }
+        Value::Array(vec) => {
+            if vec.len() > MAX_JSON_CONTAINER_LEN {
+                return Err(anyhow!("json array too large"));
+            }
+            4u8.write_binary(w)?;
+            w.uleb(vec.len() as u64)?;
+            for item in vec {
+                write_value(item, w, depth + 1)?;
+            }
+        }
+        Value::Object(map) => {
+            if map.len() > MAX_JSON_CONTAINER_LEN {
+                return Err(anyhow!("json object too large"));
+            }
+            5u8.write_binary(w)?;
+            w.uleb(map.len() as u64)?;
+            for (k, v) in map {
+                k.write_binary(w)?;
+                write_value(v, w, depth + 1)?;
+            }
+        }
+    }
+    Ok(())
+}
+
 impl BinaryData for Value {
     fn read_binary(r: &mut BinaryReader<'_>) -> Result<Self> {
         read_value(r, 0)
     }
 
     fn write_binary(&self, w: &mut BinaryWriter<'_>) -> Result<()> {
-        match self {
-            Value::Null => 0u8.write_binary(w)?,
-            Value::Bool(f) => {
-                1u8.write_binary(w)?;
-                f.write_binary(w)?;
-            }
-            Value::Number(n) => {
-                2u8.write_binary(w)?;
-                n.write_binary(w)?;
-            }
-            Value::String(n) => {
-                3u8.write_binary(w)?;
-                n.write_binary(w)?;
-            }
-            Value::Array(vec) => {
-                4u8.write_binary(w)?;
-                vec.write_binary(w)?;
-            }
-            Value::Object(map) => {
-                5u8.write_binary(w)?;
-                w.uleb(map.len() as u64)?;
-                for (k, v) in map.iter() {
-                    k.write_binary(w)?;
-                    v.write_binary(w)?;
-                }
-            }
-        };
-        Ok(())
+        write_value(self, w, 0)
     }
 }

@@ -679,3 +679,13 @@ fn secret_key_length_is_bounded() {
     assert!(generate_secret_key("test", 8161).is_err());
     assert_eq!(generate_secret_key("test", 32).unwrap().len(), 32);
 }
+
+#[test]
+fn deeply_nested_json_write_is_rejected() {
+    let mut value = Value::Null;
+    for _ in 0..66 {
+        value = Value::Array(vec![value]);
+    }
+    let mut out = Vec::new();
+    assert!(encode_packet(&value, &mut out).is_err());
+}

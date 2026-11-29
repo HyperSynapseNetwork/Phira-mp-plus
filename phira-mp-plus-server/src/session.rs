@@ -1246,7 +1246,7 @@ impl Session {
             Arc::clone(&outbound_session_weak),
         ));
 
-        let stream = Stream::<ServerCommand, ClientCommand>::new(
+        let stream = Stream::<ServerCommand, ClientCommand>::new_with_frame_limit(
             None,
             stream,
             Box::new({
@@ -3180,12 +3180,9 @@ impl Session {
                     }
                 }
             }),
+            16 * 1024,
         )
         .await?;
-        // Tighten the inbound frame cap until authentication reaches Active.
-        // The default 2 MiB is only for the very first handshake frame; an
-        // unauthenticated peer may not push large frames after that.
-        stream.set_max_frame_bytes(16 * 1024);
         let monitor_task_handle = tokio::spawn({
             let server_clone = Arc::clone(&server_clone);
             async move {

@@ -610,6 +610,15 @@ fn ip_matches_single_cidr(ip: &IpAddr, cidr: &str) -> bool {
 mod tests {
     use super::*;
 
+    #[test]
+    fn canonicalizes_ipv4_mapped_addresses() {
+        let mapped: IpAddr = "::ffff:192.0.2.1".parse().unwrap();
+        let expected: IpAddr = "192.0.2.1".parse().unwrap();
+        assert_eq!(canonicalize_ip(mapped), expected);
+        let native: IpAddr = "2001:db8::1".parse().unwrap();
+        assert_eq!(canonicalize_ip(native), native);
+    }
+
     // ── v1 parse (stateless) ────────────────────────────────────────
 
     #[test]

@@ -413,11 +413,17 @@ impl User {
                                 return;
                             }
 
-                            // Grace expired — abort game, remove from room.
-                            let room = self_.room.read().await.as_ref().map(Arc::clone);
+                            // Grace expired. Release the global gate before the
+                            // room-actor awaits; re-check the binding when we take
+                            // it again for the registry removal.
+                            drop(registration_guard);
+
+                            let room = {
+                                let guard = self_.room.read().await;
+                                guard.as_ref().map(Arc::clone)
+                            };
                             if let Some(room) = room {
                                 let room_id = room.id.clone();
-                                // Abort the player's game if room still exists
                                 if let Some(server) = room.server.upgrade() {
                                     let _ = server
                                         .room_commands
@@ -441,6 +447,20 @@ impl User {
                                         None,
                                     )
                                     .await;
+                            }
+
+                            let registration_guard =
+                                self_.server.user_registration_gate.lock().await;
+                            let still_current = self_
+                                .binding
+                                .read()
+                                .await
+                                .session
+                                .as_ref()
+                                .and_then(Weak::upgrade)
+                                .is_some_and(|session| session.id == disconnected_session_id);
+                            if !still_current {
+                                return;
                             }
                             let mut users = self_.server.users.write().await;
                             if users
@@ -492,20 +512,36 @@ impl User {
                         "lost connection while playing; removing immediately (grace disabled)"
                     );
                     let room_id = room.id.clone();
+                    drop(registration_guard);
                     let _ = self
                         .server
                         .room_commands
                         .remove_user(&self.server, &room_id.to_string(), self.id, None, None)
                         .await;
-                    let mut users = self.server.users.write().await;
-                    if users
-                        .get(&self.id)
-                        .is_some_and(|current| Arc::ptr_eq(current, &self))
-                    {
-                        users.remove(&self.id);
+                    let registration_guard = if self.id >= 0 {
+                        Some(self.server.user_registration_gate.lock().await)
+                    } else {
+                        None
+                    };
+                    let still_current = self
+                        .binding
+                        .read()
+                        .await
+                        .session
+                        .as_ref()
+                        .and_then(Weak::upgrade)
+                        .is_some_and(|session| session.id == disconnected_session_id);
+                    if still_current {
+                        let mut users = self.server.users.write().await;
+                        if users
+                            .get(&self.id)
+                            .is_some_and(|current| Arc::ptr_eq(current, &self))
+                        {
+                            users.remove(&self.id);
+                        }
+                        drop(users);
+                        self.server.note_user_offline().await;
                     }
-                    drop(users);
-                    self.server.note_user_offline().await;
                     drop(registration_guard);
 
                     self.server
@@ -640,6 +676,7 @@ async fn expire_dangle_grace(
     if !expired {
         return;
     }
+    drop(registration_guard);
 
     let room = {
         let guard = user.room.read().await;
@@ -654,6 +691,18 @@ async fn expire_dangle_grace(
             .await;
     }
 
+    let registration_guard = user.server.user_registration_gate.lock().await;
+    let still_current = user
+        .binding
+        .read()
+        .await
+        .session
+        .as_ref()
+        .and_then(Weak::upgrade)
+        .is_some_and(|session| session.id == disconnected_session_id);
+    if !still_current {
+        return;
+    }
     let mut users = user.server.users.write().await;
     if users
         .get(&user.id)

@@ -188,13 +188,32 @@ impl TelemetryRateLimiter {
         }
     }
 
-    /// 拒绝单包超限，再按帧/点数消耗令牌。
+    /// 拒绝单包超限，再按帧/点数在同一临界区一次性扣减；任一预算不足时
+    /// 两个桶都不变，避免失败路径白吃另一类预算。
     pub async fn allow(&self, frames: usize, points: usize) -> bool {
         if frames > 240 || points > 4096 {
             return false;
         }
-        self.frames.try_consume_amount(frames as f64).await
-            && self.points.try_consume_amount(points as f64).await
+        let mut frame_inner = self.frames.tokens.lock().await;
+        let mut point_inner = self.points.tokens.lock().await;
+        Self::refill(&mut frame_inner, self.frames.rate, self.frames.burst);
+        Self::refill(&mut point_inner, self.points.rate, self.points.burst);
+        let frames_needed = frames as f64;
+        let points_needed = points as f64;
+        if frame_inner.tokens >= frames_needed && point_inner.tokens >= points_needed {
+            frame_inner.tokens -= frames_needed;
+            point_inner.tokens -= points_needed;
+            true
+        } else {
+            false
+        }
+    }
+
+    fn refill(inner: &mut Inner, rate: f64, burst: u32) {
+        let now = Instant::now();
+        let elapsed = now.duration_since(inner.last_refill).as_secs_f64();
+        inner.tokens = (inner.tokens + elapsed * rate).min(burst as f64);
+        inner.last_refill = now;
     }
 }
 
@@ -285,5 +304,14 @@ mod tests {
         // Single-packet caps reject before consuming tokens.
         assert!(!limiter.allow(241, 0).await);
         assert!(!limiter.allow(0, 4097).await);
+    }
+
+    #[tokio::test]
+    async fn telemetry_limiter_does_not_partially_consume() {
+        let limiter = TelemetryRateLimiter::new();
+        assert!(limiter.allow(1, 4096).await);
+        assert!(!limiter.allow(1, 4096).await); // points budget exhausted
+        // The failed attempt must not have consumed the frame budget.
+        assert!(limiter.allow(1, 0).await);
     }
 }

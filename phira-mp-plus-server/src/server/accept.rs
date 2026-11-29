@@ -157,6 +157,13 @@ impl PlusServer {
             // reason. The real client IP (PROXY-resolved above) is preserved on
             // `addr`, which is passed into `Session::new` for that check.
 
+            // Canonicalize IPv4-mapped IPv6 before the address becomes the
+            // session identity: ban checks and logs must see the real family.
+            let addr = std::net::SocketAddr::new(
+                crate::server::proxy_protocol::canonicalize_ip(addr.ip()),
+                addr.port(),
+            );
+
             let session = match tokio::time::timeout(
                 std::time::Duration::from_secs(auth_timeout),
                 crate::session::Session::new(
