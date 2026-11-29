@@ -78,7 +78,7 @@ system-broadcast-prefix = [系統廣播]
 
 # ── 歡迎語 ──
 
-welcome-message = 歡迎 [user_name] 來到 Phira-mp+！目前線上 [player-count] 人。以 - 開頭的房間會被隱藏，遊戲中的房間也可以直接加入。
+welcome-message = 歡迎 [user_name] 來到 Phira-mp+！目前線上 [player-count] 人。以 - 開頭的房間會被隱藏，遊戲中的房間也可以直接加入。\n你在這裡已經遊玩了 [playtime]。譜面載入中，少女祈禱中…\n--------------------------------------------------\n遊玩時間排行榜：[top_playtime]\n--------------------------------------------------\n活躍房間：[active_rooms]
 你在這裡已經遊玩了 [playtime]。譜面載入中，少女祈禱中…
 --------------------------------------------------
 遊玩時間排行榜：[top_playtime]
