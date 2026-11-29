@@ -924,8 +924,10 @@ pub async fn join_room(
         }
     }
 
-    // 记录进房时间（游玩时长按房间内时间统计）。
-    crate::internal_hooks::playtime_room_enter(user.id, &user.server);
+    // 记录进房时间（游玩时长按房间内时间统计）。Monitors never count.
+    if !effective_monitor {
+        crate::internal_hooks::playtime_room_enter(user.id, &user.server);
+    }
 
     // 加入游玩中房间 → 注册进度通知订阅（actor 复核 Playing 后立即推送
     // 第一次，之后每 30 秒由 mailbox 周期推送；轮次结束/离开房间自动停止）。

@@ -126,7 +126,7 @@ async fn round_batch_jsonb_appends_and_legacy_objects_stay_readable() {
         .expect("append batch");
     }
 
-    let len: i64 =
+    let len: i32 =
         sqlx::query_scalar("SELECT jsonb_array_length(touch_batches) FROM mp_round_player_data WHERE round_uuid = $1")
             .bind(&round)
             .fetch_one(&pool)
