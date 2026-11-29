@@ -2,39 +2,37 @@
 target/
 **/target/
 
-# Log files
+# Logs & runtime data
 log/
 *.log
+data/
 
-# IDE
+# Generated plugin artifacts (keep the checked-in test fixture)
+**/*.wasm
+!phira-mp-plus-server/tests/test-plugin.component.wasm
+
+# IDE / OS
 .idea/
 .vscode/
 *.swp
 *.swo
-
-# OS
 .DS_Store
 Thumbs.db
 
-# Environment
+# Local environment / secrets
 .env
+.env.*
+!.env.example
 *.local
 
-# Runtime data
-data/
+# Local tool config
+.mcp.json
 
-# Generated
-**/*.wasm
-
-# Hidden directories (reference material, local config)
-.??*
+# Reference checkouts (not part of the workspace)
 phira-mp/phira-mp-server/
 phira-mp/phira-mp-client/
-phira-mp/target/
 phira-mp/Cargo.lock
+
+# Local patch / audit scratch material
 *.patch
 PMP_PRODUCTION_PRODUCTIZATION_AUDIT.md
-0 * * * *
-
-# Claude Code MCP config (local only, do not commit)
-.mcp.json

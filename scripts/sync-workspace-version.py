@@ -1,5 +1,18 @@
 #!/usr/bin/env python3
-"""Keep workspace package versions and Cargo.lock entries consistent."""
+# -*- coding: utf-8 -*-
+"""Keep workspace package versions and Cargo.lock entries consistent.
+
+The six product version axes (server / plugin_sdk / server_api / wit_abi /
+wire_protocol / db_schema) are intentionally decoupled.  This script only
+owns the Cargo-managed axes: every workspace package keeps its own SemVer
+and its own ``Cargo.lock`` entry.  In particular ``phira-plugin-sdk`` is
+**not** forced to match ``phira-mp-plus-server`` any more.
+
+Usage:
+    sync-workspace-version.py --check [SERVER_VERSION]
+    sync-workspace-version.py VERSION
+    sync-workspace-version.py --package PACKAGE VERSION
+"""
 
 from __future__ import annotations
 
@@ -8,17 +21,21 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+SERVER_PACKAGE = "phira-mp-plus-server"
 PACKAGES = {
-    "phira-mp-plus-server": ROOT / "phira-mp-plus-server" / "Cargo.toml",
+    SERVER_PACKAGE: ROOT / "phira-mp-plus-server" / "Cargo.toml",
     "phira-plugin-sdk": ROOT / "phira-plugin-sdk" / "Cargo.toml",
+    "phira-mp-plus-server-api": ROOT / "phira-mp-plus-server-api" / "Cargo.toml",
+    "phira-mp-common": ROOT / "phira-mp" / "phira-mp-common" / "Cargo.toml",
+    "phira-mp-macros": ROOT / "phira-mp" / "phira-mp-macros" / "Cargo.toml",
 }
 LOCK_PATH = ROOT / "Cargo.lock"
 VERSION_RE = re.compile(r"^[0-9]+\.[0-9]+\.[0-9]+(?:[-+][0-9A-Za-z.-]+)?$")
 
 
 def toml_version(path: Path) -> str:
-    # Cargo.toml 可能含 UTF-8 中文注释；显式以 UTF-8 读取，避免 Windows
-    # 默认编码（cp1252）解码失败。
+    # Cargo.toml may contain UTF-8 comments; always decode as UTF-8 so the
+    # check behaves identically on every platform (Windows cp1252 included).
     match = re.search(
         r'^version\s*=\s*"([^"]+)"',
         path.read_text(encoding="utf-8"),
@@ -41,53 +58,61 @@ def lock_version(text: str, package: str) -> str:
     return matches[0]
 
 
-def check(expected: str | None = None) -> str:
-    versions = {package: toml_version(path) for package, path in PACKAGES.items()}
-    unique = set(versions.values())
-    if len(unique) != 1:
-        raise RuntimeError(f"workspace package versions differ: {versions}")
-    version = next(iter(unique))
-    if expected is not None and version != expected:
-        raise RuntimeError(f"workspace version {version} != expected {expected}")
+def check(expected_server: str | None = None) -> str:
+    versions: dict[str, str] = {}
+    for package, path in PACKAGES.items():
+        version = toml_version(path)
+        if VERSION_RE.fullmatch(version) is None:
+            raise RuntimeError(f"invalid semantic version for {package}: {version}")
+        versions[package] = version
 
-    lock_text = LOCK_PATH.read_text()
-    lock_versions = {package: lock_version(lock_text, package) for package in PACKAGES}
-    mismatches = {package: value for package, value in lock_versions.items() if value != version}
-    if mismatches:
+    lock_text = LOCK_PATH.read_text(encoding="utf-8")
+    for package, version in versions.items():
+        locked = lock_version(lock_text, package)
+        if locked != version:
+            raise RuntimeError(
+                f"Cargo.lock version for {package} is {locked}, manifest says {version}"
+            )
+
+    if expected_server is not None and versions[SERVER_PACKAGE] != expected_server:
         raise RuntimeError(
-            f"Cargo.lock workspace versions differ from {version}: {mismatches}"
+            f"server version {versions[SERVER_PACKAGE]} != expected {expected_server}"
         )
-    print(f"workspace version consistent: {version}")
-    return version
+
+    rendered = ", ".join(f"{package}={version}" for package, version in versions.items())
+    print(f"workspace versions consistent (decoupled axes): {rendered}")
+    return versions[SERVER_PACKAGE]
 
 
-def update(version: str) -> None:
+def update(package: str, version: str) -> None:
     if VERSION_RE.fullmatch(version) is None:
         raise RuntimeError(f"invalid semantic version: {version}")
+    path = PACKAGES.get(package)
+    if path is None:
+        known = ", ".join(sorted(PACKAGES))
+        raise RuntimeError(f"unknown workspace package: {package} (known: {known})")
 
-    for package, path in PACKAGES.items():
-        text = path.read_text()
-        text, count = re.subn(
-            r'^version\s*=\s*"[^"]+"',
-            f'version = "{version}"',
-            text,
-            count=1,
-            flags=re.MULTILINE,
-        )
-        if count != 1:
-            raise RuntimeError(f"failed to update package version: {package}")
-        path.write_text(text)
+    text = path.read_text(encoding="utf-8")
+    text, count = re.subn(
+        r'^version\s*=\s*"[^"]+"',
+        f'version = "{version}"',
+        text,
+        count=1,
+        flags=re.MULTILINE,
+    )
+    if count != 1:
+        raise RuntimeError(f"failed to update package version: {package}")
+    path.write_text(text, encoding="utf-8")
 
-    lock_text = LOCK_PATH.read_text()
-    for package in PACKAGES:
-        pattern = re.compile(
-            rf'(\[\[package\]\]\nname = "{re.escape(package)}"\nversion = ")[^"]+("\n)'
-        )
-        lock_text, count = pattern.subn(rf"\g<1>{version}\2", lock_text, count=1)
-        if count != 1:
-            raise RuntimeError(f"failed to update Cargo.lock entry: {package}")
-    LOCK_PATH.write_text(lock_text)
-    check(version)
+    lock_text = LOCK_PATH.read_text(encoding="utf-8")
+    pattern = re.compile(
+        rf'(\[\[package\]\]\nname = "{re.escape(package)}"\nversion = ")[^"]+("\n)'
+    )
+    lock_text, count = pattern.subn(rf"\g<1>{version}\2", lock_text, count=1)
+    if count != 1:
+        raise RuntimeError(f"failed to update Cargo.lock entry: {package}")
+    LOCK_PATH.write_text(lock_text, encoding="utf-8")
+    check()
 
 
 def main(argv: list[str]) -> int:
@@ -97,10 +122,13 @@ def main(argv: list[str]) -> int:
         elif len(argv) == 2 and argv[0] == "--check":
             check(argv[1])
         elif len(argv) == 1:
-            update(argv[0])
+            update(SERVER_PACKAGE, argv[0])
+        elif len(argv) == 3 and argv[0] == "--package":
+            update(argv[1], argv[2])
         else:
             print(
-                "usage: sync-workspace-version.py VERSION | --check [VERSION]",
+                "usage: sync-workspace-version.py VERSION | "
+                "--package PACKAGE VERSION | --check [SERVER_VERSION]",
                 file=sys.stderr,
             )
             return 2

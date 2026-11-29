@@ -559,15 +559,13 @@ impl PlusConfig {
     /// Return a YAML representation of the config with secret fields masked.
     pub fn redacted_string(&self) -> String {
         let mut value = serde_json::to_value(self).unwrap_or_default();
-        // Mask known secret fields
+        // Mask known secret fields (top-level and nested). Keep the shape so
+        // operators can still diff the rest of the config safely.
         if let Some(obj) = value.as_object_mut() {
-            for field in &["database_url"] {
-                if let Some(val) = obj.get_mut(*field) {
-                    let is_non_empty_string = val.as_str().is_some_and(|s| !s.is_empty());
-                    if is_non_empty_string {
-                        *val = serde_json::json!("****");
-                    }
-                }
+            mask_secret_field(obj, "database_url");
+            mask_secret_field(obj, "sentry_dsn");
+            if let Some(openuds) = obj.get_mut("openuds").and_then(|v| v.as_object_mut()) {
+                mask_secret_field(openuds, "auth_token");
             }
         }
         // Convert to YAML-like format (serde_json→serde_yaml)
@@ -613,6 +611,15 @@ impl PlusConfig {
                 "http_bind_address 不能为空".into(),
             ));
         }
+        // Fail-closed: production must never silently expose the HTTP/SSE/WS
+        // surface on every interface. Operators who really need it must front
+        // it with a reverse proxy bound to loopback.
+        if self.profile == ConfigProfile::Production && self.http_bind_address == "0.0.0.0" {
+            return Err(AppError::ConfigValidation(
+                "production profile 不允许 http_bind_address = 0.0.0.0；请绑定 127.0.0.1 并由反向代理对外提供服务"
+                    .into(),
+            ));
+        }
         if self.http_port > 0 && self.http_bind_address != "0.0.0.0" {
             // Validate that the address can be parsed, but don't force a specific format.
             let addr = format!("{}:{}", self.http_bind_address, self.http_port);
@@ -636,14 +643,6 @@ impl PlusConfig {
             tracing::warn!(
                 "max_rooms is null (unlimited). Set a finite limit for production safety."
             );
-        }
-        if self.profile == ConfigProfile::Production {
-            if self.http_bind_address == "0.0.0.0" {
-                tracing::warn!(
-                    "http_bind_address is 0.0.0.0 — the HTTP/SSE port will be exposed on all \
-                     interfaces. Ensure a firewall or reverse proxy restricts access."
-                );
-            }
         }
         if self.max_users_per_room == Some(0) {
             return Err(AppError::ConfigValidation(
@@ -738,15 +737,21 @@ impl PlusConfig {
                 "database_url 不能为空；必须指定 PostgreSQL 连接地址".into(),
             ));
         }
-        if self.connection_rate_limit == 0 {
+        if !(1..=10_000).contains(&self.connection_rate_limit) {
             return Err(AppError::ConfigValidation(
-                "connection_rate_limit 必须大于 0".into(),
+                "connection_rate_limit 必须在 1..=10000 范围内".into(),
             ));
         }
-        if self.connection_rate_window == 0 {
+        if !(1..=3600).contains(&self.connection_rate_window) {
             return Err(AppError::ConfigValidation(
-                "connection_rate_window 必须大于 0".into(),
+                "connection_rate_window 必须在 1..=3600 秒范围内".into(),
             ));
+        }
+        if !is_valid_github_repo(&self.auto_update.github_repo) {
+            return Err(AppError::ConfigValidation(format!(
+                "auto_update.github_repo \"{}\" 必须符合 owner/repo（仅允许字母、数字、'_'、'.'、'-'）",
+                self.auto_update.github_repo
+            )));
         }
         if let Some(ref cidr) = self.proxy_allow_cidr {
             if let Err(e) = super::proxy_protocol::validate_cidr_list(cidr) {
@@ -791,6 +796,18 @@ impl PlusConfig {
         if self.compatibility.minimum_response_latency_ms > 1000 {
             return Err(AppError::ConfigValidation(
                 "compatibility.minimum_response_latency_ms 不能超过 1000ms".into(),
+            ));
+        }
+        // `commit_response_reserve_ms` 就是文档中的提交后响应/发送/flush
+        // 预留。认证预算必须容纳最低响应时延与该预留，否则认证响应会稳定
+        // 撞上官方客户端 deadline：min_latency < auth_deadline - flush_reserve。
+        let flush_reserve = self.compatibility.commit_response_reserve_ms;
+        if self.compatibility.minimum_response_latency_ms + flush_reserve
+            >= self.compatibility.auth_deadline_ms
+        {
+            return Err(AppError::ConfigValidation(
+                "compatibility.minimum_response_latency_ms + flush_reserve (commit_response_reserve_ms) 必须严格小于 auth_deadline_ms：否则认证响应预算被时延/刷盘预留吃光"
+                    .into(),
             ));
         }
         if self.compatibility.protocol_hack_delay_ms.is_some_and(|ms| ms > 1000) {
@@ -851,6 +868,33 @@ impl PlusConfig {
     }
 }
 
+/// Mask a non-empty secret string in place; leave absent/empty fields untouched.
+fn mask_secret_field(obj: &mut serde_json::Map<String, serde_json::Value>, field: &str) {
+    let should_mask = obj
+        .get(field)
+        .and_then(|value| value.as_str())
+        .is_some_and(|s| !s.is_empty());
+    if should_mask {
+        obj.insert(field.to_string(), serde_json::json!("****"));
+    }
+}
+
+/// `owner/repo` restricted to GitHub's safe character set.
+/// Mirrors `^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$` and rejects path traversal.
+fn is_valid_github_repo(value: &str) -> bool {
+    let mut parts = value.split('/');
+    let (Some(owner), Some(repo), None) = (parts.next(), parts.next(), parts.next()) else {
+        return false;
+    };
+    let valid = |segment: &str| {
+        !segment.is_empty()
+            && segment
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '-'))
+    };
+    valid(owner) && valid(repo)
+}
+
 /// CLI 覆盖配置（只有用户显式提供的参数才覆盖 YAML）
 pub struct PlusConfigCli {
     pub port: Option<u16>,
@@ -869,7 +913,7 @@ fn default_http_port() -> u16 {
 }
 
 fn default_http_bind_address() -> String {
-    "0.0.0.0".to_string()
+    "127.0.0.1".to_string()
 }
 fn default_config_path() -> String {
     "server_config.yml".to_string()
@@ -1055,7 +1099,7 @@ fn default_graceful_shutdown_timeout_secs() -> u64 {
 
 #[cfg(test)]
 mod tests {
-    use super::{LiveConfig, PlusConfig, PlusConfigCli};
+    use super::{AutoUpdateConfig, ConfigProfile, LiveConfig, PlusConfig, PlusConfigCli};
     use crate::plugin::WasmRuntimeConfig;
     use crate::RuntimeConfig;
 
@@ -1400,6 +1444,168 @@ mod tests {
                 official_phira_client: true,
                 minimum_response_latency_ms: 0,
                 protocol_hack_delay_ms: Some(0),
+                ..Default::default()
+            },
+            database_url: "postgres://localhost/db".to_string(),
+            ..Default::default()
+        };
+        assert!(config.validate().is_ok());
+    }
+
+    #[test]
+    fn default_http_bind_is_loopback() {
+        // Regression guard: the old default bound the HTTP/SSE surface to 0.0.0.0.
+        assert_eq!(PlusConfig::default().http_bind_address, "127.0.0.1");
+    }
+
+    #[test]
+    fn production_profile_rejects_wildcard_bind() {
+        // Regression guard: production used to only warn and still boot with 0.0.0.0.
+        let config = PlusConfig {
+            profile: ConfigProfile::Production,
+            http_bind_address: "0.0.0.0".to_string(),
+            max_rooms: Some(100),
+            database_url: "postgres://localhost/db".to_string(),
+            ..Default::default()
+        };
+        let err = config
+            .validate()
+            .expect_err("production + 0.0.0.0 must fail closed");
+        assert!(
+            err.to_string().contains("0.0.0.0"),
+            "error should name the offending bind address: {err}"
+        );
+
+        // 非 production 仍允许显式 0.0.0.0（用户自担风险）。
+        let config = PlusConfig {
+            profile: ConfigProfile::Development,
+            http_bind_address: "0.0.0.0".to_string(),
+            database_url: "postgres://localhost/db".to_string(),
+            ..Default::default()
+        };
+        assert!(config.validate().is_ok());
+    }
+
+    #[test]
+    fn redacted_config_hides_openuds_token_and_sentry_dsn() {
+        let mut config = PlusConfig {
+            database_url: "postgres://user:db-secret@localhost/db".to_string(),
+            sentry_dsn: Some("https://sentry-secret@example.invalid/1".to_string()),
+            ..Default::default()
+        };
+        config.openuds.auth_token = "uds-secret-token".to_string();
+        let redacted = config.redacted_string();
+        for secret in ["db-secret", "sentry-secret", "uds-secret-token"] {
+            assert!(
+                !redacted.contains(secret),
+                "redacted config leaked '{secret}': {redacted}"
+            );
+        }
+        assert!(redacted.contains("****"), "secrets should be masked: {redacted}");
+    }
+
+    #[test]
+    fn validate_rejects_invalid_auto_update_github_repo() {
+        for repo in [
+            "",
+            "no-slash",
+            "owner/repo/extra",
+            "owner/../etc",
+            "owner/repo with space",
+            "owner/re po",
+        ] {
+            let config = PlusConfig {
+                database_url: "postgres://localhost/db".to_string(),
+                auto_update: AutoUpdateConfig {
+                    github_repo: repo.to_string(),
+                    ..Default::default()
+                },
+                ..Default::default()
+            };
+            assert!(
+                config.validate().is_err(),
+                "invalid auto_update.github_repo must be rejected: {repo:?}"
+            );
+        }
+
+        for repo in ["HyperSynapseNetwork/Phira-mp-plus", "a/b", "a.b-c_d/e.f-g_h"] {
+            let config = PlusConfig {
+                database_url: "postgres://localhost/db".to_string(),
+                auto_update: AutoUpdateConfig {
+                    github_repo: repo.to_string(),
+                    ..Default::default()
+                },
+                ..Default::default()
+            };
+            assert!(
+                config.validate().is_ok(),
+                "valid auto_update.github_repo must be accepted: {repo:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn validate_rejects_out_of_range_connection_rate_limits() {
+        for (limit, window) in [(0, 10), (10_001, 10), (30, 0), (30, 3601)] {
+            let config = PlusConfig {
+                database_url: "postgres://localhost/db".to_string(),
+                connection_rate_limit: limit,
+                connection_rate_window: window,
+                ..Default::default()
+            };
+            assert!(
+                config.validate().is_err(),
+                "connection rate limit/window ({limit}, {window}) must be rejected"
+            );
+        }
+
+        let config = PlusConfig {
+            database_url: "postgres://localhost/db".to_string(),
+            connection_rate_limit: 10_000,
+            connection_rate_window: 3600,
+            ..Default::default()
+        };
+        assert!(config.validate().is_ok(), "upper bounds must be accepted");
+    }
+
+    #[test]
+    fn validate_rejects_latency_budget_that_consumes_auth_deadline() {
+        // Regression guard: each value is individually legal, but min_latency + flush reserve
+        // 已经吃光 auth_deadline，认证响应会稳定撞上官方客户端 deadline。
+        let config = PlusConfig {
+            compatibility: crate::CompatibilityConfig {
+                minimum_response_latency_ms: 1_000,
+                commit_response_reserve_ms: 2_500,
+                auth_deadline_ms: 3_000,
+                ..Default::default()
+            },
+            database_url: "postgres://localhost/db".to_string(),
+            ..Default::default()
+        };
+        assert!(
+            config.validate().is_err(),
+            "min_latency + flush reserve >= auth_deadline must fail closed"
+        );
+
+        // 恰好相等也不允许（严格小于）。
+        let config = PlusConfig {
+            compatibility: crate::CompatibilityConfig {
+                minimum_response_latency_ms: 1_000,
+                commit_response_reserve_ms: 2_000,
+                auth_deadline_ms: 3_000,
+                ..Default::default()
+            },
+            database_url: "postgres://localhost/db".to_string(),
+            ..Default::default()
+        };
+        assert!(config.validate().is_err(), "equality must be rejected");
+
+        // 留出 1ms 预算即可通过。
+        let config = PlusConfig {
+            compatibility: crate::CompatibilityConfig {
+                minimum_response_latency_ms: 999,
+                commit_response_reserve_ms: 2_000,
+                auth_deadline_ms: 3_000,
                 ..Default::default()
             },
             database_url: "postgres://localhost/db".to_string(),

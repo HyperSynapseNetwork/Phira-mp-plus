@@ -41,15 +41,32 @@ fn default_help_is_concise() {
     );
 }
 
-// ── Default overview (Primary-only) ───────────────────────────────────
+// ── Default overview ──────────────────────────────────────────────────
+
+fn audience_count_header(overview: &str) -> Option<&'static str> {
+    ["primary=", "advanced=", "dev="]
+        .into_iter()
+        .find(|header| overview.contains(*header))
+}
 
 #[test]
-fn default_overview_omits_advanced() {
-    let registry = runtime_registry();
-    let overview = registry.format_overview();
-    assert!(
-        !overview.contains("advanced="),
-        "default overview must not show advanced=N"
+fn default_overview_omits_audience_count_header() {
+    // The default overview intentionally lists every command with an audience
+    // marker (see default_overview_shows_all_commands). What it must not do is
+    // print the `help all` style count header, which belongs to the full view.
+    assert_eq!(
+        audience_count_header(&runtime_registry().format_overview()),
+        None
+    );
+}
+
+#[test]
+fn audience_count_header_guard_detects_full_view() {
+    // Negative control: the full view prints the counts, so the guard must
+    // detect them. This proves the default-overview assertion is not vacuous.
+    assert_eq!(
+        audience_count_header(&runtime_registry().format_overview_all()),
+        Some("primary=")
     );
 }
 
@@ -86,6 +103,15 @@ fn default_overview_shows_all_commands() {
         assert!(
             overview.contains(cmd_name),
             "command '{cmd_name}' should appear in default overview"
+        );
+    }
+    // Advanced commands must be visibly marked, never disguised as primary.
+    for cmd_name in ["runtime", "benchmark run"] {
+        assert!(
+            overview
+                .lines()
+                .any(|line| line.contains(cmd_name) && line.contains("advanced")),
+            "advanced command '{cmd_name}' must carry the advanced marker"
         );
     }
 }
