@@ -15,7 +15,21 @@
 //! | `query`       | State query dispatch (sync engine for CLI/WIT/Web) |
 //! | `rooms`       | Room management methods on PlusServerState  |
 //! | `snapshot`    | RoomSnapshot, UserSnapshot, build_snapshot, room_snapshot |
-//! | `state`       | PlusServerState, PlusServer, ServerStats struct definitions |
+//! | `state`       | PlusServerState, 7 narrow capability handles, PlusServer |
+//!
+//! **Layer contract (L0 → L3, no upward edges):**
+//!
+//! | Layer | Contents |
+//! |-------|----------|
+//! | L0    | config values, `rate_limiter`, `db`, `wal` |
+//! | L1    | `session`, `room_actor`, `plugin`, `persistence`, `openuds` |
+//! | L2    | this module: `ServerHandles` façade, `init`, `rooms`, `events`, `query` |
+//! | L3    | `cli`, `plugin_http`, `main` |
+//!
+//! Subsystem code that only needs one capability area should take the
+//! matching handle from `PlusServerState::handles()` instead of the whole
+//! container; a new cross-layer read then shows up as an explicit handle
+//! change during review.
 //!
 //! **Compatibility:** All `crate::server::*` items are re-exported so
 //! existing callers keep working unchanged during the migration.

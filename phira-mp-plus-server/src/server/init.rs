@@ -347,10 +347,16 @@ impl PlusServer {
             .await;
 
         // Legacy/default state query. WIT components receive a stricter per-plugin wrapper.
+        // The closure is owned by `plugin_manager`, which is itself a field of
+        // `state`: capture a `Weak` so the state never keeps itself alive
+        // through the plugin manager's default query handler.
         let state_query_all = api::ServerStateQuery::new({
-            let s = Arc::clone(&state);
+            let weak = Arc::downgrade(&state);
             move |method: &str, args: &[Value]| -> Result<Value, String> {
-                super::query::server_state_query_for_host(&s, method, args)
+                let Some(state) = weak.upgrade() else {
+                    return Err("server state is no longer available".to_string());
+                };
+                super::query::server_state_query_for_host(&state, method, args)
             }
         });
         state
@@ -408,38 +414,77 @@ impl PlusServer {
             });
         }
 
-        // 定期持久化 auth 缓存（避免每次认证都写盘）
-        let persist_state = Arc::clone(&state);
+        // Periodic side tasks below hold `Weak` state references: they must not
+        // keep the server state alive on their own, otherwise a shutdown could
+        // never drop the final `Arc<PlusServerState>` (and its sockets/WAL).
+        let persist_weak = Arc::downgrade(&state);
         crate::supervisor_actor::spawn_named("auth-cache-persist", async move {
             loop {
                 tokio::time::sleep(std::time::Duration::from_secs(60)).await;
-                if let Err(e) = persist_state.extensions.persist().await {
+                let Some(state) = persist_weak.upgrade() else {
+                    break;
+                };
+                if state
+                    .handles()
+                    .shutdown()
+                    .shutting_down()
+                    .load(std::sync::atomic::Ordering::Relaxed)
+                {
+                    break;
+                }
+                if let Err(e) = state.extensions.persist().await {
                     warn!("auth cache persist: {e}");
                 }
             }
         });
 
-        let limiter_cleanup_state = Arc::clone(&state);
+        let limiter_cleanup_weak = Arc::downgrade(&state);
         crate::supervisor_actor::spawn_named("rate-limiter-cleanup", async move {
             loop {
                 tokio::time::sleep(std::time::Duration::from_secs(
                     CONNECTION_LIMITER_CLEANUP_SECS,
                 ))
                 .await;
-                limiter_cleanup_state.connection_limiter.cleanup();
-                limiter_cleanup_state.proxy_connection_limiter.cleanup();
+                let Some(state) = limiter_cleanup_weak.upgrade() else {
+                    break;
+                };
+                if state
+                    .handles()
+                    .shutdown()
+                    .shutting_down()
+                    .load(std::sync::atomic::Ordering::Relaxed)
+                {
+                    break;
+                }
+                state.handles().security().connection_limiter().cleanup();
+                state
+                    .handles()
+                    .security()
+                    .proxy_connection_limiter()
+                    .cleanup();
             }
         });
 
         // PostgreSQL 每表保留策略定期清理（每小时检查一次）。
         if !state.config.table_retention.is_empty() {
-            let cleanup_state = Arc::clone(&state);
+            let retention = state.config.table_retention.clone();
+            let cleanup_weak = Arc::downgrade(&state);
             crate::supervisor_actor::spawn_named("retention-cleanup", async move {
                 loop {
                     tokio::time::sleep(std::time::Duration::from_secs(3600)).await;
+                    let Some(state) = cleanup_weak.upgrade() else {
+                        break;
+                    };
+                    if state
+                        .handles()
+                        .shutdown()
+                        .shutting_down()
+                        .load(std::sync::atomic::Ordering::Relaxed)
+                    {
+                        break;
+                    }
                     if let Some(db) = crate::internal_hooks::DB.get() {
-                        db.cleanup_expired(&cleanup_state.config.table_retention)
-                            .await;
+                        db.cleanup_expired(&retention).await;
                     }
                 }
             });

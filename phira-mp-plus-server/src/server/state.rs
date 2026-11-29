@@ -130,6 +130,315 @@ pub struct PlusServerState {
     pub cli_status: Arc<crate::cli_status::CliStatus>,
 }
 
+// ── Narrow capability handles (L2 façade) ──────────────────────────
+//
+// `PlusServerState` remains the single owned container, but subsystem code
+// should depend on one of the narrow handles below instead of reaching into
+// all 40+ fields. Each handle borrows the container and only exposes the
+// fields its layer owns, so a new dependency shows up as an explicit handle
+// change rather than a silent `state.<anything>` reach-through.
+//
+// Layer contract (L0 -> L3, no upward edges):
+//
+//   L0 primitives   : config values, rate_limiter, db, wal, l10n
+//   L1 subsystems   : session, room_actor, plugin, persistence, openuds
+//   L2 orchestration: this module (handles), init, rooms, events, query
+//   L3 entry points : cli, plugin_http, main
+//
+// Handles are `Copy` borrows: taking one never clones an `Arc`, so it cannot
+// create a new strong-reference cycle.
+
+/// Read-only configuration + hot-reload snapshot access.
+#[derive(Clone, Copy)]
+pub struct ConfigHandle<'a> {
+    state: &'a PlusServerState,
+}
+
+impl<'a> ConfigHandle<'a> {
+    /// Startup configuration (immutable for the process lifetime).
+    pub fn config(self) -> &'a PlusConfig {
+        &self.state.config
+    }
+
+    /// Hot-reloadable live configuration.
+    pub fn live(self) -> &'a Arc<RwLock<LiveConfig>> {
+        &self.state.live_config
+    }
+
+    /// Cloned snapshot of the live configuration (releases the lock immediately).
+    pub async fn live_snapshot(self) -> LiveConfig {
+        self.state.live_config.read().await.clone()
+    }
+}
+
+/// Ban lists, admin identity, connection limiters and operator kill switches.
+#[derive(Clone, Copy)]
+pub struct SecurityHandle<'a> {
+    state: &'a PlusServerState,
+}
+
+impl<'a> SecurityHandle<'a> {
+    pub fn bans(self) -> &'a Arc<BanManager> {
+        &self.state.ban_manager
+    }
+
+    pub fn admin_ids(self) -> &'a RwLock<HashSet<i32>> {
+        &self.state.admin_ids
+    }
+
+    pub fn connection_limiter(self) -> &'a crate::rate_limiter::ConnectionRateLimiter {
+        &self.state.connection_limiter
+    }
+
+    pub fn proxy_connection_limiter(self) -> &'a crate::rate_limiter::ConnectionRateLimiter {
+        &self.state.proxy_connection_limiter
+    }
+
+    pub fn accept_new_connections(self) -> &'a AtomicBool {
+        &self.state.accept_new_connections
+    }
+
+    pub fn room_creation_enabled(self) -> &'a AtomicBool {
+        &self.state.room_creation_enabled
+    }
+
+    pub fn auto_update_enabled(self) -> &'a AtomicBool {
+        &self.state.auto_update_enabled
+    }
+}
+
+/// Live sessions, registered users, admission gates and monitor bindings.
+#[derive(Clone, Copy)]
+pub struct SessionHandle<'a> {
+    state: &'a PlusServerState,
+}
+
+impl<'a> SessionHandle<'a> {
+    pub fn sessions(self) -> &'a IdMap<Arc<crate::session::Session>> {
+        &self.state.sessions
+    }
+
+    pub fn users(self) -> &'a SafeMap<i32, Arc<crate::session::User>> {
+        &self.state.users
+    }
+
+    pub fn registration_gate(self) -> &'a Mutex<()> {
+        &self.state.user_registration_gate
+    }
+
+    pub fn pre_auth_gate(self) -> &'a Arc<Semaphore> {
+        &self.state.pre_auth_gate
+    }
+
+    pub fn session_gate(self) -> &'a Arc<Semaphore> {
+        &self.state.session_gate
+    }
+
+    pub fn room_history(self) -> &'a SafeMap<i32, Vec<(String, String, i64)>> {
+        &self.state.user_room_history
+    }
+
+    pub fn lost_connection_tx(self) -> &'a mpsc::Sender<Uuid> {
+        &self.state.lost_con_tx
+    }
+
+    /// Current room monitor session, if any.
+    pub async fn room_monitor(self) -> Option<Arc<crate::session::Session>> {
+        self.state
+            .room_monitor
+            .read()
+            .await
+            .as_ref()
+            .and_then(Weak::upgrade)
+    }
+
+    pub async fn set_room_monitor(self, session: Weak<crate::session::Session>) {
+        *self.state.room_monitor.write().await = Some(session);
+    }
+
+    pub async fn game_monitor(self, player_id: i32) -> Option<Arc<crate::session::Session>> {
+        self.state
+            .game_monitors
+            .read()
+            .await
+            .get(&player_id)
+            .and_then(Weak::upgrade)
+    }
+
+    pub async fn set_game_monitor(self, player_id: i32, session: Weak<crate::session::Session>) {
+        self.state.game_monitors.write().await.insert(player_id, session);
+    }
+}
+
+/// Room registry and the single room-command gateway.
+#[derive(Clone, Copy)]
+pub struct RoomHandle<'a> {
+    state: &'a PlusServerState,
+}
+
+impl<'a> RoomHandle<'a> {
+    pub fn rooms(self) -> &'a SafeMap<RoomId, Arc<crate::room::Room>> {
+        &self.state.rooms
+    }
+
+    pub fn commands(self) -> &'a Arc<crate::room_actor::RoomCommandGateway> {
+        &self.state.room_commands
+    }
+
+    pub fn metadata_refresh_gate(self) -> &'a Arc<Semaphore> {
+        &self.state.room_metadata_refresh_gate
+    }
+}
+
+/// Durable side: database, WAL-backed queue and high-frequency telemetry.
+#[derive(Clone, Copy)]
+pub struct PersistenceHandle<'a> {
+    state: &'a PlusServerState,
+}
+
+impl<'a> PersistenceHandle<'a> {
+    pub fn db(self) -> &'a crate::db::DbManager {
+        &self.state.db_manager
+    }
+
+    pub fn worker(self) -> &'a Arc<crate::persistence::PersistenceWorker> {
+        &self.state.persistence_worker
+    }
+
+    pub fn high_frequency(self) -> &'a Arc<crate::persistence::high_frequency::HighFrequencyWriter> {
+        &self.state.high_frequency_writer
+    }
+
+    pub fn round_store(self) -> &'a Arc<crate::round_store::RoundStore> {
+        &self.state.round_store
+    }
+}
+
+/// Plugins, extensions, SSE fan-out, command registry and outbound Phira HTTP.
+#[derive(Clone, Copy)]
+pub struct PluginHostHandle<'a> {
+    state: &'a PlusServerState,
+}
+
+impl<'a> PluginHostHandle<'a> {
+    pub fn manager(self) -> &'a Arc<PluginManager> {
+        &self.state.plugin_manager
+    }
+
+    pub fn extensions(self) -> &'a Arc<ExtensionManager> {
+        &self.state.extensions
+    }
+
+    pub fn sse_hub(self) -> &'a Arc<SseHub> {
+        &self.state.events
+    }
+
+    pub fn command_registry(self) -> &'a Arc<crate::command_registry::CommandRegistry> {
+        &self.state.command_registry
+    }
+
+    pub fn tcp_sender(self) -> Option<&'a mpsc::Sender<crate::plugin_tcp::PluginTcpCommand>> {
+        self.state.plugin_tcp_tx.as_ref()
+    }
+
+    pub fn phira_client(self) -> &'a Arc<crate::phira_client::PhiraRetryClient> {
+        &self.state.phira_client
+    }
+}
+
+/// Shutdown signal, runtime diagnostics, CLI status and low-rate timers.
+#[derive(Clone, Copy)]
+pub struct ShutdownCoordinatorHandle<'a> {
+    state: &'a PlusServerState,
+}
+
+impl<'a> ShutdownCoordinatorHandle<'a> {
+    pub fn started_at(self) -> Instant {
+        self.state.started_at
+    }
+
+    pub fn notify(self) -> &'a Notify {
+        &self.state.shutdown
+    }
+
+    pub fn shutting_down(self) -> &'a AtomicBool {
+        &self.state.shutting_down
+    }
+
+    pub fn event_bus(self) -> &'a Arc<crate::event_bus::EventBus> {
+        &self.state.event_bus
+    }
+
+    pub fn cli_status(self) -> &'a Arc<crate::cli_status::CliStatus> {
+        &self.state.cli_status
+    }
+
+    pub fn last_all_offline_at(self) -> &'a Mutex<Instant> {
+        &self.state.last_all_offline_at
+    }
+
+    pub fn pending_update(self) -> &'a Mutex<Option<String>> {
+        &self.state.pending_update
+    }
+}
+
+/// The seven narrow handles, produced together by [`PlusServerState::handles`].
+#[derive(Clone, Copy)]
+pub struct ServerHandles<'a> {
+    config: ConfigHandle<'a>,
+    security: SecurityHandle<'a>,
+    session: SessionHandle<'a>,
+    room: RoomHandle<'a>,
+    persistence: PersistenceHandle<'a>,
+    plugin: PluginHostHandle<'a>,
+    shutdown: ShutdownCoordinatorHandle<'a>,
+}
+
+impl PlusServerState {
+    /// Borrow the seven narrow capability handles for this state.
+    pub fn handles(&self) -> ServerHandles<'_> {
+        ServerHandles {
+            config: ConfigHandle { state: self },
+            security: SecurityHandle { state: self },
+            session: SessionHandle { state: self },
+            room: RoomHandle { state: self },
+            persistence: PersistenceHandle { state: self },
+            plugin: PluginHostHandle { state: self },
+            shutdown: ShutdownCoordinatorHandle { state: self },
+        }
+    }
+}
+
+impl<'a> ServerHandles<'a> {
+    pub fn config(self) -> ConfigHandle<'a> {
+        self.config
+    }
+
+    pub fn security(self) -> SecurityHandle<'a> {
+        self.security
+    }
+
+    pub fn session(self) -> SessionHandle<'a> {
+        self.session
+    }
+
+    pub fn room(self) -> RoomHandle<'a> {
+        self.room
+    }
+
+    pub fn persistence(self) -> PersistenceHandle<'a> {
+        self.persistence
+    }
+
+    pub fn plugin(self) -> PluginHostHandle<'a> {
+        self.plugin
+    }
+
+    pub fn shutdown(self) -> ShutdownCoordinatorHandle<'a> {
+        self.shutdown
+    }
+}
+
 /// Phira-mp+ 服务器
 pub struct PlusServer {
     pub state: Arc<PlusServerState>,
