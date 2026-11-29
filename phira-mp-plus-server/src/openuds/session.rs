@@ -138,6 +138,13 @@ impl Session {
         self.tx.send(value).await.is_ok()
     }
 
+    /// Non-blocking delivery for broadcast/event subscribers. A slow consumer is
+    /// dropped instead of holding the sessions lock or back-pressuring the
+    /// dispatcher.
+    pub fn try_send(&self, value: Value) -> bool {
+        self.tx.try_send(value).is_ok()
+    }
+
     /// Build a standardized error response.
     pub fn error_response(id: Option<&str>, code: &str, message: &str) -> Value {
         let mut resp = serde_json::json!({

@@ -54,12 +54,21 @@ impl EventDispatcher {
             None => return, // Event type not exposed via OpenUDS
         };
 
-        let sessions = self.sessions.read().await;
-        for (_id, session) in sessions.iter() {
-            if session.is_authenticated() && session.subscribes_to(event_type) {
-                let frame = Session::event_response(event_type, data.clone());
-                let _ = session.send(frame).await;
-            }
+        // Snapshot targets and release the sessions lock before sending: a
+        // blocked subscriber must not freeze every event dispatch.
+        let targets: Vec<std::sync::Arc<Session>> = {
+            let sessions = self.sessions.read().await;
+            sessions
+                .values()
+                .filter(|session| {
+                    session.is_authenticated() && session.subscribes_to(event_type)
+                })
+                .cloned()
+                .collect()
+        };
+        for session in targets {
+            let frame = Session::event_response(event_type, data.clone());
+            let _ = session.try_send(frame);
         }
     }
 

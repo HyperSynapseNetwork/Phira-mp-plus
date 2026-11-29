@@ -106,26 +106,40 @@ impl StreamManager {
 
     /// 向订阅指定流的会话广播一帧。
     async fn broadcast(&self, stream: &str, frame: serde_json::Value) {
-        let sessions = self.sessions.read().await;
-        for (_id, session) in sessions.iter() {
-            if session.is_authenticated() && session.subscribes_to_stream(stream) {
-                let _ = session.send(frame.clone()).await;
-            }
+        let targets: Vec<std::sync::Arc<Session>> = {
+            let sessions = self.sessions.read().await;
+            sessions
+                .values()
+                .filter(|session| {
+                    session.is_authenticated() && session.subscribes_to_stream(stream)
+                })
+                .cloned()
+                .collect()
+        };
+        for session in targets {
+            let _ = session.try_send(frame.clone());
         }
     }
 
     /// Deliver one sequenced server-log occurrence to subscribers of `logs`.
     pub async fn deliver_logs(&self, entry: crate::history::LogHistoryEntry) {
-        let sessions = self.sessions.read().await;
-        for (_id, session) in sessions.iter() {
-            if session.is_authenticated() && session.subscribes_to_stream("logs") {
-                let frame = Session::stream_response(
-                    "logs",
-                    0,
-                    serde_json::json!({ "seq": entry.seq, "line": entry.line }),
-                );
-                let _ = session.send(frame).await;
-            }
+        let targets: Vec<std::sync::Arc<Session>> = {
+            let sessions = self.sessions.read().await;
+            sessions
+                .values()
+                .filter(|session| {
+                    session.is_authenticated() && session.subscribes_to_stream("logs")
+                })
+                .cloned()
+                .collect()
+        };
+        for session in targets {
+            let frame = Session::stream_response(
+                "logs",
+                0,
+                serde_json::json!({ "seq": entry.seq, "line": entry.line }),
+            );
+            let _ = session.try_send(frame);
         }
     }
 }

@@ -376,11 +376,16 @@ async fn deliver_heartbeat(
     });
 
     let event = Session::event_response("server.heartbeat", data);
-    let sessions_guard = sessions.read().await;
-    for (_id, session) in sessions_guard.iter() {
-        if session.is_authenticated() {
-            let _ = session.send(event.clone()).await;
-        }
+    let targets: Vec<std::sync::Arc<Session>> = {
+        let guard = sessions.read().await;
+        guard
+            .values()
+            .filter(|session| session.is_authenticated())
+            .cloned()
+            .collect()
+    };
+    for session in targets {
+        let _ = session.try_send(event.clone());
     }
 }
 
