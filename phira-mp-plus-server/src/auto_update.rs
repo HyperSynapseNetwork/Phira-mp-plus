@@ -26,8 +26,12 @@ static LAST_APPLIED_TAG: std::sync::Mutex<Option<String>> = std::sync::Mutex::ne
 
 /// 更新替换成功后当前进程的退出码。非零以触发 systemd `Restart=on-failure`
 /// 重启（二进制已替换，重启即运行新版本）；Docker `restart: unless-stopped`
-/// 无视退出码都会重启容器；直接运行场景由新 spawn 的进程完成接管。
+/// 无视退出码都会重启容器。优雅停机完成后由 main 使用。
 pub const RESTART_EXIT_CODE: i32 = 10;
+
+/// 更新完成标记文件：替换二进制后写入目标版本号；新进程启动时据此输出
+/// "更新完成"一次性提示（校验一致后删除）。
+const UPDATED_VERSION_MARKER: &str = "data/update/updated-version";
 
 /// Set when an update has replaced the binary and the process should finish
 /// the shared graceful-shutdown pipeline, then exit with `RESTART_EXIT_CODE`.
