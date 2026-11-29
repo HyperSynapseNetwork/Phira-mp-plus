@@ -133,6 +133,146 @@ fn release_redirect_policy() -> reqwest::redirect::Policy {
     })
 }
 
+pub struct UpdateInfo {
+    pub current_version: String,
+    pub latest_version: String,
+    pub update_available: bool,
+    pub release_tag: String,
+    pub release_url: String,
+    pub published_at: String,
+    /// 发布资产列表（apply 内部用于挑选当前平台资产）。
+    pub(crate) assets: Vec<ReleaseAsset>,
+}
+
+/// GitHub Release 资产。
+#[derive(Debug, Clone)]
+pub(crate) struct ReleaseAsset {
+    pub name: String,
+    pub download_url: String,
+}
+
+/// 解析版本号：去掉 `v` 前缀，按 `.` 拆分为数字段。
+/// 支持任意段数（如 `0.4.190`、`v0.5.2091`）；任何一段非纯数字返回 `None`
+/// （调用方视为无更新，不崩溃）。
+pub fn parse_version(tag: &str) -> Option<Vec<u64>> {
+    let s = tag.trim();
+    let s = s.strip_prefix('v').unwrap_or(s);
+    let mut parts = Vec::new();
+    for seg in s.split('.') {
+        match seg.parse::<u64>() {
+            Ok(n) => parts.push(n),
+            Err(_) => return None,
+        }
+    }
+    if parts.is_empty() {
+        return None;
+    }
+    Some(parts)
+}
+
+/// 按数字段逐段比较（非字典序）：`latest` 大于 `current` 才为真。
+/// 段数不足时按 0 补齐（`0.5` == `0.5.0`）。
+pub fn is_newer(latest: &[u64], current: &[u64]) -> bool {
+    let max_len = latest.len().max(current.len());
+    for i in 0..max_len {
+        let l = latest.get(i).copied().unwrap_or(0);
+        let c = current.get(i).copied().unwrap_or(0);
+        if l != c {
+            return l > c;
+        }
+    }
+    false
+}
+
+/// 比较两个版本 tag（均支持 `v` 前缀）：`a` 严格比 `b` 新才为真。
+/// 任一版本无法解析时返回 `false`（保守处理，不覆盖预约）。
+pub fn is_newer_tag(a: &str, b: &str) -> bool {
+    match (parse_version(a), parse_version(b)) {
+        (Some(a), Some(b)) => is_newer(&a, &b),
+        _ => false,
+    }
+}
+
+#[derive(Deserialize)]
+struct GithubRelease {
+    tag_name: String,
+    html_url: String,
+    published_at: String,
+    assets: Vec<GithubAsset>,
+}
+
+#[derive(Deserialize)]
+struct GithubAsset {
+    name: String,
+    browser_download_url: String,
+}
+
+/// 查询 GitHub 最新 Release 并与当前版本（CARGO_PKG_VERSION）对比。
+pub async fn check(repo: &str) -> Result<UpdateInfo> {
+    let url = format!("https://api.github.com/repos/{repo}/releases/latest");
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(15))
+        .build()?;
+    let resp = client
+        .get(&url)
+        // GitHub API 要求显式 User-Agent，否则返回 403。
+        .header(
+            reqwest::header::USER_AGENT,
+            format!("phira-mp-plus-server/{}", env!("CARGO_PKG_VERSION")),
+        )
+        .send()
+        .await?;
+    if !resp.status().is_success() {
+        bail!("GitHub API 返回 {}（{url}）", resp.status());
+    }
+    let release: GithubRelease = resp.json().await?;
+
+    let current_tag = format!("v{}", env!("CARGO_PKG_VERSION"));
+    let latest = parse_version(&release.tag_name);
+    let current = parse_version(&current_tag);
+    let update_available = match (latest.as_deref(), current.as_deref()) {
+        (Some(latest), Some(current)) => is_newer(latest, current),
+        // 无法解析的 tag 视为无更新，仅告警，绝不崩溃。
+        (None, _) => {
+            warn!(
+                tag = %release.tag_name,
+                "无法解析最新 Release 版本号，跳过更新判定"
+            );
+            false
+        }
+        (Some(_), None) => {
+            warn!(
+                current = %current_tag,
+                "无法解析当前版本号，跳过更新判定"
+            );
+            false
+        }
+    };
+
+    Ok(UpdateInfo {
+        current_version: env!("CARGO_PKG_VERSION").to_string(),
+        latest_version: release.tag_name.clone(),
+        update_available,
+        release_tag: release.tag_name,
+        release_url: release.html_url,
+        published_at: release.published_at,
+        assets: release
+            .assets
+            .into_iter()
+            .map(|a| ReleaseAsset {
+                name: a.name,
+                download_url: a.browser_download_url,
+            })
+            .collect(),
+    })
+}
+
+/// 选择匹配当前平台的发布资产。
+///
+/// Linux 产物统一为静态 musl（x86_64/aarch64 各一件，纯静态、无 glibc
+/// 依赖，兼容任意 Linux 版本）；Release 不再发布 glibc 构建。按优先级逐个
+/// needle 精确匹配。全部未命中返回 `None`，调用方给出明确错误、不下载
+/// 错误资产。
 fn pick_asset(assets: &[ReleaseAsset]) -> Option<&ReleaseAsset> {
     #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
     let needles: &[&str] = &["linux-musl", "x86_64-musl", "amd64-musl"];
