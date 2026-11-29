@@ -15,7 +15,7 @@ use crate::session::{SessionCategory, User};
 use crate::tl;
 use phira_mp_common::{ClientCommand, ServerCommand};
 use std::sync::Arc;
-use tracing::warn;
+use tracing::{debug, warn};
 
 pub(crate) async fn process(
     user: Arc<User>,
@@ -140,6 +140,14 @@ pub(crate) async fn process(
             // NoResponseExpected::Touches — fire-and-forget telemetry, the
             // official protocol never replies.
             get_room!(~ room);
+            let points = frames
+                .iter()
+                .map(|frame| frame.points.len())
+                .sum::<usize>();
+            if !user.telemetry_limiter.allow(frames.len(), points).await {
+                debug!(user = user.id, "touches telemetry rate limited");
+                return None;
+            }
             crate::session_telemetry::handle_touches(Arc::clone(&user), room, frames).await;
             None
         }
@@ -147,6 +155,10 @@ pub(crate) async fn process(
             // NoResponseExpected::Judges — fire-and-forget telemetry, the
             // official protocol never replies.
             get_room!(~ room);
+            if !user.telemetry_limiter.allow(0, judges.len()).await {
+                debug!(user = user.id, "judges telemetry rate limited");
+                return None;
+            }
             crate::session_telemetry::handle_judges(Arc::clone(&user), room, judges).await;
             None
         }

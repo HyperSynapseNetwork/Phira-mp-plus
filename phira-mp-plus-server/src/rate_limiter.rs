@@ -141,18 +141,60 @@ impl TokenBucketRateLimiter {
     /// 尝试消耗一个令牌。
     /// 返回 true 表示允许操作，false 表示被限流。
     pub async fn try_consume(&self) -> bool {
+        self.try_consume_amount(1.0).await
+    }
+
+    /// 批量消耗 `amount` 个令牌（Touches/Judges 一次携带多帧/多点）。
+    pub async fn try_consume_amount(&self, amount: f64) -> bool {
+        if amount <= 0.0 {
+            return true;
+        }
         let mut inner = self.tokens.lock().await;
         let now = Instant::now();
         let elapsed = now.duration_since(inner.last_refill).as_secs_f64();
         inner.tokens = (inner.tokens + elapsed * self.rate).min(self.burst as f64);
         inner.last_refill = now;
 
-        if inner.tokens >= 1.0 {
-            inner.tokens -= 1.0;
+        if inner.tokens >= amount {
+            inner.tokens -= amount;
             true
         } else {
             false
         }
+    }
+}
+
+// ── 高频遥测限流器（Touches / Judges） ──
+
+/// Touches/Judges 的帧率与点数窗口。官方客户端以 60fps 发送，单包可能携带
+/// 多帧；这里同时限制帧数与点数，防止恶意客户端用超长数组放大 CPU/内存。
+pub struct TelemetryRateLimiter {
+    frames: TokenBucketRateLimiter,
+    points: TokenBucketRateLimiter,
+}
+
+impl Default for TelemetryRateLimiter {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl TelemetryRateLimiter {
+    pub fn new() -> Self {
+        Self {
+            // 240 帧突发，120 帧/s；4096 点突发，2000 点/s。
+            frames: TokenBucketRateLimiter::new(240, 120.0),
+            points: TokenBucketRateLimiter::new(4096, 2000.0),
+        }
+    }
+
+    /// 拒绝单包超限，再按帧/点数消耗令牌。
+    pub async fn allow(&self, frames: usize, points: usize) -> bool {
+        if frames > 240 || points > 4096 {
+            return false;
+        }
+        self.frames.try_consume_amount(frames as f64).await
+            && self.points.try_consume_amount(points as f64).await
     }
 }
 
@@ -234,5 +276,14 @@ mod tests {
         assert!(!limiter.try_consume().await);
         tokio::time::sleep(Duration::from_millis(20)).await;
         assert!(limiter.try_consume().await); // 应已补充
+    }
+
+    #[tokio::test]
+    async fn telemetry_limiter_caps_frames_and_points() {
+        let limiter = TelemetryRateLimiter::new();
+        assert!(limiter.allow(1, 10).await);
+        // Single-packet caps reject before consuming tokens.
+        assert!(!limiter.allow(241, 0).await);
+        assert!(!limiter.allow(0, 4097).await);
     }
 }
