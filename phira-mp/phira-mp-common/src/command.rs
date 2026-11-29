@@ -16,13 +16,18 @@ pub struct CompactPos {
 
 impl BinaryData for CompactPos {
     fn read_binary(r: &mut BinaryReader<'_>) -> Result<Self> {
-        Ok(Self {
-            x: f16::from_bits(r.read()?),
-            y: f16::from_bits(r.read()?),
-        })
+        let x = f16::from_bits(r.read()?);
+        let y = f16::from_bits(r.read()?);
+        if !x.is_finite() || !y.is_finite() {
+            bail!("non-finite f16 coordinate in wire packet");
+        }
+        Ok(Self { x, y })
     }
 
     fn write_binary(&self, w: &mut BinaryWriter<'_>) -> Result<()> {
+        if !self.x.is_finite() || !self.y.is_finite() {
+            bail!("non-finite f16 coordinate in wire packet");
+        }
         w.write_val(self.x.to_bits())?;
         w.write_val(self.y.to_bits())?;
         Ok(())
@@ -69,7 +74,10 @@ impl<const N: usize> BinaryData for Varchar<N> {
         if len > N {
             bail!("string too long");
         }
-        Ok(Varchar(String::from_utf8_lossy(r.take(len)?).into_owned()))
+        let bytes = r.take(len)?;
+        let text = std::str::from_utf8(bytes)
+            .map_err(|err| anyhow::anyhow!("invalid utf-8 string: {err}"))?;
+        Ok(Varchar(text.to_owned()))
     }
 
     fn write_binary(&self, w: &mut BinaryWriter<'_>) -> Result<()> {

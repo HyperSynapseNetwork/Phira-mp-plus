@@ -161,7 +161,7 @@ mod stream_impl {
                             }
                             break;
                         }
-                        trace!("sending {} bytes ({payload:?}): {buffer:?}", buffer.len());
+                        trace!(bytes = buffer.len(), "sending outbound packet");
 
                         let mut x = buffer.len() as u32;
                         let mut n = 0;
@@ -236,16 +236,16 @@ mod stream_impl {
 
                         buffer.resize(len, 0);
                         read.read_exact(&mut buffer).await?;
-                        trace!("received {} bytes: {buffer:?}", buffer.len());
+                        trace!(bytes = buffer.len(), "received packet");
 
                         let payload: R = match decode_packet(&buffer) {
                             Ok(val) => val,
                             Err(err) => {
-                                warn!("invalid packet: {err:?} {buffer:?}");
+                                warn!(?err, "invalid packet");
                                 break Err(anyhow!("invalid packet: {err}"));
                             }
                         };
-                        trace!("decodes to {payload:?}");
+                        trace!("packet decoded");
                         dispatch_tx
                             .send(payload)
                             .await
@@ -306,6 +306,9 @@ mod stream_impl {
     }
 
     pub fn generate_secret_key(info: &str, len: usize) -> Result<Vec<u8>> {
+        if !(1..=8160).contains(&len) {
+            anyhow::bail!("secret key length must be 1..=8160 (got {len})");
+        }
         let original = match std::env::var("HSN_SECRET_KEY") {
             Ok(value) if !value.is_empty() => value,
             Ok(_) | Err(_) => {
