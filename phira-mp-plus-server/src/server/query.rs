@@ -540,7 +540,33 @@ fn server_state_query_dispatch(
                                     )),
                                 };
                                 match call_result {
-                                    Ok(val) => Ok(val),
+                                    Ok(val) => {
+                                        // Plugins cannot set an HTTP status
+                                        // directly. A result carrying
+                                        // `{"http_status": 4xx|5xx, "error": ...}`
+                                        // maps to that status instead of a 200
+                                        // with an error body.
+                                        // Require an accompanying `error`
+                                        // key so business payloads that happen
+                                        // to carry a status-like number are not
+                                        // converted into HTTP failures.
+                                        match val
+                                            .get("http_status")
+                                            .and_then(serde_json::Value::as_u64)
+                                        {
+                                            Some(status)
+                                                if (400..=599).contains(&status)
+                                                    && val.get("error").is_some() => {
+                                                let message = val
+                                                    .get("error")
+                                                    .and_then(serde_json::Value::as_str)
+                                                    .unwrap_or("plugin request failed")
+                                                    .to_string();
+                                                Err((status as u16, message))
+                                            }
+                                            _ => Ok(val),
+                                        }
+                                    }
                                     Err(e) => Err((500, e)),
                                 }
                             });

@@ -29,19 +29,26 @@
 
 /// Generate WIT bindings for a plugin.
 ///
-/// This macro wraps `wit_bindgen::generate!` with the canonical WIT file path.
+/// This macro wraps `wit_bindgen::generate!` with a canonical WIT file path.
 /// It generates typed guest stubs that call host functions through the
 /// component model.
 ///
 /// Usage:
 /// ```ignore
+/// // Default: sibling `../wit/phira-plugin.wit` next to the guest crate
 /// phira_plugin_sdk::wit_bindgen!("phira-plugin-v3");
+///
+/// // Explicit path (vendored WIT, sub-crates, monorepos)
+/// phira_plugin_sdk::wit_bindgen!("phira-plugin-v3", "wit/phira-plugin.wit");
 /// ```
 #[macro_export]
 macro_rules! wit_bindgen {
     ($world:expr) => {
+        $crate::wit_bindgen!($world, "../wit/phira-plugin.wit");
+    };
+    ($world:expr, $path:expr) => {
         wit_bindgen::generate!({
-            path: "../wit/phira-plugin.wit",
+            path: $path,
             world: $world,
         });
     };

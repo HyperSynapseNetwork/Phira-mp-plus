@@ -244,7 +244,28 @@ impl WitPluginComponent {
                     .map_err(|e| format!("node key derivation: {e}"))?,
             )),
             timers: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
-            timer_callback: None,
+            timer_callback: Some({
+                // Production wiring: a fired timer becomes an async
+                // `on_api("timer:fired", timer_id)` call into the owning
+                // plugin. Previously the callback was `None`, so `set_timer`
+                // spawned tasks that could never deliver anything.
+                let pm = Arc::clone(&server.plugin_manager);
+                Arc::new(move |plugin: String, timer_id: String| {
+                    let pm = Arc::clone(&pm);
+                    tokio::spawn(async move {
+                        if let Err(error) = pm
+                            .call_plugin_api(
+                                &plugin,
+                                "timer:fired",
+                                vec![serde_json::json!(timer_id)],
+                            )
+                            .await
+                        {
+                            tracing::debug!(plugin = %plugin, %error, "timer dispatch failed");
+                        }
+                    });
+                })
+            }),
             tcp: server.plugin_tcp_tx.clone(),
             tcp_callback,
             room_state_query: None, // Replaced by direct state_query.call() in phira-room-state
@@ -355,11 +376,14 @@ impl WitPluginComponent {
         let host_instance_id = instance_id.clone();
         let host = crate::wit_host::WitPluginHost::new(ctx.clone(), plugin_name.clone(), instance_id);
         let memory_bytes = runtime.max_memory_mb.max(1).saturating_mul(1024 * 1024);
+        // `memory_size` is per memory, so a large `memories` count multiplies
+        // the real cap. A component plugin needs one memory per core module it
+        // instantiates; a handful is generous, while 128 allowed 128x.
         let limits = wasmtime::StoreLimitsBuilder::new()
             .memory_size(memory_bytes)
-            .instances(128)
-            .memories(128)
-            .tables(128)
+            .instances(8)
+            .memories(4)
+            .tables(16)
             .trap_on_grow_failure(true)
             .build();
         let host_state = WitHostState { host, limits };
@@ -417,11 +441,14 @@ impl WitPluginComponent {
             self.plugin_name.clone(),
             self.instance_id.clone(),
         );
+        // Same per-memory multiplication as the component constructor: keep
+        // the number of core instances/memories small so `memory_size` is a
+        // real total bound rather than a 128x allowance.
         let limits = wasmtime::StoreLimitsBuilder::new()
             .memory_size(self.max_memory_bytes)
-            .instances(128)
-            .memories(128)
-            .tables(128)
+            .instances(8)
+            .memories(4)
+            .tables(16)
             .trap_on_grow_failure(true)
             .build();
         let host_state = WitHostState { host, limits };
@@ -791,8 +818,8 @@ mod tests {
         )
     }
 
-    // Tests disabled: WASM fixture needs recompilation for phira-plugin-v3 world.
-    #[cfg(any())] // FIXME: rebuild WASM fixture for phira-plugin-v3
+    // The fixture is rebuilt by the check job, so these run against a real
+    // phira-plugin-v3 component.
     mod wasm_tests {
         use super::*;
 
@@ -887,21 +914,18 @@ mod tests {
         // room.manage, etc. should be rejected.
 
         #[test]
-        fn admin_method_allowed_with_default_capabilities() {
+        fn admin_method_rejected_with_default_capabilities() {
             let mut c = try_load_component().expect("WIT fixture must load for conformance tests");
             c.call_init().unwrap();
             let result = c.call_api("host.api_call", &[serde_json::json!("admin.list")]);
             let v = result.expect("host.api_call should return Ok value (error encoded in JSON)");
-            // The mock context explicitly grants all capabilities for this
-            // legacy fixture, so admin.list reaches the handler and fails with
-            // "no handler" rather than capability.
+            let error = v
+                .get("error")
+                .and_then(|e| e.as_str())
+                .unwrap_or_default();
             assert!(
-                v.get("error").is_none()
-                    || !v["error"]
-                        .as_str()
-                        .unwrap_or("")
-                        .contains("requires capability"),
-                "admin method should not be rejected by capability check"
+                error.contains("requires capability"),
+                "admin method must be refused by the capability check, got: {v}"
             );
         }
 
@@ -918,9 +942,13 @@ mod tests {
                 ],
             );
             let v = result.expect("host.api_call should return Ok value");
+            let error = v
+                .get("error")
+                .and_then(|e| e.as_str())
+                .unwrap_or_default();
             assert!(
-                v.get("error").is_some(),
-                "room.manage method should fail with error object"
+                error.contains("requires capability"),
+                "room.manage method must be refused by the capability check, got: {v}"
             );
         }
 
@@ -929,7 +957,17 @@ mod tests {
             let mut c = try_load_component().expect("WIT fixture must load for conformance tests");
             c.call_init().unwrap();
             let result = c.call_api("host.api_call", &[serde_json::json!("rooms.list")]);
-            assert!(result.is_ok(), "state.read method should be allowed");
+            let v = result.expect("host.api_call should return Ok value");
+            let error = v
+                .get("error")
+                .and_then(|e| e.as_str())
+                .unwrap_or_default();
+            // Default capabilities include state.read, so the call reaches the
+            // mock handler (which has no rooms.list) instead of being refused.
+            assert!(
+                error.contains("mock: no handler"),
+                "state.read method must pass the capability check, got: {v}"
+            );
         }
     }
 }

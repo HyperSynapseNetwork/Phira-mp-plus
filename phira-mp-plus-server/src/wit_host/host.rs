@@ -212,6 +212,10 @@ pub fn wit_json_value_to_serde(
 }
 
 /// Normalize API arguments for plugin-scoped methods.
+///
+/// Both route registration methods accept a plugin name in their arguments. The
+/// host overwrites it with the calling plugin's real identity so a plugin
+/// cannot register a route or SSE stream under another plugin's name.
 /// Only available with wit-bindgen.
 #[cfg(feature = "wit-bindgen")]
 pub(crate) fn normalize_plugin_scoped_api_args(
@@ -219,21 +223,90 @@ pub(crate) fn normalize_plugin_scoped_api_args(
     plugin_name: &str,
     args: Vec<serde_json::Value>,
 ) -> Result<Vec<serde_json::Value>, String> {
-    if method != "http.register_route" {
-        return Ok(args);
-    }
+    match method {
+        "http.register_route" => {
+            let path = match args.first() {
+                Some(serde_json::Value::Object(config)) => {
+                    config.get("path").and_then(serde_json::Value::as_str)
+                }
+                Some(value) => value.as_str(),
+                None => None,
+            }
+            .ok_or_else(|| "path required".to_string())?;
 
-    let path = match args.first() {
-        Some(serde_json::Value::Object(config)) => {
-            config.get("path").and_then(serde_json::Value::as_str)
+            Ok(vec![
+                serde_json::Value::String(path.to_string()),
+                serde_json::Value::String(plugin_name.to_string()),
+            ])
         }
-        Some(value) => value.as_str(),
-        None => None,
+        "sse.register_stream" => {
+            let config = args
+                .first()
+                .and_then(serde_json::Value::as_object)
+                .ok_or_else(|| {
+                    "sse.register_stream requires a json object with path/event_types".to_string()
+                })?;
+            let path = config
+                .get("path")
+                .and_then(serde_json::Value::as_str)
+                .ok_or_else(|| "path required".to_string())?;
+            let event_types = config
+                .get("event_types")
+                .cloned()
+                .unwrap_or_else(|| serde_json::Value::Array(Vec::new()));
+            Ok(vec![serde_json::json!({
+                "path": path,
+                "plugin": plugin_name,
+                "event_types": event_types,
+            })])
+        }
+        _ => Ok(args),
     }
-    .ok_or_else(|| "path required".to_string())?;
+}
 
-    Ok(vec![
-        serde_json::Value::String(path.to_string()),
-        serde_json::Value::String(plugin_name.to_string()),
-    ])
+#[cfg(all(test, feature = "wit-bindgen"))]
+mod normalize_tests {
+    use super::normalize_plugin_scoped_api_args;
+    use serde_json::json;
+
+    #[test]
+    fn sse_registration_cannot_impersonate_another_plugin() {
+        let args = normalize_plugin_scoped_api_args(
+            "sse.register_stream",
+            "real-plugin",
+            vec![json!({
+                "path": "/api/events",
+                "plugin": "someone-else",
+                "event_types": ["create_room"],
+            })],
+        )
+        .expect("sse registration args should normalize");
+
+        assert_eq!(args[0]["plugin"], json!("real-plugin"));
+        assert_eq!(args[0]["path"], json!("/api/events"));
+        assert_eq!(args[0]["event_types"], json!(["create_room"]));
+    }
+
+    #[test]
+    fn http_registration_forces_the_caller_identity() {
+        let args = normalize_plugin_scoped_api_args(
+            "http.register_route",
+            "real-plugin",
+            vec![json!({"path": "/api/x", "plugin": "someone-else"})],
+        )
+        .expect("http registration args should normalize");
+
+        assert_eq!(args[0], json!("/api/x"));
+        assert_eq!(args[1], json!("real-plugin"));
+    }
+
+    #[test]
+    fn sse_registration_requires_an_object() {
+        assert!(normalize_plugin_scoped_api_args(
+            "sse.register_stream",
+            "p",
+            vec![json!("not-an-object")],
+        )
+        .is_err());
+    }
 }

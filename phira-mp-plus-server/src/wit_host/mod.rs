@@ -122,14 +122,24 @@ mod wit_trait_impls {
             body: Vec<u8>,
         ) -> Result<types::HttpResponse, String> {
             self.require_capability("http")?;
-            crate::wasm_host_helpers::validate_http_url(&url, self.ctx.http_allow_private_network)?;
+            let pinned =
+                crate::wasm_host_helpers::resolve_pinned_http_target(
+                    &url,
+                    self.ctx.http_allow_private_network,
+                )?;
 
             let timeout_secs = self.ctx.http_timeout_secs.max(5);
             let max_body = self.ctx.http_max_body.max(1);
 
-            let client = reqwest::blocking::Client::builder()
+            let mut builder = reqwest::blocking::Client::builder()
                 .timeout(std::time::Duration::from_secs(timeout_secs))
-                .redirect(reqwest::redirect::Policy::none())
+                .redirect(reqwest::redirect::Policy::none());
+            if let Some(target) = &pinned {
+                // Pin the validated address so the request cannot re-resolve
+                // the hostname to a private address (DNS rebinding).
+                builder = builder.resolve(&target.host, target.address);
+            }
+            let client = builder
                 .build()
                 .map_err(|e| format!("create HTTP client: {e}"))?;
 
@@ -526,7 +536,25 @@ mod wit_trait_impls {
             if let Err(error) = crate::wasm_host_helpers::validate_config_key(&key) {
                 return types::ApiResult::Error(error);
             }
+            // Bound what a plugin can write: `value` is attacker-controlled and
+            // is persisted to disk on every call.
+            const MAX_CONFIG_VALUE_BYTES: usize = 64 * 1024;
+            const MAX_CONFIG_FILE_BYTES: u64 = 256 * 1024;
+            if value.len() > MAX_CONFIG_VALUE_BYTES {
+                return types::ApiResult::Error(format!(
+                    "config value too large: {} > {MAX_CONFIG_VALUE_BYTES} bytes",
+                    value.len()
+                ));
+            }
             let path = crate::wasm_host_helpers::config_path(&self.plugin_name);
+            if let Ok(metadata) = std::fs::metadata(&path) {
+                if metadata.len() > MAX_CONFIG_FILE_BYTES {
+                    return types::ApiResult::Error(format!(
+                        "config file too large: {} > {MAX_CONFIG_FILE_BYTES} bytes",
+                        metadata.len()
+                    ));
+                }
+            }
             let mut root: serde_json::Value = std::fs::read_to_string(&path)
                 .ok()
                 .and_then(|c| serde_json::from_str(&c).ok())
@@ -705,6 +733,7 @@ mod wit_trait_impls {
             tx.try_send(crate::plugin_tcp::PluginTcpCommand::Connect {
                 plugin_id: self.instance_id.clone(),
                 addr,
+                allow_private: self.ctx.http_allow_private_network,
                 reply,
             })
             .map_err(|e| format!("tcp connect failed: {e}"))?;
@@ -742,6 +771,13 @@ mod wit_trait_impls {
 
         fn send(&mut self, handle: u64, bytes: Vec<u8>) -> Result<(), String> {
             self.require_capability("tcp")?;
+            if bytes.len() > crate::plugin_tcp::quota::MAX_SEND_BYTES {
+                return Err(format!(
+                    "tcp send payload too large: {} > {} bytes",
+                    bytes.len(),
+                    crate::plugin_tcp::quota::MAX_SEND_BYTES
+                ));
+            }
             let tx = self.ctx.tcp.as_ref().ok_or("tcp not available")?;
             tx.try_send(crate::plugin_tcp::PluginTcpCommand::Send {
                 plugin_id: self.instance_id.clone(),
@@ -1081,10 +1117,43 @@ mod wit_trait_impls {
     impl wit::phira::plugin::phira_timer::Host for WitPluginHost {
         fn set_timer(&mut self, delay_ms: u64, timer_id: String) -> Result<(), String> {
             self.require_capability("timer")?;
+            // Bounds a plugin's timer registry so delay-spam cannot grow it
+            // without limit.
+            const MAX_TIMERS_PER_PLUGIN: usize = 64;
+            // Longest single delay (24h). Longer sleeps pin the context for no
+            // practical benefit.
+            const MAX_TIMER_DELAY_MS: u64 = 86_400_000;
+
+            if delay_ms > MAX_TIMER_DELAY_MS {
+                return Err(format!(
+                    "timer delay {delay_ms}ms exceeds the {MAX_TIMER_DELAY_MS}ms limit"
+                ));
+            }
+
             let plugin_name = self.plugin_name.clone();
             let ctx = Arc::clone(&self.ctx);
             let timer_name = timer_id.clone();
             let cb_plugin = plugin_name.clone();
+
+            let mut registry = self
+                .ctx
+                .timers
+                .lock()
+                .map_err(|e| format!("timer lock: {e}"))?;
+            let timers = registry.entry(plugin_name.clone()).or_default();
+            // Check capacity before touching the existing entry: a rejected
+            // call must not silently drop the timer it was trying to replace.
+            let replacing = timers.contains_key(&timer_id);
+            if !replacing && timers.len() >= MAX_TIMERS_PER_PLUGIN {
+                return Err(format!(
+                    "timer quota exceeded ({MAX_TIMERS_PER_PLUGIN}) for plugin '{plugin_name}'"
+                ));
+            }
+            // Replacing an id must cancel the previous sleep, otherwise the old
+            // task still fires later.
+            if let Some(previous) = timers.remove(&timer_id) {
+                previous.abort();
+            }
 
             let handle = tokio::spawn(async move {
                 tokio::time::sleep(Duration::from_millis(delay_ms)).await;
@@ -1093,15 +1162,7 @@ mod wit_trait_impls {
                 }
             });
 
-            let mut registry = self
-                .ctx
-                .timers
-                .lock()
-                .map_err(|e| format!("timer lock: {e}"))?;
-            registry
-                .entry(plugin_name)
-                .or_default()
-                .insert(timer_id, handle);
+            timers.insert(timer_id, handle);
             Ok(())
         }
 
@@ -1135,9 +1196,15 @@ mod wit_trait_impls {
             signature: Vec<u8>,
         ) -> Result<bool, String> {
             self.require_capability("crypto")?;
-            Ok(crate::crypto::NodeKey::verify(
-                &pubkey, &payload, &signature,
-            ))
+            // Symmetric node MAC: only this node's own fingerprint can be
+            // checked, and only against a tag this node produced. Returning
+            // false for foreign fingerprints prevents callers from believing
+            // a SHA-256 fingerprint is an Ed25519-style verify key.
+            if pubkey == self.ctx.node_key.public_key {
+                Ok(self.ctx.node_key.verify_node_mac(&payload, &signature))
+            } else {
+                Ok(false)
+            }
         }
 
         fn sha256(&mut self, data: Vec<u8>) -> Result<Vec<u8>, String> {

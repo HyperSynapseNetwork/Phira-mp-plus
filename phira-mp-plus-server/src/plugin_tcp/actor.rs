@@ -8,7 +8,8 @@ use crate::plugin_tcp::events::{tcp_connect, tcp_listen};
 use crate::plugin_tcp::{
     CloseMap, ConnectionMap, HandleReadBytesMap, PluginEventChannel, PluginTcpCommand, PluginTcpInternal, PushOutcome,
     ReadBufMap, SyncReply,
-    MAX_CONNECTIONS_PER_PLUGIN, MAX_LISTENERS_PER_PLUGIN, MAX_PENDING_EVENTS_PER_PLUGIN,
+    MAX_CONNECTIONS_PER_PLUGIN, MAX_LISTENERS_PER_PLUGIN, MAX_PENDING_ACCEPTS_PER_LISTENER,
+    MAX_PENDING_EVENTS_PER_PLUGIN,
 };
 use std::collections::HashMap;
 use std::future::Future;
@@ -24,6 +25,16 @@ const MAX_CONCURRENT_CALLBACKS: usize = 4;
 /// Maximum wall-clock time a single plugin event callback may run before it
 /// is abandoned.  Prevents a hung/hostile plugin from pinning a worker.
 const CALLBACK_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// Lock a std mutex, recovering the guard when another thread panicked while
+/// holding it. These maps are bookkeeping/quota state: a poisoned lock must
+/// not cascade into a panic of the whole TCP actor (and lose every plugin's
+/// connections).
+fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
 
 struct Connection {
     remote_addr: String,
@@ -134,7 +145,7 @@ impl PluginTcpActor {
         }
         self.plugin_connections.remove(plugin_id);
         self.plugin_listeners.remove(plugin_id);
-        let _ = self.plugin_read_bytes.lock().unwrap().remove(plugin_id);
+        let _ = lock(&self.plugin_read_bytes).remove(plugin_id);
         // Stop ALL event workers for this plugin and remove the channel.
         if let Some(handles) = self.event_workers.remove(plugin_id) {
             for handle in handles {
@@ -161,10 +172,15 @@ impl PluginTcpActor {
     }
 
     fn close_handle(&mut self, handle: u64) {
-        let _ = self.conn_map.lock().unwrap().remove(&handle);
-        let _ = self.close_map.lock().unwrap().remove(&handle);
-        let _ = self.read_buf_map.lock().unwrap().remove(&handle);
-        let buf_len = self.handle_read_bytes.lock().unwrap().remove(&handle).unwrap_or(0);
+        // A connection that goes away must not linger in a listener's accept
+        // queue: the plugin would later accept a dead socket.
+        for listener in self.listeners.values_mut() {
+            listener.pending_accepts.retain(|queued| *queued != handle);
+        }
+        let _ = lock(&self.conn_map).remove(&handle);
+        let _ = lock(&self.close_map).remove(&handle);
+        let _ = lock(&self.read_buf_map).remove(&handle);
+        let buf_len = lock(&self.handle_read_bytes).remove(&handle).unwrap_or(0);
         let plugin_id = self.handle_owner.remove(&handle);
         if let Some(conn) = self.connections.remove(&handle) {
             if let Some(ref pid) = plugin_id {
@@ -173,7 +189,7 @@ impl PluginTcpActor {
                     if *cnt == 0 { self.plugin_connections.remove(pid); }
                 }
                 if buf_len > 0 {
-                    let mut prb = self.plugin_read_bytes.lock().unwrap();
+                    let mut prb = lock(&self.plugin_read_bytes);
                     if let Some(total) = prb.get_mut(pid) {
                         *total = total.saturating_sub(buf_len);
                         if *total == 0 { prb.remove(pid); }
@@ -317,6 +333,39 @@ impl PluginTcpActor {
                                     if matches!(outcome, PushOutcome::Overflow { .. }) {
                                         warn!(%conn_handle, %pid, "quota error lifecycle event overflowed");
                                     }
+                                    // Close the just-accepted socket and drop
+                                    // the data sender; leaving either alive
+                                    // leaks a live connection and its task
+                                    // while the plugin counts it as refused.
+                                    let _ = close_tx.send(());
+                                    drop(data_tx);
+                                    let _ = plugin_id_tx.send(String::new());
+                                    continue;
+                                }
+                                let accept_queue_full = self
+                                    .listeners
+                                    .get(&listener_handle)
+                                    .map(|listener| {
+                                        listener.pending_accepts.len()
+                                            >= MAX_PENDING_ACCEPTS_PER_LISTENER
+                                    })
+                                    .unwrap_or(false);
+                                if accept_queue_full {
+                                    // The plugin never accepts; do not let the
+                                    // queue (and its sockets) grow without bound.
+                                    warn!(%conn_handle, %pid, "listener accept queue full, dropping inbound connection");
+                                    let _ = self.emit_event(
+                                        pid,
+                                        "tcp:error",
+                                        serde_json::json!({
+                                            "handle": conn_handle,
+                                            "plugin_id": pid,
+                                            "error": format!(
+                                                "accept queue full ({MAX_PENDING_ACCEPTS_PER_LISTENER}) for listener {listener_handle}"
+                                            ),
+                                        }),
+                                    );
+                                    let _ = close_tx.send(());
                                     let _ = plugin_id_tx.send(String::new());
                                     continue;
                                 }
@@ -327,7 +376,7 @@ impl PluginTcpActor {
                                     close_tx: Some(close_tx),
                                 });
                                 // Register in shared maps for send/close
-                                self.conn_map.lock().unwrap().insert(conn_handle, data_tx);
+                                lock(&self.conn_map).insert(conn_handle, data_tx);
                                 // Push to pending_accepts for the plugin to accept()
                                 if let Some(listener) = self.listeners.get_mut(&listener_handle) {
                                     listener.pending_accepts.push(conn_handle);
@@ -390,9 +439,9 @@ impl PluginTcpActor {
                             } else {
                                 // Plugin was removed while connecting — clean up maps
                                 // that tcp_connect may have registered.
-                                self.conn_map.lock().unwrap().remove(&handle);
-                                self.read_buf_map.lock().unwrap().remove(&handle);
-                                self.handle_read_bytes.lock().unwrap().remove(&handle);
+                                lock(&self.conn_map).remove(&handle);
+                                lock(&self.read_buf_map).remove(&handle);
+                                lock(&self.handle_read_bytes).remove(&handle);
                             }
                         }
                     }
@@ -412,7 +461,7 @@ impl PluginTcpActor {
 
     async fn handle_command(&mut self, cmd: PluginTcpCommand) {
         match cmd {
-                PluginTcpCommand::Connect { plugin_id, addr, reply } => {
+                PluginTcpCommand::Connect { plugin_id, addr, allow_private, reply } => {
                     if self.count_plugin_connections(&plugin_id) >= MAX_CONNECTIONS_PER_PLUGIN {
                         let _ = reply.send(Err(format!("plugin '{plugin_id}' connection quota exceeded ({MAX_CONNECTIONS_PER_PLUGIN})")));
                         return;
@@ -438,7 +487,7 @@ impl PluginTcpActor {
                     // block the actor loop.
                     tokio::spawn(async move {
                         let result = tcp_connect(
-                            &addr_clone, handle, pid.clone(), cm, rbm, hrb, itx, prb, event_channel,
+                            &addr_clone, allow_private, handle, pid.clone(), cm, rbm, hrb, itx, prb, event_channel,
                         ).await;
                         let _ = itx_for_result.send(PluginTcpInternal::ConnectCompleted {
                             handle,
@@ -486,7 +535,7 @@ impl PluginTcpActor {
                     // close the handle — close_handle needs &mut self while the
                     // guard borrows self.conn_map (E0502).
                     let send_result = {
-                        let map = self.conn_map.lock().unwrap();
+                        let map = lock(&self.conn_map);
                         match map.get(&handle) {
                             Some(tx) => tx.try_send(bytes).map_err(|e| e.to_string()),
                             None => Err("unknown handle".to_string()),
@@ -535,7 +584,7 @@ impl PluginTcpActor {
                     let result = if let Err(e) = self.check_owner(handle, &plugin_id) {
                         Err(e)
                     } else {
-                        let map = self.read_buf_map.lock().unwrap();
+                        let map = lock(&self.read_buf_map);
                         if let Some(buf) = map.get(&handle) {
                             if buf.is_empty() {
                                 Ok(None)
@@ -543,17 +592,17 @@ impl PluginTcpActor {
                                 let len = (max_bytes as usize).min(buf.len());
                                 let data = buf[..len].to_vec();
                                 drop(map);
-                                if let Some(b) = self.read_buf_map.lock().unwrap().get_mut(&handle) {
+                                if let Some(b) = lock(&self.read_buf_map).get_mut(&handle) {
                                     b.drain(..len);
                                 }
                                 // Update per-handle and per-plugin read byte tracking
-                                let mut hrb = self.handle_read_bytes.lock().unwrap();
+                                let mut hrb = lock(&self.handle_read_bytes);
                                 if let Some(v) = hrb.get_mut(&handle) {
                                     *v = v.saturating_sub(len);
                                     if *v == 0 { hrb.remove(&handle); }
                                 }
                                 drop(hrb);
-                                let mut prb = self.plugin_read_bytes.lock().unwrap();
+                                let mut prb = lock(&self.plugin_read_bytes);
                                 if let Some(total) = prb.get_mut(&plugin_id) {
                                     *total = total.saturating_sub(len);
                                     if *total == 0 { prb.remove(&plugin_id); }
@@ -582,7 +631,7 @@ impl PluginTcpActor {
                     let _ = reply.send(Ok(()));
                 }
                 PluginTcpCommand::Stats { reply } => {
-                    let prb = self.plugin_read_bytes.lock().unwrap();
+                    let prb = lock(&self.plugin_read_bytes);
                     let mut plugins = serde_json::Map::new();
                     for (plugin_id, channel) in &self.event_channels {
                         plugins.insert(

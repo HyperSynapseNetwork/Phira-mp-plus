@@ -1,8 +1,11 @@
-//! Node key management for plugin crypto host API.
+//! Symmetric node MAC for the plugin crypto host API.
 //!
-//! The node key pair is derived from HSN_SECRET_KEY at startup.
-//! The private key material never leaves the host process — plugins
-//! only receive public key and signature results.
+//! This is **not** a public-key signature scheme. The key is derived from
+//! HSN_SECRET_KEY at startup, the secret never leaves the host process, and
+//! `public_key` is only a SHA-256 fingerprint of the MAC key so plugins can
+//! identify *which* node produced a tag. Anyone who learns the fingerprint
+//! still cannot forge a tag, and tags can only be verified by a holder of the
+//! same secret (i.e. this node).
 //!
 //! HMAC-SHA256 is implemented using pure sha2 (no external hmac crate)
 //! to avoid adding a direct dependency.
@@ -39,12 +42,14 @@ fn hmac_sha256(key: &[u8], data: &[u8]) -> Vec<u8> {
     outer.finalize().to_vec()
 }
 
-/// Node key pair wrapping an HMAC-SHA256 signing key.
-/// In production, this should be replaced with an Ed25519 key pair.
+/// Node MAC key with a non-secret fingerprint.
+///
+/// Name kept for API compatibility; the primitive is symmetric HMAC-SHA256,
+/// not an asymmetric signature.
 pub struct NodeKey {
-    /// Derived signing key (32 bytes).
+    /// Derived MAC key (32 bytes), never exposed.
     signing_key: Vec<u8>,
-    /// Public key identifier (SHA-256 of the signing key).
+    /// Fingerprint (SHA-256) of the MAC key. Not a verification key.
     pub public_key: Vec<u8>,
 }
 
@@ -65,18 +70,33 @@ impl NodeKey {
         Self { signing_key, public_key }
     }
 
-    /// Sign data using HMAC-SHA256 with the node's signing key.
+    /// Produce the node's HMAC-SHA256 tag for `payload`.
     pub fn sign(&self, payload: &[u8]) -> Vec<u8> {
         hmac_sha256(&self.signing_key, payload)
     }
 
-    /// Verify a signature against a given public key and payload.
-    pub fn verify(pubkey: &[u8], payload: &[u8], signature: &[u8]) -> bool {
-        let expected = hmac_sha256(pubkey, payload);
-        // Constant-time comparison to prevent timing attacks
-        expected.len() == signature.len()
-            && expected.iter().zip(signature).fold(0u8, |acc, (a, b)| acc | (a ^ b)) == 0
+    /// Verify a tag that this node produced. Only the node holds the MAC key,
+    /// so this is the only verification path that can succeed.
+    pub fn verify_node_mac(&self, payload: &[u8], signature: &[u8]) -> bool {
+        constant_time_eq(&hmac_sha256(&self.signing_key, payload), signature)
     }
+
+    /// Verify a tag against a known symmetric key. `key` must be the actual
+    /// MAC key, not a fingerprint (`public_key` cannot verify anything).
+    /// Kept for callers that share an HMAC key out of band.
+    pub fn verify(key: &[u8], payload: &[u8], signature: &[u8]) -> bool {
+        constant_time_eq(&hmac_sha256(key, payload), signature)
+    }
+}
+
+/// Constant-time byte comparison to prevent timing attacks.
+fn constant_time_eq(expected: &[u8], actual: &[u8]) -> bool {
+    expected.len() == actual.len()
+        && expected
+            .iter()
+            .zip(actual)
+            .fold(0u8, |acc, (a, b)| acc | (a ^ b))
+            == 0
 }
 
 /// Compute SHA-256 hash.
@@ -91,12 +111,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn sign_and_verify_roundtrip() {
+    fn node_mac_roundtrip_and_tamper_detection() {
         let key = NodeKey::from_secret(b"test-secret-key-32-bytes-long!!");
         let payload = b"hello world";
-        let sig = key.sign(payload);
-        assert!(NodeKey::verify(&key.signing_key, payload, &sig));
-        assert!(!NodeKey::verify(&key.signing_key, b"tampered", &sig));
+        let tag = key.sign(payload);
+        assert!(key.verify_node_mac(payload, &tag));
+        assert!(!key.verify_node_mac(b"tampered", &tag));
+        // The public fingerprint is not a verification key.
+        assert!(!NodeKey::verify(&key.public_key, payload, &tag));
     }
 
     #[test]

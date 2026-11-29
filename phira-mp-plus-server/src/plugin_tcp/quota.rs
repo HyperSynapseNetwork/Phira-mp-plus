@@ -41,3 +41,11 @@ pub(crate) const MAX_LIFECYCLE_RESERVED_BYTES: usize = 256 * 1024; // 256 KiB
 /// A token bucket of this size allows full-burst reads; sustained throughput
 /// is throttled to this rate (P1: per-connection rate).
 pub(crate) const MAX_RATE_BYTES_PER_SEC: usize = 5 * 1024 * 1024; // 5 MiB/s
+
+/// Maximum payload a plugin may hand to `phira_tcp::send` in one call.
+pub(crate) const MAX_SEND_BYTES: usize = 1024 * 1024; // 1 MiB
+
+/// Maximum accepted-but-not-yet-accepted connections queued per listener.
+/// Without a cap a plugin that never calls `accept()` grows the queue (with a
+/// registered socket per entry) for as long as peers keep connecting.
+pub(crate) const MAX_PENDING_ACCEPTS_PER_LISTENER: usize = 256;

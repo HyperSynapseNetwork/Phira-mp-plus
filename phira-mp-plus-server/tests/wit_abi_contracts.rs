@@ -652,11 +652,18 @@ fn required_capability_maps_state_read() {
 }
 
 #[test]
-fn required_capability_returns_none_for_unrecognized() {
+fn required_capability_fails_closed_for_unrecognized() {
+    // Unknown methods must not become public by omission: the fallback is
+    // state.read, while privileged prefixes keep their stronger grant.
     assert_eq!(
         wasm_host_helpers::required_capability("nonexistent.method"),
-        None
+        Some("state.read")
     );
+    assert_eq!(
+        wasm_host_helpers::required_capability("admin.unknown"),
+        Some("admin")
+    );
+    assert_eq!(wasm_host_helpers::required_capability("uuid.v4"), None);
 }
 
 #[cfg(feature = "wit-bindgen")]
