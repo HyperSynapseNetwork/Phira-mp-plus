@@ -87,7 +87,7 @@ impl SlidingWindowRateLimiter {
             }
         }
 
-        let timestamps = shard.buckets.entry(key.to_string()).or_insert_with(Vec::new);
+        let timestamps = shard.buckets.entry(key.to_string()).or_default();
         timestamps.retain(|t| now.duration_since(*t) < window);
         if timestamps.len() >= max_count {
             false
