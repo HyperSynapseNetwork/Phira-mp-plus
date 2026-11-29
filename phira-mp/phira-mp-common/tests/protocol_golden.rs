@@ -29,6 +29,7 @@
 //!   enum                     -> 1 byte u8 discriminant (variant index)
 
 use phira_mp_common::*;
+use serde_json::Value;
 use std::collections::HashMap;
 use std::sync::Arc;
 

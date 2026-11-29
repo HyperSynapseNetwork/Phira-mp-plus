@@ -586,6 +586,42 @@ struct GateEntry {
     /// 非状态事件（Chat/遥测/系统消息）或镜像不可用——cutover 不适用于它们，
     /// 一律发送（快照点之后的事件绝不误删，audit §7.5）。
     room_seq: Option<u64>,
+    /// Keeps the global pending-event/byte gauges balanced on every removal
+    /// path (pop, clear, cutover, gate drop) via Drop.
+    #[allow(dead_code)]
+    _gauge: PendingGauge,
+}
+
+/// Increments the process-wide auth-barrier gauges on creation and decrements
+/// them on drop, so concurrent gates cannot clobber each other with `store`.
+#[derive(Debug)]
+struct PendingGauge {
+    bytes: u64,
+}
+
+impl PendingGauge {
+    fn new(bytes: usize) -> Self {
+        let trace = ProtocolTrace::get();
+        trace
+            .auth_barrier_pending_events
+            .fetch_add(1, Ordering::Relaxed);
+        trace
+            .auth_barrier_pending_bytes
+            .fetch_add(bytes as u64, Ordering::Relaxed);
+        Self { bytes: bytes as u64 }
+    }
+}
+
+impl Drop for PendingGauge {
+    fn drop(&mut self) {
+        let trace = ProtocolTrace::get();
+        trace
+            .auth_barrier_pending_events
+            .fetch_sub(1, Ordering::Relaxed);
+        trace
+            .auth_barrier_pending_bytes
+            .fetch_sub(self.bytes, Ordering::Relaxed);
+    }
 }
 
 /// `activate` 的结果。`Err` 分支即“排空期间发生发送错误”——屏障已重置为
@@ -922,7 +958,6 @@ impl SessionOutboundGate {
                             size,
                             "outbound gate control overflow; session will fail-closed"
                         );
-                        Self::store_pending_gauges(pending);
                         return;
                     }
                 }
@@ -933,23 +968,9 @@ impl SessionOutboundGate {
             seq,
             class,
             room_seq: entry_room_seq,
+            _gauge: PendingGauge::new(size),
         });
         pending.bytes += size;
-        // PMP44 P1 §33: 每次入队/丢弃后更新认证屏障 gauge（事件数 / 字节粗估），
-        // 提供预认证缓冲的实时观测视图。
-        Self::store_pending_gauges(pending);
-    }
-
-    /// PMP44 P1 §33: 将认证屏障当前缓冲状态写入 gauge 计数器。在 `push_bounded`
-    /// 每次入队/丢弃后、`activate` 排空后调用。
-    fn store_pending_gauges(pending: &GatePending) {
-        let trace = ProtocolTrace::get();
-        trace
-            .auth_barrier_pending_events
-            .store(pending.events.len() as u64, Ordering::Relaxed);
-        trace
-            .auth_barrier_pending_bytes
-            .store(pending.bytes as u64, Ordering::Relaxed);
     }
 
     /// Queue (pre-activation) or forward (post-activation). Returns `Err` only
@@ -1036,7 +1057,6 @@ impl SessionOutboundGate {
             self.activated.store(false, Ordering::SeqCst);
             pending.events.clear();
             pending.bytes = 0;
-            Self::store_pending_gauges(&pending);
             return Err(anyhow!("outbound gate control overflow; fail-closed"));
         }
         self.activated.store(true, Ordering::SeqCst);
@@ -1089,15 +1109,13 @@ impl SessionOutboundGate {
                 pending.events.clear();
                 pending.bytes = 0;
                 // PMP44 P1 §33: fail-closed 后缓冲已清空，更新 gauge。
-                Self::store_pending_gauges(&pending);
-                return Err(anyhow!("outbound gate drain failed; fail-closed"));
+                    return Err(anyhow!("outbound gate drain failed; fail-closed"));
             }
         }
         // 排空完成，缓冲为空；发送路径未逐条扣减 `bytes`，这里归零避免 gauge
         // 报出陈旧字节数。
         pending.bytes = 0;
         // PMP44 P1 §33: 排空后缓冲为空，更新 gauge（0 / 0）。
-        Self::store_pending_gauges(&pending);
         Ok(ActivationOutcome::Complete)
     }
 
