@@ -313,7 +313,10 @@ impl EventBus {
 
     pub fn new_with_trace(capacity: usize, trace_capacity: usize) -> Self {
         let channel_capacity = capacity.max(16);
-        let trace_capacity = trace_capacity.clamp(1, DEFAULT_MAX_EVENT_TRACE.max(trace_capacity));
+        // Hard cap: the old upper bound was `max(DEFAULT, requested)`, which
+        // can never clamp anything and let a caller allocate an unbounded
+        // trace ring.
+        let trace_capacity = trace_capacity.clamp(1, DEFAULT_MAX_EVENT_TRACE);
         let (tx, _) = broadcast::channel(channel_capacity);
         Self {
             tx,
@@ -504,5 +507,21 @@ mod tests {
         assert_eq!(stats.trace_capacity, 2);
         assert_eq!(stats.recent.len(), 2);
         assert_eq!(stats.recent[0].kind, "custom");
+    }
+}
+
+#[cfg(test)]
+mod trace_capacity_tests {
+    use super::EventBus;
+
+    #[test]
+    fn trace_capacity_is_capped() {
+        let bus = EventBus::new_with_trace(16, usize::MAX);
+        assert!(
+            bus.stats(1).trace_capacity <= crate::runtime_diagnostics::EVENT_TRACE_WINDOW,
+            "requested capacity must be clamped to the hard maximum"
+        );
+        let small = EventBus::new_with_trace(16, 0);
+        assert_eq!(small.stats(1).trace_capacity, 1);
     }
 }

@@ -27,7 +27,119 @@ static LAST_APPLIED_TAG: std::sync::Mutex<Option<String>> = std::sync::Mutex::ne
 /// 更新替换成功后当前进程的退出码。非零以触发 systemd `Restart=on-failure`
 /// 重启（二进制已替换，重启即运行新版本）；Docker `restart: unless-stopped`
 /// 无视退出码都会重启容器；直接运行场景由新 spawn 的进程完成接管。
-const EXIT_CODE_RESTART: i32 = 10;
+pub const RESTART_EXIT_CODE: i32 = 10;
+
+/// Set when an update has replaced the binary and the process should finish
+/// the shared graceful-shutdown pipeline, then exit with `RESTART_EXIT_CODE`.
+static RESTART_REQUESTED: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+/// True once `apply` has replaced the executable and asked for a restart.
+pub fn restart_requested() -> bool {
+    RESTART_REQUESTED.load(std::sync::atomic::Ordering::SeqCst)
+}
+
+/// Process-wide single-flight guard: concurrent `update apply` calls (CLI,
+/// scheduled runner, plugin) must not download/replace the binary twice.
+static APPLY_IN_FLIGHT: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+struct ApplyFlightGuard;
+
+impl ApplyFlightGuard {
+    fn acquire() -> Option<Self> {
+        APPLY_IN_FLIGHT
+            .compare_exchange(
+                false,
+                true,
+                std::sync::atomic::Ordering::AcqRel,
+                std::sync::atomic::Ordering::Acquire,
+            )
+            .ok()
+            .map(|_| Self)
+    }
+}
+
+impl Drop for ApplyFlightGuard {
+    fn drop(&mut self) {
+        APPLY_IN_FLIGHT.store(false, std::sync::atomic::Ordering::Release);
+    }
+}
+
+const MAX_UPDATE_BYTES: u64 = 128 * 1024 * 1024;
+
+/// Release asset names must be plain file names: reject path separators,
+/// `..`, and anything outside the safe alphabet before they reach a path.
+fn sanitize_asset_name(name: &str) -> Option<&str> {
+    if name.is_empty()
+        || name == "."
+        || name == ".."
+        || !name
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '.' | '_' | '-'))
+    {
+        return None;
+    }
+    Some(name)
+}
+
+/// Docker/systemd/read-only deployments cannot safely replace a running
+/// binary in place; `apply` reports this instead of corrupting the container
+/// layer or failing halfway through.
+fn self_replace_blocked_reason() -> Option<&'static str> {
+    if std::path::Path::new("/.dockerenv").exists()
+        || std::env::var_os("container").is_some()
+        || std::env::var_os("CONTAINER").is_some()
+    {
+        return Some("running inside a container");
+    }
+    if std::env::var_os("INVOCATION_ID").is_some() || std::env::var_os("JOURNAL_STREAM").is_some()
+    {
+        return Some("running under systemd");
+    }
+    let exe = std::env::current_exe().ok()?;
+    let dir = exe.parent()?;
+    let readonly = std::fs::metadata(&exe)
+        .map(|meta| meta.permissions().readonly())
+        .unwrap_or(true)
+        && std::fs::metadata(dir)
+            .map(|meta| meta.permissions().readonly())
+            .unwrap_or(true);
+    if readonly {
+        return Some("executable or its directory is read-only");
+    }
+    None
+}
+
+/// Shared HTTP client policy: HTTPS only, TLS 1.2+, and redirects limited to
+/// GitHub release hosts so a compromised/malicious redirect cannot send the
+/// updater to an arbitrary origin.
+fn release_http_client(timeout_secs: u64) -> Result<reqwest::Client> {
+    let client = reqwest::Client::builder()
+        .connect_timeout(Duration::from_secs(15))
+        .timeout(Duration::from_secs(timeout_secs))
+        .https_only(true)
+        .min_tls_version(reqwest::tls::Version::TLS_1_2)
+        .redirect(reqwest::redirect::Policy::custom(|attempt| {
+            let allowed_host = attempt
+                .url()
+                .host_str()
+                .map(|host| {
+                    host.eq_ignore_ascii_case("github.com")
+                        || host.ends_with(".github.com")
+                        || host.eq_ignore_ascii_case("objects.githubusercontent.com")
+                        || host.ends_with(".githubusercontent.com")
+                })
+                .unwrap_or(false);
+            if !allowed_host || attempt.previous().len() >= 5 {
+                attempt.stop()
+            } else {
+                attempt.follow()
+            }
+        }))
+        .build()?;
+    Ok(client)
+}
 
 /// 更新完成标记文件：替换二进制后写入目标版本号；新进程启动时据此输出
 /// "更新完成"一次性提示（校验一致后删除）。
@@ -221,10 +333,7 @@ async fn expected_asset_sha256(assets: &[ReleaseAsset], asset_name: &str) -> Res
         .iter()
         .find(|asset| asset.name.eq_ignore_ascii_case("SHA256SUMS") || asset.name.eq_ignore_ascii_case("SHA256SUMS.txt"))
         .ok_or_else(|| anyhow!("Release 缺少 SHA256SUMS，拒绝自动更新"))?;
-    let client = reqwest::Client::builder()
-        .connect_timeout(Duration::from_secs(15))
-        .timeout(Duration::from_secs(60))
-        .build()?;
+    let client = release_http_client(60)?;
     let mut resp = client
         .get(&manifest.download_url)
         .header(
@@ -269,10 +378,7 @@ fn checksum_for_asset(text: &str, asset_name: &str) -> Option<String> {
 /// Stream an asset into a persistent `.part` file. Interrupted downloads are
 /// resumed with Range; servers that ignore Range safely restart from byte 0.
 async fn download_asset_to_part(download_url: &str, part_path: &std::path::Path) -> Result<()> {
-    let client = reqwest::Client::builder()
-        .connect_timeout(Duration::from_secs(15))
-        .timeout(Duration::from_secs(600))
-        .build()?;
+    let client = release_http_client(600)?;
     let mut last_error = None;
     for attempt in 0..3u64 {
         let existing = std::fs::metadata(part_path).map(|meta| meta.len()).unwrap_or(0);
@@ -287,7 +393,21 @@ async fn download_asset_to_part(download_url: &str, part_path: &std::path::Path)
         }
         match request.send().await {
             Ok(mut response) if response.status().is_success() => {
-                let resumed = existing > 0 && response.status() == reqwest::StatusCode::PARTIAL_CONTENT;
+                // Only resume when the server confirms the requested offset;
+                // a 206 with a different range start would silently splice two
+                // unrelated byte ranges into the artifact.
+                let resumed = existing > 0
+                    && response.status() == reqwest::StatusCode::PARTIAL_CONTENT
+                    && response
+                        .headers()
+                        .get(reqwest::header::CONTENT_RANGE)
+                        .and_then(|value| value.to_str().ok())
+                        .map(|value| {
+                            value
+                                .trim_start()
+                                .starts_with(&format!("bytes {existing}-"))
+                        })
+                        .unwrap_or(false);
                 let stream_result: Result<()> = async {
                     let mut file = std::fs::OpenOptions::new()
                         .create(true)
@@ -297,8 +417,14 @@ async fn download_asset_to_part(download_url: &str, part_path: &std::path::Path)
                         .open(part_path)?;
                     let mut wrote = 0u64;
                     while let Some(chunk) = response.chunk().await? {
-                        file.write_all(&chunk)?;
                         wrote += chunk.len() as u64;
+                        if existing + wrote > MAX_UPDATE_BYTES {
+                            bail!(
+                                "更新包超过 {} MiB 上限，拒绝下载",
+                                MAX_UPDATE_BYTES / (1024 * 1024)
+                            );
+                        }
+                        file.write_all(&chunk)?;
                     }
                     file.sync_all()?;
                     let final_size = std::fs::metadata(part_path)?.len();
@@ -386,6 +512,15 @@ fn replace_executable(tmp_path: &str, target: &std::path::Path) -> Result<()> {
 /// - 下载匹配平台的资产 → 写到 `data/update/` → 替换当前可执行文件 →
 ///   以相同参数 spawn 新进程接管。
 pub async fn apply(state: &Arc<PlusServerState>, force: bool) -> Result<String> {
+    // Single-flight: a scheduled runner, a CLI command and a plugin call can
+    // all trigger an update; only one may download/replace at a time.
+    let _flight = ApplyFlightGuard::acquire()
+        .ok_or_else(|| anyhow!("已有更新任务在进行中，请稍后再试"))?;
+    if let Some(reason) = self_replace_blocked_reason() {
+        return Ok(format!(
+            "检测到当前部署方式（{reason}）不支持自替换；请通过镜像/包管理器更新"
+        ));
+    }
     let repo = state.live_config.read().await.auto_update.github_repo.clone();
     let info = check(&repo).await?;
     if !info.update_available {
@@ -427,14 +562,22 @@ pub async fn apply(state: &Arc<PlusServerState>, force: bool) -> Result<String> 
         }
     }
 
+    // Defense in depth: never replace the binary with an older or equal
+    // version even if the release API/mirror is compromised.
+    if !info.update_available || !is_newer_tag(&info.release_tag, &format!("v{}", info.current_version)) {
+        bail!("拒绝降级/重复更新：当前 v{}，目标 {}", info.current_version, info.release_tag);
+    }
+
     let asset = pick_asset(&info.assets)
         .ok_or_else(|| anyhow!("未找到匹配当前平台的发布资产"))?;
+    let asset_name = sanitize_asset_name(&asset.name)
+        .ok_or_else(|| anyhow!("发布资产名包含非法字符: {}", asset.name))?;
 
     std::fs::create_dir_all("data/update")
         .map_err(|e| anyhow!("创建 data/update 失败: {e}"))?;
-    let tmp_path = format!("data/update/{}", asset.name);
+    let tmp_path = format!("data/update/{asset_name}");
     let part_path = format!("{tmp_path}.part");
-    let expected_sha256 = expected_asset_sha256(&info.assets, &asset.name).await?;
+    let expected_sha256 = expected_asset_sha256(&info.assets, asset_name).await?;
     download_asset_to_part(&asset.download_url, std::path::Path::new(&part_path)).await?;
     if let Err(error) = verify_file_sha256(std::path::Path::new(&part_path), &expected_sha256) {
         let _ = std::fs::remove_file(&part_path);
@@ -462,56 +605,19 @@ pub async fn apply(state: &Arc<PlusServerState>, force: bool) -> Result<String> 
 
     *LAST_APPLIED_TAG.lock().unwrap_or_else(|e| e.into_inner()) = Some(info.release_tag.clone());
 
-    // 以相同参数 spawn 新进程接管，然后让当前（旧）进程退出以释放监听端口。
-    // - 直接运行：新进程（已替换的二进制）成功 bind 后接管服务。
-    // - systemd/Docker：非零退出码触发服务管理器重启（二进制已替换）。
-    // 新进程启动时若端口尚未释放（旧进程刚退出），listener 绑定处有短暂重试。
-    let args: Vec<String> = std::env::args().skip(1).collect();
-    // stdin 重开到 /dev/tty：让重启进程继续附着同一终端，管理控制台可用。
-    // 无控制终端（systemd/后台运行）时回退 /dev/null（控制台读 EOF 退出，服务照常）。
-    // PMP_RESTARTED 标记让新进程跳过交互提示（如低兼容终端确认）。
-    let stdin = std::fs::File::open("/dev/tty")
-        .unwrap_or_else(|_| std::fs::File::open("/dev/null").expect("open /dev/null"));
-    let spawn_ok = match std::process::Command::new(&current_exe)
-        .args(&args)
-        .env("PMP_RESTARTED", "1")
-        .stdin(stdin)
-        // stdout/stderr 默认继承，日志续传。
-        .spawn()
-    {
-        Ok(_child) => true,
-        Err(e) => {
-            warn!(target: "auto_update", "启动新版本进程失败: {e}");
-            false
-        }
-    };
-
-    if spawn_ok {
-        info!(
-            target: "auto_update",
-            "更新完成（v{} → {}），已启动新版本进程，旧进程退出以完成接管",
-            info.current_version,
-            info.latest_version
-        );
-        // 硬退出前向 stdout 直接打印完成确认并 flush：CLI（apply/force）与
-        // 预约执行器都会在返回值打印前退出，tracing 若只写文件则终端无提示，
-        // 必须显式输出（println! 在 exit 下不保证 flush，需手动 flush）。
-        {
-            use std::io::Write;
-            let _ = writeln!(
-                std::io::stdout(),
-                "  ✓ 更新完成（v{} → {}），正在重启接管",
-                info.current_version,
-                info.latest_version
-            );
-            let _ = std::io::stdout().flush();
-            let _ = std::io::stderr().flush();
-        }
-        std::process::exit(EXIT_CODE_RESTART);
-    }
+    // Hand off to the shared graceful-shutdown pipeline instead of spawning a
+    // second process while the old one still owns the listener. The caller
+    // returns, main drains sessions/WAL, then exits with RESTART_EXIT_CODE so
+    // systemd/Docker restarts the already-replaced binary.
+    RESTART_REQUESTED.store(true, std::sync::atomic::Ordering::SeqCst);
+    state
+        .shutting_down
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    state.shutdown.notify_waiters();
+    state.shutdown.notify_one();
 
     Ok(format!(
-        "更新完成（v{} → {}），但启动新进程失败，请手动重启服务",
+        "更新完成（v{} → {}），正在优雅停机以切换到新版本",
         info.current_version, info.latest_version
     ))
 }
@@ -726,5 +832,26 @@ mod tests {
             Some(hash.to_ascii_lowercase())
         );
         assert_eq!(checksum_for_asset(&manifest, "pmp-linux"), None);
+    }
+
+    #[test]
+    fn asset_names_must_be_plain_file_names() {
+        for bad in ["", ".", "..", "../evil", "a/b", "a b", "x;y", "naïve"] {
+            assert_eq!(super::sanitize_asset_name(bad), None, "{bad:?}");
+        }
+        for good in [
+            "phira-mp-plus-server-linux-musl",
+            "pmp.v1.2.3_linux",
+            "SHA256SUMS",
+        ] {
+            assert_eq!(super::sanitize_asset_name(good), Some(good));
+        }
+    }
+
+    #[test]
+    fn downgrade_and_equal_versions_are_rejected() {
+        assert!(super::is_newer_tag("v1.0.2", "v1.0.1"));
+        assert!(!super::is_newer_tag("v1.0.1", "v1.0.1"));
+        assert!(!super::is_newer_tag("v1.0.0", "v1.0.1"));
     }
 }

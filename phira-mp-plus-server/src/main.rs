@@ -11,8 +11,6 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::sync::mpsc;
-#[cfg(feature = "sentry")]
-use tracing::debug;
 use tracing::{info, warn};
 
 #[derive(Parser, Debug)]
@@ -125,7 +123,8 @@ async fn main() -> Result<()> {
     let (cmd_tx, cmd_rx) = optional_channel(cli_enabled);
     let (out_tx, out_rx) = optional_channel(cli_enabled);
     let (log_tx, log_rx) = optional_channel(cli_enabled);
-    let _log_guard = phira_mp_plus_server::logging::init(&args.log_file, log_tx)?;
+    let _log_guard =
+        phira_mp_plus_server::logging::init(&args.log_file, log_tx, config.sentry_dsn.clone())?;
     config_load.report(&args.config);
 
     // 日志保留清理：启动时清一次，之后每天清一次（`log_retention_days`，默认 7 天；
@@ -170,31 +169,8 @@ async fn main() -> Result<()> {
         config.compatibility.protocol_hack_delay_ms,
     );
 
-    // Sentry error monitoring (SENTRY_DSN env var or config).
-    // Only compiled with the `sentry` feature (Release builds omit it).
-    #[cfg(feature = "sentry")]
-    let _sentry_guard = if let Some(dsn) = &config.sentry_dsn {
-        let dsn = dsn.trim();
-        if !dsn.is_empty() {
-            let guard = {
-                let mut opts = sentry::ClientOptions::default();
-                opts.release = sentry::release_name!();
-                opts.send_default_pii = true;
-                sentry::init((dsn.to_string(), opts))
-            };
-            // tracing integration is built-in with sentry (via tracing feature flag)
-            info!("sentry error monitoring enabled");
-            Some(guard)
-        } else {
-            debug!("sentry DSN empty, monitoring disabled");
-            None
-        }
-    } else {
-        debug!("sentry DSN not configured, monitoring disabled");
-        None
-    };
-    #[cfg(not(feature = "sentry"))]
-    let _sentry_guard = ();
+    // Sentry is initialised inside `logging::init` so its tracing layer is
+    // registered before the subscriber is built (SENTRY_DSN overrides config).
 
     let server = match PlusServer::new(config).await {
         Ok(server) => server,
@@ -367,6 +343,15 @@ async fn main() -> Result<()> {
             }
         }
     }
+
+    // A second Ctrl+C during draining must not silently hang: exit
+    // immediately so an operator can always stop the process.
+    let force_exit = tokio::spawn(async {
+        if tokio::signal::ctrl_c().await.is_ok() {
+            eprintln!("\n收到第二次 SIGINT，强制退出（可能丢失未刷盘数据）");
+            std::process::exit(130);
+        }
+    });
 
     phira_mp_plus_server::supervisor_actor::begin_shutdown();
     server
@@ -592,6 +577,18 @@ async fn main() -> Result<()> {
     info!(stopped_tasks = stopped, "background tasks stopped");
 
     drop(console_handle);
+    force_exit.abort();
+
+    // An auto-update replaced the binary and asked for a restart: use the
+    // documented non-zero code so systemd (`Restart=on-failure`) and Docker
+    // restart into the new binary. Sessions/WAL were drained above.
+    if phira_mp_plus_server::auto_update::restart_requested() {
+        use std::io::Write;
+        let _ = std::io::stdout().flush();
+        let _ = std::io::stderr().flush();
+        info!("restarting to apply the downloaded update");
+        std::process::exit(phira_mp_plus_server::auto_update::RESTART_EXIT_CODE);
+    }
 
     if persistence_ok {
         info!("server stopped gracefully");
@@ -706,12 +703,12 @@ http_port: 12347
 # max_pending_auth: 256
 
 # SIGTERM/Ctrl+C 后的总关闭时限（秒）
-# graceful_shutdown_timeout_secs: 15
+# graceful_shutdown_timeout_secs: 20
 
 # ---- 认证 / Phira API ----
 
 # Phira API 端点（必须正确配置）
-phira_api_endpoint: "https://phira.5wyx.com"
+phira_api_endpoint: "https://phira.5wyxi.com"
 
 # 游戏内管理员 Phira ID
 # admin_phira_ids: []

@@ -208,42 +208,138 @@ impl LogRateLimiter {
 
 // ── Sensitive Data Filter Layer ──
 
-/// Patterns to redact: (lookup, replacement).
-/// Uses simple substring search and replacement (no regex dependency).
-const SENSITIVE_REDACTIONS: &[(&str, &str)] = &[
+/// A secret-bearing key and the text substituted for the whole `key=value` run.
+struct SecretPattern {
+    key: &'static str,
+    replacement: &'static str,
+    /// Header-style values run to end of line; query-style values stop at the
+    /// first delimiter.
+    line_value: bool,
+}
+
+const SENSITIVE_REDACTIONS: &[SecretPattern] = &[
     // Query-param style
-    ("token=", "token=[REDACTED]"),
-    ("password=", "password=[REDACTED]"),
-    ("admin_token=", "admin_token=[REDACTED]"),
-    ("access_token=", "access_token=[REDACTED]"),
-    ("refresh_token=", "refresh_token=[REDACTED]"),
+    SecretPattern { key: "token=", replacement: "token=[REDACTED]", line_value: false },
+    SecretPattern { key: "password=", replacement: "password=[REDACTED]", line_value: false },
+    SecretPattern { key: "admin_token=", replacement: "admin_token=[REDACTED]", line_value: false },
+    SecretPattern { key: "access_token=", replacement: "access_token=[REDACTED]", line_value: false },
+    SecretPattern { key: "refresh_token=", replacement: "refresh_token=[REDACTED]", line_value: false },
     // Header style
-    ("authorization:", "authorization: [REDACTED]"),
-    ("Authorization:", "Authorization: [REDACTED]"),
-    ("x-phira-token:", "x-phira-token: [REDACTED]"),
-    // Bearer token in any position
-    ("bearer ", "bearer [REDACTED]"),
-    ("Bearer ", "Bearer [REDACTED]"),
+    SecretPattern { key: "authorization:", replacement: "authorization: [REDACTED]", line_value: true },
+    SecretPattern { key: "x-phira-token:", replacement: "x-phira-token: [REDACTED]", line_value: true },
+    // Bare scheme token
+    SecretPattern { key: "bearer ", replacement: "bearer [REDACTED]", line_value: false },
 ];
 
+fn is_query_delimiter(ch: char) -> bool {
+    matches!(ch, ' ' | '\t' | '"' | '\'' | '&' | ']' | ')' | ',' | ';' | '\r' | '\n')
+}
+
 /// Redact sensitive patterns from a log message string.
+///
+/// Single pass with a monotonically advancing cursor over the original
+/// message. The previous implementation searched a lowercased copy, replaced
+/// in place, and looped until no match remained — but the replacement itself
+/// (`token=[REDACTED]`) still contained `token=`, so it kept matching and
+/// growing the buffer until OOM, and lowercasing could shift byte offsets.
+///
+/// ASCII-only case folding keeps byte offsets aligned with the original and
+/// pattern matches always start on a UTF-8 character boundary.
 pub fn redact_sensitive(message: &str) -> String {
-    let mut result = message.to_string();
-    for &(lookup, replacement) in SENSITIVE_REDACTIONS {
-        // Repeatedly replace until no more matches (handles multiple occurrences).
-        while let Some(pos) = result.to_lowercase().find(&lookup.to_lowercase()) {
-            let end = pos + lookup.len();
-            // Find the end of the value (next space, quote, &, or end of string).
-            let value_end = result[end..]
-                .find(|c: char| {
-                    c == ' ' || c == '"' || c == '&' || c == '\'' || c == ']' || c == ')'
-                })
-                .map(|i| end + i)
-                .unwrap_or(result.len());
-            result.replace_range(pos..value_end, replacement);
+    let lower = message.to_ascii_lowercase();
+    let mut out = String::with_capacity(message.len());
+    let mut cursor = 0usize;
+    while cursor < message.len() {
+        let mut best: Option<(usize, &'static SecretPattern)> = None;
+        for pattern in SENSITIVE_REDACTIONS {
+            if let Some(relative) = lower[cursor..].find(pattern.key) {
+                let position = cursor + relative;
+                if best.is_none_or(|(current, _)| position < current) {
+                    best = Some((position, pattern));
+                }
+            }
         }
+        let Some((position, pattern)) = best else {
+            out.push_str(&message[cursor..]);
+            break;
+        };
+        out.push_str(&message[cursor..position]);
+        out.push_str(pattern.replacement);
+
+        // Skip the secret itself so the replacement cannot re-match.
+        let mut value_start = position + pattern.key.len();
+        while let Some(ch) = message[value_start..].chars().next() {
+            if ch == ' ' || ch == '\t' {
+                value_start += ch.len_utf8();
+            } else {
+                break;
+            }
+        }
+        let value_end = if pattern.line_value {
+            message[value_start..]
+                .find(['\n', '\r'])
+                .map(|offset| value_start + offset)
+                .unwrap_or(message.len())
+        } else {
+            message[value_start..]
+                .find(is_query_delimiter)
+                .map(|offset| value_start + offset)
+                .unwrap_or(message.len())
+        };
+        cursor = value_end.max(value_start);
     }
-    result
+    out
+}
+
+/// Writer wrapper that redacts complete log lines before they reach the sink.
+///
+/// Formatting may call `write` more than once per line, so bytes are buffered
+/// until a newline and only then redacted and forwarded; a secret split across
+/// two writes therefore cannot leak half of itself.
+struct RedactingWriter<W> {
+    inner: W,
+    buffer: String,
+}
+
+impl<W: Write> RedactingWriter<W> {
+    fn new(inner: W) -> Self {
+        Self { inner, buffer: String::new() }
+    }
+}
+
+impl<W: Write> Write for RedactingWriter<W> {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.buffer.push_str(&String::from_utf8_lossy(buf));
+        while let Some(index) = self.buffer.find('\n') {
+            let line: String = self.buffer.drain(..=index).collect();
+            self.inner.write_all(redact_sensitive(&line).as_bytes())?;
+        }
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        if !self.buffer.is_empty() {
+            let line = std::mem::take(&mut self.buffer);
+            self.inner.write_all(redact_sensitive(&line).as_bytes())?;
+        }
+        self.inner.flush()
+    }
+}
+
+impl<W> Drop for RedactingWriter<W> {
+    fn drop(&mut self) {
+        let _ = self.flush();
+    }
+}
+
+struct RedactingMakeWriter<M>(M);
+
+impl<'a, M: fmt::MakeWriter<'a>> fmt::MakeWriter<'a> for RedactingMakeWriter<M> {
+    type Writer = RedactingWriter<M::Writer>;
+
+    fn make_writer(&'a self) -> Self::Writer {
+        RedactingWriter::new(self.0.make_writer())
+    }
 }
 
 /// Take the OpenUDS log-stream receiver.  Returns `None` on the first call
@@ -360,12 +456,63 @@ fn bundle_day(
     Ok(())
 }
 
-pub fn init(file_name: &str, tui_tx: Option<mpsc::Sender<String>>) -> Result<WorkerGuard> {
+/// Keeps the non-blocking file writer and (when enabled) the Sentry client
+/// alive for the process lifetime.
+pub struct LogGuard {
+    _worker: WorkerGuard,
+    #[cfg(feature = "sentry")]
+    _sentry: Option<sentry::ClientInitGuard>,
+}
+
+#[cfg(feature = "sentry")]
+type SentryLayer =
+    sentry::integrations::tracing::SentryLayer<tracing_subscriber::Registry>;
+#[cfg(not(feature = "sentry"))]
+type SentryLayer = tracing_subscriber::layer::Identity;
+
+pub fn init(
+    file_name: &str,
+    tui_tx: Option<mpsc::Sender<String>>,
+    sentry_dsn: Option<String>,
+) -> Result<LogGuard> {
     let log_dir = Path::new("log");
     if log_dir.exists() && !log_dir.is_dir() {
         anyhow::bail!("'log' exists and is not a directory");
     }
     std::fs::create_dir_all(log_dir)?;
+
+    // Initialise Sentry BEFORE the subscriber so its tracing layer is part of
+    // the registry it will observe; the previous order installed logging first
+    // and the integration never saw the emitted events.
+    #[cfg(feature = "sentry")]
+    let (sentry_guard, sentry_layer) = {
+        let configured = std::env::var("SENTRY_DSN")
+            .ok()
+            .filter(|value| !value.trim().is_empty())
+            .or_else(|| {
+                sentry_dsn
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|value| !value.is_empty())
+                    .map(str::to_string)
+            });
+        match configured {
+            Some(dsn) => {
+                let mut opts = sentry::ClientOptions::default();
+                opts.release = sentry::release_name!();
+                // Never ship user identifiers/IPs by default.
+                opts.send_default_pii = false;
+                let guard = sentry::init((dsn, opts));
+                (Some(guard), Some(sentry::integrations::tracing::layer()))
+            }
+            None => (None, None),
+        }
+    };
+    #[cfg(not(feature = "sentry"))]
+    let sentry_layer: Option<SentryLayer> = {
+        let _ = sentry_dsn;
+        None
+    };
 
     let (file_writer, guard) =
         tracing_appender::non_blocking(tracing_appender::rolling::hourly(log_dir, file_name));
@@ -393,20 +540,20 @@ pub fn init(file_name: &str, tui_tx: Option<mpsc::Sender<String>>) -> Result<Wor
         // 文件层跟随 RUST_LOG（默认 info）；需要全量 trace 时设 RUST_LOG=trace。
         let json_file_layer = fmt::layer()
             .json()
-            .with_writer(file_writer)
+            .with_writer(RedactingMakeWriter(file_writer))
             .with_ansi(false)
             .with_current_span(true)
             .with_span_list(true)
             .with_filter(filter.clone());
         let stdout_layer = fmt::layer()
             .json()
-            .with_writer(StdoutWriter(has_tui))
+            .with_writer(RedactingMakeWriter(StdoutWriter(has_tui)))
             .with_ansi(false)
             .with_current_span(true)
             .with_span_list(true)
             .with_filter(filter.clone());
         let tui_layer = fmt::layer()
-            .with_writer(ChannelWriterFactory(tui_tx))
+            .with_writer(RedactingMakeWriter(ChannelWriterFactory(tui_tx)))
             .with_ansi(false)
             .with_filter(filter.clone());
         // OpenUDS live + history share one occurrence sequence. Exclude benchmark
@@ -416,10 +563,11 @@ pub fn init(file_name: &str, tui_tx: Option<mpsc::Sender<String>>) -> Result<Wor
             openuds_filter = openuds_filter.add_directive(directive);
         }
         let openuds_layer = fmt::layer()
-            .with_writer(OpenUdsHistoryWriterFactory(OPENUDS_LOG_TX.get().unwrap().clone()))
+            .with_writer(RedactingMakeWriter(OpenUdsHistoryWriterFactory(OPENUDS_LOG_TX.get().unwrap().clone())))
             .with_ansi(false)
             .with_filter(openuds_filter);
         tracing_subscriber::registry()
+            .with(sentry_layer)
             .with(RateLimitLayer::new(RATE_LIMIT_BURST))
             .with(json_file_layer)
             .with(stdout_layer)
@@ -430,15 +578,15 @@ pub fn init(file_name: &str, tui_tx: Option<mpsc::Sender<String>>) -> Result<Wor
         // Human-readable text output (default).
         // 文件层跟随 RUST_LOG（默认 info）；需要全量 trace 时设 RUST_LOG=trace。
         let file_layer = fmt::layer()
-            .with_writer(file_writer)
+            .with_writer(RedactingMakeWriter(file_writer))
             .with_ansi(false)
             .with_filter(filter.clone());
         let stdout_layer = fmt::layer()
-            .with_writer(StdoutWriter(has_tui))
+            .with_writer(RedactingMakeWriter(StdoutWriter(has_tui)))
             .with_ansi(false)
             .with_filter(filter.clone());
         let tui_layer = fmt::layer()
-            .with_writer(ChannelWriterFactory(tui_tx))
+            .with_writer(RedactingMakeWriter(ChannelWriterFactory(tui_tx)))
             .with_ansi(false)
             .with_filter(filter.clone());
         let mut openuds_filter = filter.clone();
@@ -446,10 +594,11 @@ pub fn init(file_name: &str, tui_tx: Option<mpsc::Sender<String>>) -> Result<Wor
             openuds_filter = openuds_filter.add_directive(directive);
         }
         let openuds_layer = fmt::layer()
-            .with_writer(OpenUdsHistoryWriterFactory(OPENUDS_LOG_TX.get().unwrap().clone()))
+            .with_writer(RedactingMakeWriter(OpenUdsHistoryWriterFactory(OPENUDS_LOG_TX.get().unwrap().clone())))
             .with_ansi(false)
             .with_filter(openuds_filter);
         tracing_subscriber::registry()
+            .with(sentry_layer)
             .with(RateLimitLayer::new(RATE_LIMIT_BURST))
             .with(file_layer)
             .with(stdout_layer)
@@ -458,5 +607,79 @@ pub fn init(file_name: &str, tui_tx: Option<mpsc::Sender<String>>) -> Result<Wor
             .init();
     }
 
-    Ok(guard)
+    Ok(LogGuard {
+        _worker: guard,
+        #[cfg(feature = "sentry")]
+        _sentry: sentry_guard,
+    })
+}
+
+#[cfg(test)]
+mod redaction_tests {
+    use super::{redact_sensitive, RedactingWriter};
+    use std::io::Write;
+
+    #[test]
+    fn query_secret_is_replaced_without_re_matching() {
+        // Regression: the old loop re-matched its own replacement and grew the
+        // string until OOM.
+        assert_eq!(
+            redact_sensitive("req token=abc123&next=1 done"),
+            "req token=[REDACTED]&next=1 done"
+        );
+    }
+
+    #[test]
+    fn repeated_pattern_stays_bounded() {
+        let input = "token=secret ".repeat(1000);
+        let output = redact_sensitive(&input);
+        assert!(output.len() < input.len() + 16 * 1000);
+        assert!(!output.contains("secret"));
+    }
+
+    #[test]
+    fn authorization_header_consumes_the_whole_line() {
+        assert_eq!(
+            redact_sensitive("authorization: Bearer abc.def\nnext line"),
+            "authorization: [REDACTED]\nnext line"
+        );
+        assert_eq!(
+            redact_sensitive("Authorization: Basic dXNlcjpwYXNz"),
+            "authorization: [REDACTED]"
+        );
+    }
+
+    #[test]
+    fn multiple_secrets_are_all_redacted() {
+        let output = redact_sensitive("password=hunter2 access_token=xyz bearer qqq");
+        assert!(!output.contains("hunter2"));
+        assert!(!output.contains("xyz"));
+        assert!(!output.contains("qqq"));
+    }
+
+    #[test]
+    fn redaction_is_idempotent() {
+        let once = redact_sensitive("token=abc");
+        assert_eq!(redact_sensitive(&once), once);
+    }
+
+    #[test]
+    fn unicode_text_does_not_panic_or_shift() {
+        assert_eq!(
+            redact_sensitive("用户=测试 token=秘密 结束"),
+            "用户=测试 token=[REDACTED] 结束"
+        );
+    }
+
+    #[test]
+    fn writer_redacts_even_when_a_line_arrives_in_two_writes() {
+        let mut sink = Vec::new();
+        {
+            let mut writer = RedactingWriter::new(&mut sink);
+            writer.write_all(b"debug token=ab").unwrap();
+            writer.write_all(b"c123\n").unwrap();
+        }
+        let text = String::from_utf8(sink).unwrap();
+        assert_eq!(text, "debug token=[REDACTED]\n");
+    }
 }

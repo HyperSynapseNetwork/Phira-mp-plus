@@ -1094,7 +1094,9 @@ fn default_log_retention_days() -> u32 {
 }
 
 fn default_graceful_shutdown_timeout_secs() -> u64 {
-    15
+    // 20s of internal drain budget, leaving headroom under the 30s systemd
+    // TimeoutStopSec used by the shipped unit.
+    20
 }
 
 #[cfg(test)]

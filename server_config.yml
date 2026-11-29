@@ -214,4 +214,5 @@ admin_phira_ids: []
 # ---- Sentry 错误监控 ----
 # 将 sentry_dsn 设为有效的 Sentry DSN 以启用 panic/error 自动上报。
 # 留空或注释掉即禁用。
-sentry_dsn: "https://bfd3336a4f5ee99b6c99122476a335ba@o4511822631600128.ingest.de.sentry.io/4511822679048272"
+# sentry_dsn: "https://<public-key>@<org>.ingest.sentry.io/<project-id>"
+# 也可用环境变量 SENTRY_DSN 覆盖（环境变量优先），默认 send_default_pii=false。
