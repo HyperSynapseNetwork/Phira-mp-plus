@@ -17,7 +17,7 @@
 //! | `snapshot`    | RoomSnapshot, UserSnapshot, build_snapshot, room_snapshot |
 //! | `state`       | PlusServerState, 7 narrow capability handles, PlusServer |
 //!
-//! **Layer contract (L0 → L3, no upward edges):**
+//! **Layer contract (L0 → L3, target for the ongoing split):**
 //!
 //! | Layer | Contents |
 //! |-------|----------|
@@ -26,10 +26,10 @@
 //! | L2    | this module: `ServerHandles` façade, `init`, `rooms`, `events`, `query` |
 //! | L3    | `cli`, `plugin_http`, `main` |
 //!
-//! Subsystem code that only needs one capability area should take the
-//! matching handle from `PlusServerState::handles()` instead of the whole
-//! container; a new cross-layer read then shows up as an explicit handle
-//! change during review.
+//! `PlusServerState::handles()` already exposes the seven capability areas,
+//! but the flat fields stay public for backward compatibility, so the DAG is
+//! a review convention today, not yet a compiler-enforced boundary. New
+//! subsystem code should take the matching handle instead of the container.
 //!
 //! **Compatibility:** All `crate::server::*` items are re-exported so
 //! existing callers keep working unchanged during the migration.

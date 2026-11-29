@@ -417,6 +417,9 @@ impl PlusServer {
         // Periodic side tasks below hold `Weak` state references: they must not
         // keep the server state alive on their own, otherwise a shutdown could
         // never drop the final `Arc<PlusServerState>` (and its sockets/WAL).
+        // The strong reference is taken only for the duration of one tick, so
+        // a task can linger up to one interval after shutdown without pinning
+        // the state; the `shutting_down` check makes the next tick a no-op.
         let persist_weak = Arc::downgrade(&state);
         crate::supervisor_actor::spawn_named("auth-cache-persist", async move {
             loop {
@@ -428,7 +431,7 @@ impl PlusServer {
                     .handles()
                     .shutdown()
                     .shutting_down()
-                    .load(std::sync::atomic::Ordering::Relaxed)
+                    .load(std::sync::atomic::Ordering::Acquire)
                 {
                     break;
                 }
@@ -452,7 +455,7 @@ impl PlusServer {
                     .handles()
                     .shutdown()
                     .shutting_down()
-                    .load(std::sync::atomic::Ordering::Relaxed)
+                    .load(std::sync::atomic::Ordering::Acquire)
                 {
                     break;
                 }
@@ -479,7 +482,7 @@ impl PlusServer {
                         .handles()
                         .shutdown()
                         .shutting_down()
-                        .load(std::sync::atomic::Ordering::Relaxed)
+                        .load(std::sync::atomic::Ordering::Acquire)
                     {
                         break;
                     }

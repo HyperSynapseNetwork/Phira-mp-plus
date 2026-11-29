@@ -25,10 +25,28 @@ pub fn current() -> &'static str {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::HashSet;
+
+    /// Contract: the instance ID is a process-wide identity. Repeated or
+    /// concurrent initialization (e.g. a second `PlusServer` construction in
+    /// tests) shares the first ID instead of panicking.
     #[test]
-    fn init_is_idempotent() {
-        let first = super::init();
-        let second = super::init();
-        assert_eq!(first, second, "repeated init must not panic or change the id");
+    fn init_is_idempotent_and_concurrency_safe() {
+        let ids: Vec<&'static str> = std::thread::scope(|scope| {
+            let handles: Vec<_> = (0..8).map(|_| scope.spawn(super::init)).collect();
+            handles
+                .into_iter()
+                .map(|handle| handle.join().expect("init must not panic"))
+                .collect()
+        });
+        let unique: HashSet<&str> = ids.iter().copied().collect();
+        assert_eq!(unique.len(), 1, "all threads must observe one instance id");
+        let id = ids[0];
+        assert!(!id.is_empty() && id != "unknown");
+        assert!(
+            uuid::Uuid::parse_str(id).is_ok(),
+            "instance id must be a UUID, got {id}"
+        );
+        assert_eq!(super::current(), id, "current() must match init()");
     }
 }

@@ -132,11 +132,12 @@ pub struct PlusServerState {
 
 // ── Narrow capability handles (L2 façade) ──────────────────────────
 //
-// `PlusServerState` remains the single owned container, but subsystem code
-// should depend on one of the narrow handles below instead of reaching into
-// all 40+ fields. Each handle borrows the container and only exposes the
-// fields its layer owns, so a new dependency shows up as an explicit handle
-// change rather than a silent `state.<anything>` reach-through.
+// `PlusServerState` remains the single owned container. The handles below are
+// the migration target for subsystem code: each one borrows the container and
+// exposes only the fields its layer owns, so call sites can be moved off the
+// umbrella type one subsystem at a time. Because the flat fields are still
+// public for compatibility, the split is a convention plus a typed entry point
+// rather than a compiler-enforced wall; new code should take a handle.
 //
 // Layer contract (L0 -> L3, no upward edges):
 //
