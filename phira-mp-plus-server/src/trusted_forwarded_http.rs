@@ -28,19 +28,35 @@ pub struct RealClientIp(pub IpAddr);
 ///
 /// Only apply this layer on a listener reachable exclusively through a trusted proxy.
 #[derive(Clone)]
-pub struct TrustForwardedForLayer;
+pub struct TrustForwardedForLayer {
+    /// CIDRs of the reverse proxies allowed to set X-Forwarded-For. Without an
+    /// allowlist the header is ignored (fail-closed).
+    allow_cidr: Option<String>,
+}
+
+impl TrustForwardedForLayer {
+    pub fn new(allow_cidr: Option<String>) -> Self {
+        Self { allow_cidr }
+    }
+}
 
 impl<S> tower::Layer<S> for TrustForwardedForLayer {
     type Service = TrustForwardedFor<S>;
 
     fn layer(&self, inner: S) -> Self::Service {
-        TrustForwardedFor(inner)
+        TrustForwardedFor {
+            inner,
+            allow_cidr: self.allow_cidr.clone(),
+        }
     }
 }
 
 /// Tower service wrapping [`TrustForwardedForLayer`].
 #[derive(Clone)]
-pub struct TrustForwardedFor<S>(S);
+pub struct TrustForwardedFor<S> {
+    inner: S,
+    allow_cidr: Option<String>,
+}
 
 impl<S, ReqBody, ResBody> tower::Service<Request<ReqBody>> for TrustForwardedFor<S>
 where
@@ -59,22 +75,45 @@ where
         &mut self,
         cx: &mut std::task::Context<'_>,
     ) -> std::task::Poll<Result<(), Self::Error>> {
-        tower::Service::poll_ready(&mut self.0, cx)
+        tower::Service::poll_ready(&mut self.inner, cx)
     }
 
     fn call(&mut self, mut req: Request<ReqBody>) -> Self::Future {
-        // Extract the first IP from X-Forwarded-For header.
-        if let Some(value) = req.headers().get("x-forwarded-for") {
-            if let Ok(header_str) = value.to_str() {
-                if let Some(ip_str) = header_str.split(',').next().map(|s| s.trim()) {
-                    if let Ok(ip) = ip_str.parse::<IpAddr>() {
-                        req.extensions_mut().insert(RealClientIp(ip));
+        // Only trust X-Forwarded-For when the TCP peer is itself a configured
+        // trusted proxy. Without an allowlist the header is ignored.
+        let peer = req
+            .extensions()
+            .get::<axum::extract::ConnectInfo<std::net::SocketAddr>>()
+            .map(|info| info.0.ip());
+        let trusted = |ip: &IpAddr| {
+            self.allow_cidr
+                .as_deref()
+                .is_some_and(|cidr| crate::server::proxy_protocol::ip_matches_any_cidr(ip, cidr))
+        };
+        let peer_trusted = peer.as_ref().is_some_and(trusted);
+        if peer_trusted {
+            if let Some(value) = req.headers().get("x-forwarded-for") {
+                if let Ok(header_str) = value.to_str() {
+                    // X-Forwarded-For appends hops left-to-right. Walk from the
+                    // nearest proxy to the left, skipping trusted proxies; the
+                    // first untrusted address is the real client.
+                    let hops: Vec<IpAddr> = header_str
+                        .split(',')
+                        .filter_map(|part| part.trim().parse::<IpAddr>().ok())
+                        .collect();
+                    let real = hops
+                        .iter()
+                        .rev()
+                        .find(|ip| !trusted(*ip))
+                        .or_else(|| hops.first());
+                    if let Some(ip) = real {
+                        req.extensions_mut().insert(RealClientIp(*ip));
                     }
                 }
             }
         }
 
-        let fut = self.0.call(req);
+        let fut = self.inner.call(req);
         Box::pin(async move { fut.await })
     }
 }

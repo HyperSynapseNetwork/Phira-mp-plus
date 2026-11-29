@@ -141,12 +141,19 @@ impl PluginHttpServer {
                         "failed to bind trusted-forwarded-header HTTP server on {proxy_addr}: {e}"
                     )
                 })?;
-            let proxy_app = app
-                .clone()
-                .layer(crate::trusted_forwarded_http::TrustForwardedForLayer);
+            let proxy_app = app.clone().layer(
+                crate::trusted_forwarded_http::TrustForwardedForLayer::new(
+                    server.config.proxy_allow_cidr.clone(),
+                ),
+            );
             tokio::spawn(async move {
                 info!(%proxy_addr, "HTTP server started (trusted X-Forwarded-For compatibility port)");
-                if let Err(err) = axum::serve(proxy_listener, proxy_app.into_make_service()).await {
+                if let Err(err) = axum::serve(
+                    proxy_listener,
+                    proxy_app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+                )
+                .await
+                {
                     error!(?err, "trusted-forwarded-header HTTP server stopped");
                 }
             });
