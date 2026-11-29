@@ -685,6 +685,7 @@ async fn replay_dead_letter_queue(state: &Arc<PlusServerState>) -> Result<()> {
     }
 
     let mut needs_flush = false;
+    let mut files_to_delete: Vec<std::path::PathBuf> = Vec::new();
     let mut total_skipped: u32 = 0;
     let mut total_quarantined: u32 = 0;
     let mut total_enqueue_failures: u32 = 0;
@@ -703,6 +704,15 @@ async fn replay_dead_letter_queue(state: &Arc<PlusServerState>) -> Result<()> {
         total_quarantined += summary.quarantined;
         total_enqueue_failures += summary.enqueue_failures;
         total_critical_enqueue_failures += summary.critical_enqueue_failures;
+        // Delete only files whose events all reached the WAL. A file with any
+        // enqueue failure is preserved for retry; deleting it (or re-replaying
+        // a fully successful file next boot) would duplicate or lose events.
+        if summary.enqueue_failures == 0
+            && summary.critical_enqueue_failures == 0
+            && !summary.critical_unsupported
+        {
+            files_to_delete.push(file_path.clone());
+        }
     }
 
     // Log aggregate stats.
@@ -802,6 +812,10 @@ async fn replay_dead_letter_queue(state: &Arc<PlusServerState>) -> Result<()> {
             "startup recovery: {total_enqueue_failures} DLQ event(s) failed WAL admission \
              — replaying file(s) preserved",
         );
+        // Still remove the files that fully succeeded; only failed files stay.
+        for file_path in &files_to_delete {
+            let _ = tokio::fs::remove_file(file_path).await;
+        }
         return Ok(());
     }
 
@@ -819,7 +833,7 @@ async fn replay_dead_letter_queue(state: &Arc<PlusServerState>) -> Result<()> {
     }
 
     // ── 9. All records successfully processed — clean up replaying files ─
-    for file_path in &all_paths {
+    for file_path in &files_to_delete {
         match tokio::fs::remove_file(file_path).await {
             Ok(()) => info!(
                 "startup recovery: deleted replayed DLQ file {}",
