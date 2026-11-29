@@ -299,7 +299,9 @@ impl EnvironmentSnapshot {
         let mut out = String::new();
         out.push_str(&format!("  Version: {}\n", self.version));
         if !self.git_commit.is_empty() && self.git_commit != "unknown" {
-            let short = &self.git_commit[..self.git_commit.len().min(12)];
+            // Byte slicing panicked when a commit string contained a multi-byte
+            // character at the 12-byte boundary.
+            let short: String = self.git_commit.chars().take(12).collect();
             out.push_str(&format!("  Commit: {}\n", short));
         }
         out.push_str(&format!(
@@ -334,5 +336,18 @@ impl EnvironmentSnapshot {
             out.push_str(&format!("  PostgreSQL: {}\n", pg_ver));
         }
         out
+    }
+}
+
+#[cfg(test)]
+mod commit_tests {
+    use super::EnvironmentSnapshot;
+
+    #[tokio::test]
+    async fn git_commit_truncation_is_char_safe() {
+        let mut environment = EnvironmentSnapshot::capture().await;
+        environment.git_commit = "漢".repeat(20);
+        let text = environment.format_text();
+        assert!(text.contains("Commit: "), "text: {text}");
     }
 }
