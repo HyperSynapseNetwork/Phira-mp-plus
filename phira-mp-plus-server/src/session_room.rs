@@ -481,6 +481,29 @@ impl Drop for JoinCompensationGuard {
     }
 }
 
+static JOIN_TOKEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+/// RAII reservation for a JoinRoom in progress. Clears the slot only when the
+/// token still belongs to this join, so a stale guard cannot release a newer
+/// join's reservation.
+struct JoinReservation {
+    user: Arc<User>,
+    token: u64,
+}
+
+impl Drop for JoinReservation {
+    fn drop(&mut self) {
+        let mut joining = self
+            .user
+            .joining_room
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if *joining == Some(self.token) {
+            *joining = None;
+        }
+    }
+}
+
 pub async fn join_room(
     user: Arc<User>,
     category: SessionCategory,
@@ -507,10 +530,27 @@ pub async fn join_room(
     }
     check_deadline!();
 
-    let mut room_guard = user.room.write().await;
-    if room_guard.is_some() {
+    // Do not hold user.room.write() across room-actor awaits: that forms an
+    // AB-BA cycle with CloseRoom/KickUser write-lock paths. Reserve the join
+    // slot instead; user.room stays None until the actor commit succeeds.
+    if user.room.read().await.is_some() {
         bail!("{}", tl!("already-in-room"));
     }
+    let token = JOIN_TOKEN.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    {
+        let mut joining = user
+            .joining_room
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if joining.is_some() {
+            bail!("join already in progress");
+        }
+        *joining = Some(token);
+    }
+    let _join_reservation = JoinReservation {
+        user: Arc::clone(&user),
+        token,
+    };
     check_deadline!();
     let room = user.server.rooms.read().await.get(&id).map(Arc::clone);
     let Some(room) = room else {
@@ -698,7 +738,16 @@ pub async fn join_room(
         .await;
     tracing::debug!(user = user.id, room = %room.id, became_host, "join became_host");
 
-    *room_guard = Some(Arc::clone(&room));
+    {
+        let mut room_slot = user.room.write().await;
+        if room_slot.is_some() {
+            // A concurrent force-move/join installed a room first. Bail before
+            // disarming the compensation guard so the actor membership is
+            // rolled back on drop.
+            bail!("{}", tl!("already-in-room"));
+        }
+        *room_slot = Some(Arc::clone(&room));
+    }
     // The actor command attached the connection and committed membership as a
     // single serialized operation. Keep the compensation guard armed until
     // the user-to-room binding is also installed; cancellation before this
@@ -706,7 +755,6 @@ pub async fn join_room(
     join_guard.disarm();
     // 清除进行中游戏加入确认标记
     user.join_pending_game.write().await.take();
-    drop(room_guard);
 
     let join = ServerCommand::OnJoinRoom(user.to_info());
     let message = ServerCommand::Message(Message::JoinRoom {
