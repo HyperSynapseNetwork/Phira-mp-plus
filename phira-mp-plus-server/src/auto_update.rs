@@ -7,8 +7,8 @@
 //! 不影响服务器启动与运行。
 //!
 //! 资产选择优先 `linux-musl`（纯静态、无 glibc 依赖，兼容旧版 Linux）；
-//! 替换二进制后 spawn 新进程接管，当前进程退出以释放监听端口（直接运行
-//! 由新进程接管，systemd/Docker 由服务管理器重启）。
+//! 替换二进制后置 `restart_requested`，由 main 的统一优雅停机管线 drain
+//! 完会话/WAL 再以 `RESTART_EXIT_CODE` 退出，交给 systemd/Docker 重启。
 
 use anyhow::{anyhow, bail, Result};
 use serde::Deserialize;
