@@ -10,6 +10,7 @@
 
 use crate::phira_client::PhiraRetryNoticeTarget;
 use crate::plugin::PluginEvent;
+use crate::room_actor::{RoomCommandDelivery, RoomCommandResult};
 use crate::session::{CommandOrigin, SessionCategory, User};
 use crate::session_auth::resolve_phira_api_endpoint_for_room;
 use crate::tl;
@@ -699,9 +700,10 @@ pub async fn join_room(
 
     // Route user/monitor add through mailbox for actor_state.members tracking.
     // This is the authoritative source — Room.users is derived for broadcast only.
-    user.server
+    let add_result = user
+        .server
         .room_commands
-        .add_user(
+        .add_user_typed(
             &user.server,
             &id.to_string(),
             user.id,
@@ -711,10 +713,21 @@ pub async fn join_room(
             deadline,
             origin.to_room_origin(),
         )
-        .await
-        .map_err(|e| anyhow!("{}", tr(e)))?;
-    // Actor AddUser 已提交成员——从现在起，任何提前取消都必须触发 Drop 补偿.
-    join_guard.mark_committed();
+        .await;
+    match add_result {
+        RoomCommandResult::Ok { .. } => join_guard.mark_committed(),
+        RoomCommandResult::Err {
+            delivery: RoomCommandDelivery::Uncertain,
+            error,
+        } => {
+            // The actor may or may not have committed. Close the origin so the
+            // client reconnects; the still-armed compensation guard removes any
+            // committed membership/registry entry on drop.
+            origin.close_uncertain().await;
+            bail!("{}", tr(error));
+        }
+        RoomCommandResult::Err { error, .. } => bail!("{}", tr(error)),
+    }
     // NOTE: after the actor AddUser commits, `deadline`（commit）不再是预检查。
     // 后续 flush 使用 `response_deadline`（PMP45 P0-I）的 remaining-budget
     // 超时 → close_uncertain + bail（P0-D uncertain-after-commit），绝不普通

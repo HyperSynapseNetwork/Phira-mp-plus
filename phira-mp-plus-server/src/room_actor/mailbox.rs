@@ -319,7 +319,7 @@ impl RoomCommandGateway {
             }
             MailboxAttempt::Uncertain(message) => {
                 self.mailbox_failed.fetch_add(1, Ordering::Relaxed);
-                RoomCommandResult::mailbox_error(message)
+                RoomCommandResult::uncertain(message)
             }
         }
     }

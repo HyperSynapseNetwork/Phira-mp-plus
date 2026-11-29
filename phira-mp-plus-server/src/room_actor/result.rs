@@ -15,6 +15,10 @@ pub enum RoomCommandDelivery {
     PerRoomMailbox,
     FallbackInline,
     MailboxError,
+    /// The command was enqueued but the reply was lost or timed out. The actor
+    /// may or may not have committed; callers must fail closed, never retry
+    /// inline or treat it as a definite rejection.
+    Uncertain,
 }
 
 impl RoomCommandDelivery {
@@ -24,6 +28,7 @@ impl RoomCommandDelivery {
             Self::PerRoomMailbox => "per_room_mailbox",
             Self::FallbackInline => "fallback_inline",
             Self::MailboxError => "mailbox_error",
+            Self::Uncertain => "uncertain",
         }
     }
 }
@@ -379,6 +384,14 @@ impl RoomCommandResult {
         }
     }
 
+    /// The command was enqueued but its outcome is unknown (reply lost/timeout).
+    pub fn uncertain(error: impl Into<String>) -> Self {
+        Self::Err {
+            delivery: RoomCommandDelivery::Uncertain,
+            error: error.into(),
+        }
+    }
+
     pub fn is_ok(&self) -> bool {
         matches!(self, Self::Ok { .. })
     }
@@ -500,6 +513,15 @@ mod tests {
             "per_room_mailbox"
         );
         assert_eq!(RoomCommandDelivery::MailboxError.as_str(), "mailbox_error");
+        assert_eq!(RoomCommandDelivery::Uncertain.as_str(), "uncertain");
+    }
+
+    #[test]
+    fn uncertain_keeps_typed_delivery_and_untyped_error() {
+        let result = RoomCommandResult::uncertain("reply lost");
+        assert!(!result.is_ok());
+        assert_eq!(result.delivery(), RoomCommandDelivery::Uncertain);
+        assert_eq!(result.error_message().as_deref(), Some("reply lost"));
     }
 
     #[test]
