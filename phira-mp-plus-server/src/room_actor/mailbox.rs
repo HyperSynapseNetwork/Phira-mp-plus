@@ -575,6 +575,7 @@ mod tests {
         let snapshot = super::super::actor::RoomSnapshot {
             room_id: "same-name".to_string(),
             room_uuid: new_uuid.to_string(),
+            room_seq: 0,
             locked: false,
             cycle: false,
             tournament: false,

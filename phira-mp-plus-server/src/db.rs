@@ -80,6 +80,10 @@ impl DbManager {
             let pool = sqlx::postgres::PgPoolOptions::new()
                 .max_connections(10)
                 .acquire_timeout(std::time::Duration::from_secs(5))
+                // A COPY timeout/failure can leave a connection in an unknown
+                // protocol state; never hand it to the next query without a
+                // probe (sqlx discards the connection when the probe fails).
+                .test_before_acquire(true)
                 .connect(url)
                 .await
                 .map_err(|e| {

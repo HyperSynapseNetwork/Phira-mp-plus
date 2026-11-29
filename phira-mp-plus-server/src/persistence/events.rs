@@ -123,21 +123,31 @@ async fn record_room_snapshot_pg(
     payload: Value,
 ) -> Result<(), anyhow::Error> {
     let now = now_ms();
+    // Snapshots carry the actor event sequence; a replayed older snapshot must
+    // not overwrite a newer canonical one.
+    let room_seq = payload
+        .get("room_seq")
+        .and_then(Value::as_u64)
+        .unwrap_or(0) as i64;
     let mut transaction = pool.begin().await?;
     let snapshot_write = sqlx::query(
         "INSERT INTO mp_room_snapshots
-           (room_id, room_uuid, payload, created_at, updated_at, sequence)
-         VALUES ($1, $2, $3, $4, $4, nextval('mp_persist_sequence'))
+           (room_id, room_uuid, room_seq, payload, created_at, updated_at, sequence)
+         VALUES ($1, $2, $3, $4, $5, $5, nextval('mp_persist_sequence'))
          ON CONFLICT (room_id) DO UPDATE SET
            room_uuid = EXCLUDED.room_uuid,
+           room_seq = EXCLUDED.room_seq,
            payload = EXCLUDED.payload,
            updated_at = EXCLUDED.updated_at,
            sequence = EXCLUDED.sequence
-         WHERE mp_room_snapshots.room_uuid IS DISTINCT FROM EXCLUDED.room_uuid
-            OR mp_room_snapshots.payload IS DISTINCT FROM EXCLUDED.payload",
+         WHERE EXCLUDED.room_seq > mp_room_snapshots.room_seq
+            OR (EXCLUDED.room_seq = mp_room_snapshots.room_seq
+                AND (mp_room_snapshots.room_uuid IS DISTINCT FROM EXCLUDED.room_uuid
+                     OR mp_room_snapshots.payload IS DISTINCT FROM EXCLUDED.payload))",
     )
     .bind(room_id)
     .bind(room_uuid)
+    .bind(room_seq)
     .bind(&payload)
     .bind(now)
     .execute(&mut *transaction)
