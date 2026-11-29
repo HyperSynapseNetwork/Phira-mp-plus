@@ -464,11 +464,16 @@ pub struct LogGuard {
     _sentry: Option<sentry::ClientInitGuard>,
 }
 
+/// Sentry's tracing layer. The `layer()` helper is marked deprecated in
+/// newer sentry-tracing releases in favour of the split span/log layers, but
+/// the pinned 0.49 line only ships this entry point; keep the narrow allow
+/// instead of silently dropping the integration.
 #[cfg(feature = "sentry")]
-type SentryLayer =
-    sentry::integrations::tracing::SentryLayer<tracing_subscriber::Registry>;
-#[cfg(not(feature = "sentry"))]
-type SentryLayer = tracing_subscriber::layer::Identity;
+#[allow(deprecated)]
+fn sentry_tracing_layer(
+) -> sentry::integrations::tracing::SentryLayer<tracing_subscriber::Registry> {
+    sentry::integrations::tracing::layer()
+}
 
 pub fn init(
     file_name: &str,
@@ -503,13 +508,13 @@ pub fn init(
                 // Never ship user identifiers/IPs by default.
                 opts.send_default_pii = false;
                 let guard = sentry::init((dsn, opts));
-                (Some(guard), Some(sentry::integrations::tracing::layer()))
+                (Some(guard), Some(sentry_tracing_layer()))
             }
             None => (None, None),
         }
     };
     #[cfg(not(feature = "sentry"))]
-    let sentry_layer: Option<SentryLayer> = {
+    let sentry_layer: Option<tracing_subscriber::layer::Identity> = {
         let _ = sentry_dsn;
         None
     };
