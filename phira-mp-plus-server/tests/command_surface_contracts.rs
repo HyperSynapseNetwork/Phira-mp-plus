@@ -41,7 +41,7 @@ fn default_help_is_concise() {
     );
 }
 
-// ── Default overview (Primary-only) ───────────────────────────────────
+// ── Default overview ──────────────────────────────────────────────────
 
 fn audience_count_header(overview: &str) -> Option<&'static str> {
     ["primary=", "advanced=", "dev="]
