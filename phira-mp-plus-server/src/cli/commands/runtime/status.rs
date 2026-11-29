@@ -70,7 +70,7 @@ impl CliHandler {
                     rx.recv_timeout(std::time::Duration::from_secs(2))
                 })
                 .await;
-                if let Ok(Ok(stats)) = stats {
+                if let Ok(Ok(Ok(stats))) = stats {
                     let mut total_pending: u64 = 0;
                     let mut total_dropped: u64 = 0;
                     let mut total_bytes: u64 = 0;

@@ -995,7 +995,10 @@ impl CliHandler {
                 // Use the room's effective endpoint (its override when set),
                 // not the global one: rooms can point at a different Phira API.
                 let endpoint = {
-                    let room_endpoint = room.control_snapshot().phira_api_endpoint;
+                    let room_endpoint = room
+                        .control_snapshot()
+                        .phira_api_endpoint
+                        .unwrap_or_default();
                     if room_endpoint.is_empty() {
                         self.state.config.phira_api_endpoint.clone()
                     } else {
