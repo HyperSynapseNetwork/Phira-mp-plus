@@ -246,6 +246,13 @@ fn is_query_delimiter(ch: char) -> bool {
 /// ASCII-only case folding keeps byte offsets aligned with the original and
 /// pattern matches always start on a UTF-8 character boundary.
 pub fn redact_sensitive(message: &str) -> String {
+    redact_sensitive_with(message, false)
+}
+
+/// `json_mode` stops a secret at the closing quote of the surrounding JSON
+/// string instead of swallowing the rest of the line, so structured logs stay
+/// parseable.
+fn redact_sensitive_with(message: &str, json_mode: bool) -> String {
     let lower = message.to_ascii_lowercase();
     let mut out = String::with_capacity(message.len());
     let mut cursor = 0usize;
@@ -275,20 +282,37 @@ pub fn redact_sensitive(message: &str) -> String {
                 break;
             }
         }
-        let value_end = if pattern.line_value {
-            message[value_start..]
-                .find(['\n', '\r'])
-                .map(|offset| value_start + offset)
-                .unwrap_or(message.len())
-        } else {
-            message[value_start..]
-                .find(is_query_delimiter)
-                .map(|offset| value_start + offset)
-                .unwrap_or(message.len())
-        };
+        let value_end = scan_value_end(message, value_start, pattern.line_value, json_mode);
         cursor = value_end.max(value_start);
     }
     out
+}
+
+/// Find the end of a secret value, honouring backslash escapes.
+fn scan_value_end(message: &str, start: usize, line_value: bool, json_mode: bool) -> usize {
+    let mut escaped = false;
+    for (offset, ch) in message[start..].char_indices() {
+        let position = start + offset;
+        if escaped {
+            escaped = false;
+            continue;
+        }
+        if ch == '\\' {
+            escaped = true;
+            continue;
+        }
+        if ch == '\n' || ch == '\r' {
+            return position;
+        }
+        if json_mode && ch == '"' {
+            // Closing quote of the JSON string that contains the secret.
+            return position;
+        }
+        if !line_value && is_query_delimiter(ch) {
+            return position;
+        }
+    }
+    message.len()
 }
 
 /// Writer wrapper that redacts complete log lines before they reach the sink.
@@ -312,7 +336,7 @@ impl<W: Write> Write for RedactingWriter<W> {
         self.buffer.push_str(&String::from_utf8_lossy(buf));
         while let Some(index) = self.buffer.find('\n') {
             let line: String = self.buffer.drain(..=index).collect();
-            self.inner.write_all(redact_sensitive(&line).as_bytes())?;
+            self.inner.write_all(redact_line(&line).as_bytes())?;
         }
         Ok(buf.len())
     }
@@ -320,7 +344,7 @@ impl<W: Write> Write for RedactingWriter<W> {
     fn flush(&mut self) -> io::Result<()> {
         if !self.buffer.is_empty() {
             let line = std::mem::take(&mut self.buffer);
-            self.inner.write_all(redact_sensitive(&line).as_bytes())?;
+            self.inner.write_all(redact_line(&line).as_bytes())?;
         }
         self.inner.flush()
     }
@@ -330,6 +354,13 @@ impl<W: Write> Drop for RedactingWriter<W> {
     fn drop(&mut self) {
         let _ = self.flush();
     }
+}
+
+/// Structured JSON logs must stay valid JSON, so the closing quote of the
+/// enclosing string terminates a redacted value.
+fn redact_line(line: &str) -> String {
+    let json_mode = line.trim_start().starts_with('{');
+    redact_sensitive_with(line, json_mode)
 }
 
 struct RedactingMakeWriter<M>(M);
@@ -674,6 +705,19 @@ mod redaction_tests {
             redact_sensitive("用户=测试 token=秘密 结束"),
             "用户=测试 token=[REDACTED] 结束"
         );
+    }
+
+    #[test]
+    fn json_log_lines_stay_parseable() {
+        let line = r#"{"level":"INFO","fields":{"message":"authorization: Bearer abc"},"target":"x"}"#;
+        let redacted = super::redact_line(line);
+        assert!(redacted.contains("authorization: [REDACTED]"));
+        serde_json::from_str::<serde_json::Value>(&redacted).expect("valid JSON after redaction");
+
+        let query = r#"{"fields":{"message":"token=abc&x=1"},"level":"INFO"}"#;
+        let redacted = super::redact_line(query);
+        assert!(redacted.contains("token=[REDACTED]&x=1"));
+        serde_json::from_str::<serde_json::Value>(&redacted).expect("valid JSON after redaction");
     }
 
     #[test]
