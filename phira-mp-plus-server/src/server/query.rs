@@ -486,6 +486,10 @@ fn server_state_query_dispatch(
                 .values()
                 .find(|room| room.id.to_string() == room_id)
                 .ok_or_else(|| format!("room {room_id} not found"))?;
+            // Hidden rooms are not exposed through the query/plugin surface.
+            if room.control_snapshot().hidden {
+                return Err(format!("room {room_id} not found"));
+            }
             let snapshot = build_snapshot(state, room_id, room);
             serde_json::to_value(snapshot)
                 .map_err(|error| format!("serialize room snapshot: {error}"))

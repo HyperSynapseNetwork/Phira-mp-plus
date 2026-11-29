@@ -256,6 +256,19 @@ impl PlusServerState {
 
     /// Publish a room event to the SSE hub and the room monitor (if connected).
     pub async fn publish_room_event(&self, event: RoomEvent) {
+        // Hidden rooms must not leak through SSE or the official monitor.
+        let room_id = match &event {
+            RoomEvent::CreateRoom { room, .. }
+            | RoomEvent::UpdateRoom { room, .. }
+            | RoomEvent::JoinRoom { room, .. }
+            | RoomEvent::LeaveRoom { room, .. }
+            | RoomEvent::PlayerScore { room, .. }
+            | RoomEvent::StartRound { room, .. } => room.to_string(),
+        };
+        let hidden = self
+            .room_snapshot(&room_id)
+            .map(|snapshot| snapshot.hidden)
+            .unwrap_or(false);
         // Enqueue to PersistenceWorker (exclusive — no direct DB fallback)
         if let Err(e) = self
             .persistence_worker
@@ -267,10 +280,12 @@ impl PlusServerState {
         {
             warn!(kind = %e.kind(), "publish_room_event enqueue failed");
         }
-        self.events.publish_room_event(event.clone());
-        if let Some(monitor) = self.get_room_monitor().await {
-            // 监控事件非客户端状态事件，cutover 不适用。
-            monitor.try_send(ServerCommand::RoomEvent(event), None).await;
+        if !hidden {
+            self.events.publish_room_event(event.clone());
+            if let Some(monitor) = self.get_room_monitor().await {
+                // 监控事件非客户端状态事件，cutover 不适用。
+                monitor.try_send(ServerCommand::RoomEvent(event), None).await;
+            }
         }
     }
 }
