@@ -297,12 +297,13 @@ impl PlusServer {
         state.ban_manager.register_fields().await;
         // PostgreSQL is the ban authority: load it before accepting sessions.
         // A load failure must abort startup (fail-closed).
-        if let crate::db::DbManager::Pg(pool) = &state.db_manager {
-            state.ban_manager.set_pg_pool(pool.clone());
-            state.ban_manager.load_from_pg().await.map_err(|e| {
-                anyhow::anyhow!("ban authority load from PostgreSQL failed: {e}")
-            })?;
-        }
+        let crate::db::DbManager::Pg(pool) = &state.db_manager;
+        state.ban_manager.set_pg_pool(pool.clone());
+        state
+            .ban_manager
+            .load_from_pg()
+            .await
+            .map_err(|e| anyhow::anyhow!("ban authority load from PostgreSQL failed: {e}"))?;
 
         // 设置发送聊天消息能力（供插件使用）
         let s = Arc::clone(&state);
