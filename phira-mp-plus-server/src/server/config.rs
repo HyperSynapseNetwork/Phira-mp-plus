@@ -798,14 +798,15 @@ impl PlusConfig {
                 "compatibility.minimum_response_latency_ms 不能超过 1000ms".into(),
             ));
         }
-        // 认证预算必须容纳最低响应时延与提交后 flush 预留，否则认证响应会
-        // 稳定撞上官方客户端 deadline：min_latency < auth_deadline - flush_reserve。
-        if self.compatibility.minimum_response_latency_ms
-            + self.compatibility.commit_response_reserve_ms
+        // `commit_response_reserve_ms` 就是文档中的提交后响应/发送/flush
+        // 预留。认证预算必须容纳最低响应时延与该预留，否则认证响应会稳定
+        // 撞上官方客户端 deadline：min_latency < auth_deadline - flush_reserve。
+        let flush_reserve = self.compatibility.commit_response_reserve_ms;
+        if self.compatibility.minimum_response_latency_ms + flush_reserve
             >= self.compatibility.auth_deadline_ms
         {
             return Err(AppError::ConfigValidation(
-                "compatibility.minimum_response_latency_ms + commit_response_reserve_ms 必须严格小于 auth_deadline_ms：否则认证响应预算被时延/刷盘预留吃光"
+                "compatibility.minimum_response_latency_ms + flush_reserve (commit_response_reserve_ms) 必须严格小于 auth_deadline_ms：否则认证响应预算被时延/刷盘预留吃光"
                     .into(),
             ));
         }
