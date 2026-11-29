@@ -441,10 +441,10 @@ async fn run_lifecycle_maintenance(
                     // instead of waiting for the playing timeout.
                     let all_aborted = match &as_.state.lifecycle {
                         InternalRoomState::Playing { results, aborted } => {
-                            let users = lc.users().await;
-                            !users.is_empty()
-                                && users.iter().all(|u| {
-                                    results.contains_key(&u.id) || aborted.contains(&u.id)
+                            let members = &as_.state.members.users;
+                            !members.is_empty()
+                                && members.iter().all(|id| {
+                                    results.contains_key(id) || aborted.contains(id)
                                 })
                         }
                         _ => false,

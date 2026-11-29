@@ -972,6 +972,7 @@ pub(super) async fn force_end_playing(
     if all_done {
         // Save round history directly
         if let InternalRoomState::Playing { .. } = &state.lifecycle {
+            let round_uuid = state.round.round_id;
             let completed_round = save_round_history(
                 lc,
                 &mut state.lifecycle,
@@ -987,6 +988,21 @@ pub(super) async fn force_end_playing(
                     round: crate::room::protocol_round(round),
                 })
                 .await;
+            }
+            // RoundComplete parity with the normal end path.
+            if let Some(pm) = &lc.room().plugin_manager {
+                pm.dispatch_event(PluginEvent::RoundComplete {
+                    room_id: lc.room().id.to_string(),
+                    chart_id: state.chart.unwrap_or(0),
+                    chart_name: state.chart_name.clone().unwrap_or_default(),
+                })
+                .await;
+            }
+            if let Some(round_uuid) = round_uuid {
+                lc.publish_runtime_event(crate::event_bus::MpEvent::RoundCompleted {
+                    room_id: lc.room().id.clone(),
+                    round_id: round_uuid.to_string(),
+                });
             }
         }
         // Round close is now part of the atomic commit_round_completed
@@ -1300,7 +1316,6 @@ impl RoomCommandHandler {
             RoomActorCommand::KickUser {
                 room_id,
                 target_id,
-                deadline,
                 ..
             } => {
                 let users = lc.users().await;
@@ -1397,7 +1412,9 @@ impl RoomCommandHandler {
                 if !should_drop {
                     // A kicked player may have been the only blocker for
                     // starting/finishing; re-evaluate at the actor ordering point.
-                    let _ = check_all_ready(lc, as_, *deadline).await;
+                    let kick_deadline =
+                        std::time::Instant::now() + std::time::Duration::from_secs(30);
+                    let _ = check_all_ready(lc, as_, kick_deadline).await;
                 }
                 ok(RoomCommandPayload::UserKicked {
                     room_id: room_id.clone().to_string(),
