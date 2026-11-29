@@ -107,6 +107,47 @@ impl BanManager {
         let json = serde_json::to_string(&list)
             .map_err(|e| format!("serialize loaded ip bans: {e}"))?;
         self.extensions.set_global(IP_BAN_KEY, json).await?;
+
+        let room_bans: Vec<(String, i32, String, i64)> = sqlx::query_as(
+            "SELECT room_uuid, user_id, reason, created_at FROM mp_room_bans ORDER BY room_uuid",
+        )
+        .fetch_all(pool)
+        .await
+        .map_err(|e| format!("load room bans: {e}"))?;
+        let mut bans_by_room: std::collections::BTreeMap<String, Vec<RoomBanEntry>> =
+            std::collections::BTreeMap::new();
+        for (room_uuid, user_id, reason, banned_at) in room_bans {
+            bans_by_room.entry(room_uuid).or_default().push(RoomBanEntry {
+                user_id,
+                reason,
+                banned_at,
+            });
+        }
+        for (room_uuid, entries) in bans_by_room {
+            let json = serde_json::to_string(&entries)
+                .map_err(|e| format!("serialize loaded room bans: {e}"))?;
+            self.extensions
+                .set_room_extra(&room_uuid, "blacklist", json)
+                .await?;
+        }
+
+        let whitelist: Vec<(String, i32)> =
+            sqlx::query_as("SELECT room_uuid, user_id FROM mp_room_whitelist ORDER BY room_uuid")
+                .fetch_all(pool)
+                .await
+                .map_err(|e| format!("load room whitelist: {e}"))?;
+        let mut whitelist_by_room: std::collections::BTreeMap<String, Vec<i32>> =
+            std::collections::BTreeMap::new();
+        for (room_uuid, user_id) in whitelist {
+            whitelist_by_room.entry(room_uuid).or_default().push(user_id);
+        }
+        for (room_uuid, entries) in whitelist_by_room {
+            let json = serde_json::to_string(&entries)
+                .map_err(|e| format!("serialize loaded room whitelist: {e}"))?;
+            self.extensions
+                .set_room_extra(&room_uuid, "whitelist", json)
+                .await?;
+        }
         self.extensions.persist().await?;
         info!(
             user_bans = user_bans.len(),
@@ -370,6 +411,21 @@ impl BanManager {
         } else {
             list.push(entry);
         }
+        if let Some(pool) = self.pool.get() {
+            sqlx::query(
+                "INSERT INTO mp_room_bans (room_uuid, user_id, reason, created_at, updated_at) \
+                 VALUES ($1, $2, $3, $4, $4) \
+                 ON CONFLICT (room_uuid, user_id) DO UPDATE SET \
+                   reason = EXCLUDED.reason, updated_at = EXCLUDED.updated_at",
+            )
+            .bind(room_uuid)
+            .bind(user_id)
+            .bind(&reason)
+            .bind(now)
+            .execute(pool)
+            .await
+            .map_err(|e| format!("persist room ban: {e}"))?;
+        }
         let json = serde_json::to_string(&list).map_err(|e| format!("serialize blacklist: {e}"))?;
         self.extensions
             .set_room_extra(room_uuid, "blacklist", json)
@@ -379,6 +435,14 @@ impl BanManager {
     }
 
     pub async fn room_unban_user(&self, room_uuid: &str, user_id: i32) -> Result<(), String> {
+        if let Some(pool) = self.pool.get() {
+            sqlx::query("DELETE FROM mp_room_bans WHERE room_uuid = $1 AND user_id = $2")
+                .bind(room_uuid)
+                .bind(user_id)
+                .execute(pool)
+                .await
+                .map_err(|e| format!("delete room ban: {e}"))?;
+        }
         let mut list = self.get_room_ban_list_raw(room_uuid).await;
         let before = list.len();
         list.retain(|e| e.user_id != user_id);
@@ -429,6 +493,23 @@ impl BanManager {
         if list.contains(&user_id) {
             return Err(format!("用户 {user_id} 已在房间白名单中"));
         }
+        if let Some(pool) = self.pool.get() {
+            sqlx::query(
+                "INSERT INTO mp_room_whitelist (room_uuid, user_id, created_at) \
+                 VALUES ($1, $2, $3) ON CONFLICT (room_uuid, user_id) DO NOTHING",
+            )
+            .bind(room_uuid)
+            .bind(user_id)
+            .bind(
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_millis() as i64)
+                    .unwrap_or(0),
+            )
+            .execute(pool)
+            .await
+            .map_err(|e| format!("persist room whitelist: {e}"))?;
+        }
         list.push(user_id);
         let json = serde_json::to_string(&list).map_err(|e| format!("serialize whitelist: {e}"))?;
         self.extensions
@@ -446,6 +527,14 @@ impl BanManager {
         if list.len() == before {
             return Err(format!("用户 {user_id} 不在房间白名单中"));
         }
+        if let Some(pool) = self.pool.get() {
+            sqlx::query("DELETE FROM mp_room_whitelist WHERE room_uuid = $1 AND user_id = $2")
+                .bind(room_uuid)
+                .bind(user_id)
+                .execute(pool)
+                .await
+                .map_err(|e| format!("delete room whitelist: {e}"))?;
+        }
         let json = serde_json::to_string(&list).map_err(|e| format!("serialize whitelist: {e}"))?;
         self.extensions
             .set_room_extra(room_uuid, "whitelist", json)
@@ -456,6 +545,13 @@ impl BanManager {
 
     /// 清空房间白名单（恢复开放）。
     pub async fn clear_room_whitelist(&self, room_uuid: &str) -> Result<(), String> {
+        if let Some(pool) = self.pool.get() {
+            sqlx::query("DELETE FROM mp_room_whitelist WHERE room_uuid = $1")
+                .bind(room_uuid)
+                .execute(pool)
+                .await
+                .map_err(|e| format!("clear room whitelist: {e}"))?;
+        }
         self.extensions
             .set_room_extra(room_uuid, "whitelist", "[]".to_string())
             .await?;
