@@ -90,3 +90,70 @@ fn user_disconnect_event_kind() {
     assert_eq!(payload.get("server_instance_id").and_then(|v| v.as_str()), Some("inst-1"));
     assert_eq!(payload.get("occurred_at").and_then(|v| v.as_i64()), Some(1_000_000));
 }
+
+// ── Real PostgreSQL: JSONB batch shape (T165a) ────────────────────────
+
+#[tokio::test]
+async fn round_batch_jsonb_appends_and_legacy_objects_stay_readable() {
+    let Ok(url) = std::env::var("PM_TEST_DATABASE_URL") else {
+        // The regular check job has no PostgreSQL service; the db-tests job
+        // sets this variable and runs the real assertions.
+        return;
+    };
+    let pool = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(2)
+        .connect(&url)
+        .await
+        .expect("connect test postgres");
+    phira_mp_plus_server::db::DbManager::new(&url)
+        .await
+        .expect("run migrations");
+
+    let round = format!("round-{}", uuid::Uuid::new_v4());
+    let batch = serde_json::json!([{"seq": 1, "count": 1, "payload": []}]).to_string();
+    for _ in 0..2 {
+        sqlx::query(
+            "INSERT INTO mp_round_player_data \
+             (data_uuid, round_uuid, player_id, touches, judges, touch_batches, judge_batches, created_at, updated_at, sequence) \
+             VALUES (gen_random_uuid()::text, $1, 1, '[]'::jsonb, '[]'::jsonb, $2::jsonb, '[]'::jsonb, 0, 0, nextval('mp_persist_sequence')) \
+             ON CONFLICT (round_uuid, player_id) DO UPDATE SET \
+               touch_batches = mp_round_player_data.touch_batches || $2::jsonb",
+        )
+        .bind(&round)
+        .bind(&batch)
+        .execute(&pool)
+        .await
+        .expect("append batch");
+    }
+
+    let len: i64 =
+        sqlx::query_scalar("SELECT jsonb_array_length(touch_batches) FROM mp_round_player_data WHERE round_uuid = $1")
+            .bind(&round)
+            .fetch_one(&pool)
+            .await
+            .expect("read batch length");
+    assert_eq!(len, 2, "both batches must be appended, not key-merged");
+
+    // A legacy object row must not make jsonb_array_elements error.
+    sqlx::query("UPDATE mp_round_player_data SET touch_batches = '{\"seq\":1}'::jsonb WHERE round_uuid = $1")
+        .bind(&round)
+        .execute(&pool)
+        .await
+        .expect("write legacy object");
+    let rows: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM mp_round_player_data, \
+         jsonb_array_elements(CASE WHEN jsonb_typeof(touch_batches) = 'array' THEN touch_batches ELSE '[]'::jsonb END) AS b \
+         WHERE round_uuid = $1",
+    )
+    .bind(&round)
+    .fetch_one(&pool)
+    .await
+    .expect("legacy object must be readable");
+    assert_eq!(rows, 0);
+
+    sqlx::query("DELETE FROM mp_round_player_data WHERE round_uuid = $1")
+        .bind(&round)
+        .execute(&pool)
+        .await
+        .expect("cleanup");
+}
