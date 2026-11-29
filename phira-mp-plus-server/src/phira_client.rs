@@ -19,6 +19,11 @@ use std::{
 use tokio::time;
 use tracing::warn;
 
+/// Hard cap for a single chart audio payload decompressed into memory. The ZIP
+/// central directory can claim 4 GiB uncompressed; preallocating that would OOM
+/// the server before any validation.
+const MAX_CHART_AUDIO_BYTES: usize = 32 * 1024 * 1024;
+
 pub const PHIRA_RETRY_NOTICE: &str = "Phira服务器太烂了，我们正在重试以保证你的流畅体验";
 pub const PHIRA_LEGACY_502_MARKER: &str = "认证失败 502错误";
 pub const PHIRA_LEGACY_502_TEXT: &str =
@@ -936,15 +941,36 @@ impl PhiraRetryClient {
             return None;
         };
 
-        // 6. Decompress（stored 直读 / deflate 解压）
+        // 6. Decompress（stored 直读 / deflate 解压），严格限制解压体积。
+        if entry.uncompressed_size as u64 > MAX_CHART_AUDIO_BYTES as u64 {
+            tracing::warn!(
+                file_url,
+                uncompressed = entry.uncompressed_size,
+                "chart_duration: audio exceeds safety cap"
+            );
+            return None;
+        }
         let audio: Vec<u8> = if entry.compression == 0 {
             compressed.get(..entry.uncompressed_size as usize)?.to_vec()
         } else if entry.compression == 8 {
             use std::io::Read;
             let mut decoder = flate2::read::DeflateDecoder::new(compressed);
-            let mut buf = Vec::with_capacity(entry.uncompressed_size as usize);
-            if decoder.read_to_end(&mut buf).is_err() {
+            // Preallocate at most the cap and stop reading at cap+1 bytes so a
+            // zip bomb cannot expand past the limit.
+            let mut buf = Vec::with_capacity(
+                (entry.uncompressed_size as usize).min(MAX_CHART_AUDIO_BYTES),
+            );
+            if decoder
+                .by_ref()
+                .take((MAX_CHART_AUDIO_BYTES + 1) as u64)
+                .read_to_end(&mut buf)
+                .is_err()
+            {
                 tracing::debug!(file_url, "chart_duration: deflate decode failed");
+                return None;
+            }
+            if buf.len() > MAX_CHART_AUDIO_BYTES {
+                tracing::warn!(file_url, "chart_duration: deflate output exceeds safety cap");
                 return None;
             }
             buf
