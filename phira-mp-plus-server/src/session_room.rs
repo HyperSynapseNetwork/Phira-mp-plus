@@ -1015,12 +1015,6 @@ pub async fn leave_room(
             origin.to_room_origin(),
         )
         .await;
-    let room_dropped = result
-        .as_ref()
-        .ok()
-        .and_then(|v| v.get("room_dropped"))
-        .and_then(|v| v.as_bool())
-        .unwrap_or(false);
     // 审计 P3/PMP25 P4: Actor RemoveUser 失败时返回 Err，不再走 direct fallback。
     if result.is_err() {
         let err_msg = format!("Actor RemoveUser failed for user {}", user.id);
@@ -1406,6 +1400,7 @@ pub async fn played(
             &user.server,
             &room.id.to_string(),
             user.id,
+            res.id,
             res.score,
             res.accuracy,
             res.perfect,

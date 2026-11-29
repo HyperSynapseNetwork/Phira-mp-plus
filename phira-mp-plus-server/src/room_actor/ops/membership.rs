@@ -229,30 +229,4 @@ impl RoomCommandGateway {
         )
         .into_untyped()
     }
-
-    // ── CheckAllReady (fire-and-forget) ────────────────────────────────────
-
-    /// PMP45 P0-O: 响应后 fire-and-forget 的 `check_all_ready` 重入。
-    ///
-    /// 暂未使用（RemoveUser 当前同步执行 check_all_ready 以避免 E0391 类型
-    /// 循环）；保留供未来在 Actor 排序点异步重入检查使用。
-    #[allow(dead_code)]
-    pub async fn fire_check_all_ready(
-        &self,
-        state: &PlusServerState,
-        room_id: &str,
-        deadline: Instant,
-    ) {
-        let Some(tx) = self.room_mailbox_sender(room_id).await else {
-            return;
-        };
-        let (reply, _rx) = tokio::sync::oneshot::channel::<()>();
-        let cmd = RoomActorCommand::CheckAllReady {
-            room_id: room_id.to_string(),
-            deadline,
-            reply,
-        };
-        let _ = tx.send(cmd).await;
-        let _ = state; // 与其它 gateway 方法保持签名一致（room 校验用 state）
-    }
 }

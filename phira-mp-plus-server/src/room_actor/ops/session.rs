@@ -148,6 +148,7 @@ impl RoomCommandGateway {
         state: &PlusServerState,
         room_id: &str,
         user_id: i32,
+        record_id: i32,
         score: i32,
         accuracy: f32,
         perfect: i32,
@@ -168,6 +169,7 @@ impl RoomCommandGateway {
             .room_mailbox(&rid, Some(deadline), |reply| RoomActorCommand::SubmitResult {
                 room_id: rid.clone(),
                 user_id,
+                record_id,
                 score,
                 accuracy,
                 perfect,
