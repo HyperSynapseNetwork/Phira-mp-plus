@@ -1814,9 +1814,12 @@ impl Session {
                                 crate::official_client_compat::timing::CompatTiming::from_config(
                                     &server.config,
                                 )
-                                .wait_until_minimum_bounded(
+                                .wait_until_minimum_reserving(
                                     auth_received_at,
                                     Some(auth_deadline),
+                                    std::time::Duration::from_millis(
+                                        server.config.compatibility.commit_response_reserve_ms,
+                                    ),
                                 )
                                 .await;
                                 // PMP44 P0-D: flush 前检查——绝不发送 Authenticate(Ok)
