@@ -77,6 +77,13 @@ jobs:
           cache-on-failure: true
       - name: Workspace version consistency
         run: python3 scripts/sync-workspace-version.py --check
+      - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2
+        with:
+          tool: wasm-tools
+      - name: Build WASM test fixture
+        run: |
+          rustup target add wasm32-unknown-unknown
+          make -C phira-mp-plus-server/tests/test-plugin
       - name: Check
         run: cargo check --locked --workspace --all-targets --all-features
       - name: Tests
