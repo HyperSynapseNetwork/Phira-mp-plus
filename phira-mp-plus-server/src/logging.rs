@@ -296,7 +296,7 @@ pub fn redact_sensitive(message: &str) -> String {
 /// Formatting may call `write` more than once per line, so bytes are buffered
 /// until a newline and only then redacted and forwarded; a secret split across
 /// two writes therefore cannot leak half of itself.
-struct RedactingWriter<W> {
+struct RedactingWriter<W: Write> {
     inner: W,
     buffer: String,
 }
@@ -326,7 +326,7 @@ impl<W: Write> Write for RedactingWriter<W> {
     }
 }
 
-impl<W> Drop for RedactingWriter<W> {
+impl<W: Write> Drop for RedactingWriter<W> {
     fn drop(&mut self) {
         let _ = self.flush();
     }
