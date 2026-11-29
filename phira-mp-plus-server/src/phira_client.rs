@@ -701,14 +701,14 @@ impl PhiraRetryClient {
                         self.circuit_breaker.record_failure();
                         self.record_failure_kind(
                             PhiraHttpFailureKind::RetryableStatus,
-                            format!("Phira API request failed: {status} {body}"),
+                            format!("Phira API request failed: {status}"),
                         );
                     } else {
                         // Client-side/non-retryable statuses are real failures for the caller,
                         // but they should not open the upstream circuit breaker.
                         self.record_failure_kind(
                             PhiraHttpFailureKind::NonRetryableStatus,
-                            format!("Phira API request failed: {status} {body}"),
+                            format!("Phira API request failed: {status}"),
                         );
                     }
                     if status == reqwest::StatusCode::BAD_GATEWAY
@@ -716,7 +716,7 @@ impl PhiraRetryClient {
                     {
                         bail!(PHIRA_LEGACY_502_TEXT);
                     }
-                    bail!("Phira API request failed: {status} {body}");
+                    bail!("Phira API request failed: {status}");
                 }
                 Err(err) if phira_error_retryable(&err) && attempt < self.policy.max_retries => {
                     self.counters.retry_attempts.fetch_add(1, Ordering::Relaxed);
@@ -783,6 +783,39 @@ impl PhiraRetryClient {
         .ok()
     }
 
+    /// Reject URL literals that point at loopback/private/link-local/metadata
+    /// addresses. Domain names are allowed (the configured endpoint is
+    /// operator-controlled); redirects are already disabled.
+    fn url_is_denied(url: &str) -> bool {
+        let Ok(parsed) = reqwest::Url::parse(url) else {
+            return true;
+        };
+        let Some(host) = parsed.host_str() else {
+            return true;
+        };
+        if host.eq_ignore_ascii_case("localhost") {
+            return true;
+        }
+        let Ok(ip) = host.parse::<std::net::IpAddr>() else {
+            return false;
+        };
+        match ip {
+            std::net::IpAddr::V4(v4) => {
+                v4.is_private()
+                    || v4.is_loopback()
+                    || v4.is_link_local()
+                    || v4.is_unspecified()
+                    || v4.is_broadcast()
+            }
+            std::net::IpAddr::V6(v6) => {
+                v6.is_loopback()
+                    || v6.is_unspecified()
+                    || v6.is_unique_local()
+                    || v6.is_unicast_link_local()
+            }
+        }
+    }
+
     /// Read a response body with a hard byte cap. `Response::bytes()` buffers
     /// the entire body, so a server that ignores Range and returns the whole
     /// .phira file could OOM the process.
@@ -807,6 +840,10 @@ impl PhiraRetryClient {
     /// 全局 5s 超时用宽松值，避免慢链路掐断下载导致时长回退 120s。
     pub async fn fetch_chart_duration(&self, file_url: &str) -> Option<f64> {
         const CHART_AUDIO_FETCH_TIMEOUT: Duration = Duration::from_secs(100);
+        if Self::url_is_denied(file_url) {
+            tracing::warn!(file_url, "chart_duration: refusing private/loopback chart URL");
+            return None;
+        }
 
         // 1. Download last 64KB to find EOCD + central directory offset
         let tail_resp = self
