@@ -793,6 +793,8 @@ impl PhiraRetryClient {
         let Some(host) = parsed.host_str() else {
             return true;
         };
+        // `Url::host_str()` keeps IPv6 brackets: [::1] -> ::1.
+        let host = host.trim_start_matches('[').trim_end_matches(']');
         if host.eq_ignore_ascii_case("localhost") {
             return true;
         }
@@ -829,6 +831,7 @@ impl PhiraRetryClient {
         let Some(host) = parsed.host_str() else {
             return true;
         };
+        let host = host.trim_start_matches('[').trim_end_matches(']');
         if host.parse::<std::net::IpAddr>().is_ok() {
             return false; // literal already checked by url_is_denied
         }
