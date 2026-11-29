@@ -223,10 +223,9 @@ async fn rollback_failed_auth(
     send_err: bool,
     reason: String,
 ) {
-    if let Some(session) = this.get() {
-        session.activation_state.store(2, Ordering::Release);
-        session.active_notify.notify_one();
-    }
+    // 失败激活必须单点完成：只有绑定恢复、内存清理与拒绝帧 flush 全部结束后，
+    // 才写终态并唤醒 accept。提前唤醒会让 accept 在回滚中途关闭 stream，打断
+    // 正在执行的绑定恢复与 rejection flush（且可能 abort 认证任务本身）。
     let user_id = user.map(|u| u.id).unwrap_or_default();
     let user_name = user.map(|u| u.name.clone()).unwrap_or_default();
     if let Some(user) = user {
@@ -339,6 +338,8 @@ async fn rollback_failed_auth(
         send_auth_rejection(send_tx, reason).await;
     }
     if let Some(session) = this.get() {
+        session.activation_state.store(2, Ordering::Release);
+        session.active_notify.notify_one();
         session.stream.close();
         let _ = server.lost_con_tx.try_send(session.id);
     }
@@ -1578,7 +1579,14 @@ impl Session {
                                     let tx = crate::session_actor::init_session_mailbox(session);
                                     let _ = session.actor_tx.set(tx);
                                 }
-                                let room_state = match user.room.read().await.as_ref() {
+                                // 克隆房间句柄后立即释放 user.room 读锁：绝不持读锁跨
+                                // `bind_and_snapshot().await`，否则与 CloseRoom/KickUser 的
+                                // 写锁路径构成 AB-BA 死锁。
+                                let room = {
+                                    let guard = user.room.read().await;
+                                    guard.as_ref().map(Arc::clone)
+                                };
+                                let room_state = match room {
                                     Some(room) => {
                                         // PMP45 P0-F / PMP46 Blocker 2: 优先经 Room Actor
                                         // 原子快照（`BindAndSnapshot`）。Room Actor 在自身
