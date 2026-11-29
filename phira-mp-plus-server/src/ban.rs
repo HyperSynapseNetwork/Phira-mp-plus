@@ -44,11 +44,76 @@ pub struct IpBanEntry {
 
 pub struct BanManager {
     extensions: Arc<ExtensionManager>,
+    /// PostgreSQL authority. When set, startup loads these tables and every
+    /// ban/unban writes here before updating the in-memory extension mirror.
+    pool: std::sync::OnceLock<sqlx::PgPool>,
 }
 
 impl BanManager {
     pub fn new(extensions: Arc<ExtensionManager>) -> Self {
-        Self { extensions }
+        Self {
+            extensions,
+            pool: std::sync::OnceLock::new(),
+        }
+    }
+
+    /// Attach the authoritative PostgreSQL pool. Called once during startup;
+    /// `load_from_pg` must run after this and before accepting connections.
+    pub fn set_pg_pool(&self, pool: sqlx::PgPool) {
+        let _ = self.pool.set(pool);
+    }
+
+    /// Load the authoritative ban tables into the extension mirror. A query
+    /// failure must prevent the server from starting (fail-closed).
+    pub async fn load_from_pg(&self) -> Result<(), String> {
+        let Some(pool) = self.pool.get() else {
+            return Ok(());
+        };
+        let user_bans: Vec<(i32, String)> =
+            sqlx::query_as("SELECT user_id, reason FROM mp_user_bans")
+                .fetch_all(pool)
+                .await
+                .map_err(|e| format!("load user bans: {e}"))?;
+        {
+            let mut store = self.extensions.store().write().await;
+            // PostgreSQL is authoritative: clear the local mirror's user-ban
+            // fields before applying the loaded rows so stale local bans do
+            // not survive a restart.
+            for data in store.user_data.values_mut() {
+                if data.contains_key(BAN_STATUS_KEY) {
+                    data.insert(BAN_STATUS_KEY.to_string(), String::new());
+                    data.insert(BAN_REASON_KEY.to_string(), String::new());
+                }
+            }
+            for (user_id, reason) in &user_bans {
+                set_ban_record(&mut store, *user_id, BANNED_STATUS, reason)?;
+            }
+        }
+        let ip_bans: Vec<(String, String, i64)> =
+            sqlx::query_as("SELECT ip, reason, created_at FROM mp_ip_bans")
+                .fetch_all(pool)
+                .await
+                .map_err(|e| format!("load ip bans: {e}"))?;
+        let list: Vec<IpBanEntry> = ip_bans
+            .into_iter()
+            .filter_map(|(ip, reason, banned_at)| {
+                ip.parse::<IpAddr>().ok().map(|ip| IpBanEntry {
+                    ip,
+                    reason,
+                    banned_at,
+                })
+            })
+            .collect();
+        let json = serde_json::to_string(&list)
+            .map_err(|e| format!("serialize loaded ip bans: {e}"))?;
+        self.extensions.set_global(IP_BAN_KEY, json).await?;
+        self.extensions.persist().await?;
+        info!(
+            user_bans = user_bans.len(),
+            ip_bans = list.len(),
+            "ban authority loaded from PostgreSQL"
+        );
+        Ok(())
     }
 
     pub async fn register_fields(&self) {
@@ -84,6 +149,17 @@ impl BanManager {
         if list.iter().any(|e| e.ip == ip) {
             return Err(format!("IP {ip} 已在封禁列表中"));
         }
+        if let Some(pool) = self.pool.get() {
+            sqlx::query(
+                "INSERT INTO mp_ip_bans (ip, reason, created_at, updated_at)                  VALUES ($1, $2, $3, $3)                  ON CONFLICT (ip) DO UPDATE SET reason = EXCLUDED.reason, updated_at = EXCLUDED.updated_at",
+            )
+            .bind(ip.to_string())
+            .bind(&reason)
+            .bind(now)
+            .execute(pool)
+            .await
+            .map_err(|e| format!("persist IP ban: {e}"))?;
+        }
         list.push(IpBanEntry {
             ip,
             reason: reason.clone(),
@@ -98,6 +174,13 @@ impl BanManager {
     }
 
     pub async fn unban_ip(&self, ip: IpAddr) -> Result<(), String> {
+        if let Some(pool) = self.pool.get() {
+            sqlx::query("DELETE FROM mp_ip_bans WHERE ip = $1")
+                .bind(ip.to_string())
+                .execute(pool)
+                .await
+                .map_err(|e| format!("delete IP ban: {e}"))?;
+        }
         let mut list = self.get_ip_ban_list_raw().await;
         let before = list.len();
         list.retain(|e| e.ip != ip);
@@ -171,6 +254,21 @@ impl BanManager {
 
     pub async fn ban_user(&self, user_id: i32, reason: &str) -> Result<String, String> {
         let reason = normalize_reason(reason);
+        if let Some(pool) = self.pool.get() {
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_millis() as i64)
+                .unwrap_or(0);
+            sqlx::query(
+                "INSERT INTO mp_user_bans (user_id, reason, created_at, updated_at)                  VALUES ($1, $2, $3, $3)                  ON CONFLICT (user_id) DO UPDATE SET reason = EXCLUDED.reason, updated_at = EXCLUDED.updated_at",
+            )
+            .bind(user_id)
+            .bind(&reason)
+            .bind(now)
+            .execute(pool)
+            .await
+            .map_err(|e| format!("persist user ban: {e}"))?;
+        }
         {
             let mut store = self.extensions.store().write().await;
             set_ban_record(&mut store, user_id, BANNED_STATUS, &reason)?;
@@ -181,6 +279,13 @@ impl BanManager {
     }
 
     pub async fn unban_user(&self, user_id: i32) -> Result<(), String> {
+        if let Some(pool) = self.pool.get() {
+            sqlx::query("DELETE FROM mp_user_bans WHERE user_id = $1")
+                .bind(user_id)
+                .execute(pool)
+                .await
+                .map_err(|e| format!("delete user ban: {e}"))?;
+        }
         {
             let mut store = self.extensions.store().write().await;
             set_ban_record(&mut store, user_id, "", "")?;
