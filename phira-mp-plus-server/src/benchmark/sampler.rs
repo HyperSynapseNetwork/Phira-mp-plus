@@ -117,7 +117,9 @@ impl Default for CpuSampler {
 
 #[cfg(test)]
 mod tests {
-    use super::{page_size_bytes, read_rss_bytes, rss_sampling_supported};
+    use super::page_size_bytes;
+    #[cfg(target_os = "linux")]
+    use super::{read_rss_bytes, rss_sampling_supported};
 
     #[test]
     fn page_size_is_plausible() {
