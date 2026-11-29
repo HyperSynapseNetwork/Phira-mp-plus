@@ -1214,10 +1214,16 @@ impl RoomCommandHandler {
                 // Find the target user (if any) and get display name from actor_state
                 let (_host_id, host_name, system_host) = match target_id {
                     Some(uid) => {
-                        let fallback_name = {
-                            let users = lc.users().await;
-                            users.iter().find(|u| u.id == *uid).map(|u| u.name.clone())
-                        };
+                        // Refuse to promote a non-member: that would leave an
+                        // orphan host id that no connection owns.
+                        let users = lc.users().await;
+                        if !users.iter().any(|u| u.id == *uid) {
+                            return err("target is not a room member");
+                        }
+                        let fallback_name = users
+                            .iter()
+                            .find(|u| u.id == *uid)
+                            .map(|u| u.name.clone());
                         let name = as_
                             .display_names
                             .get(uid)
