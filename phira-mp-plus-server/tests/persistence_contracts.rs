@@ -157,3 +157,64 @@ async fn round_batch_jsonb_appends_and_legacy_objects_stay_readable() {
         .await
         .expect("cleanup");
 }
+
+#[tokio::test]
+async fn retention_trims_with_equal_and_null_timestamps() {
+    let Ok(url) = std::env::var("PM_TEST_DATABASE_URL") else {
+        return;
+    };
+    let pool = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(2)
+        .connect(&url)
+        .await
+        .expect("connect test postgres");
+    phira_mp_plus_server::db::DbManager::new(&url)
+        .await
+        .expect("run migrations");
+
+    let table = format!(
+        "retention_probe_{}",
+        uuid::Uuid::new_v4().simple()
+    );
+    sqlx::query(&format!(
+        "CREATE TABLE {table} (id BIGSERIAL PRIMARY KEY, created_at BIGINT)"
+    ))
+    .execute(&pool)
+    .await
+    .expect("create probe table");
+    for _ in 0..5 {
+        sqlx::query(&format!("INSERT INTO {table} (created_at) VALUES (1000)"))
+            .execute(&pool)
+            .await
+            .expect("insert equal timestamp");
+    }
+    for _ in 0..2 {
+        sqlx::query(&format!("INSERT INTO {table} (created_at) VALUES (NULL)"))
+            .execute(&pool)
+            .await
+            .expect("insert null timestamp");
+    }
+
+    let mut retention = std::collections::HashMap::new();
+    retention.insert(
+        table.clone(),
+        phira_mp_plus_server::server::config::TableRetention {
+            max_rows: Some(2),
+            days: None,
+            time_col: Some("created_at".to_string()),
+        },
+    );
+    let db = phira_mp_plus_server::db::DbManager::Pg(pool.clone());
+    db.cleanup_expired(&retention).await;
+
+    let count: i64 = sqlx::query_scalar(&format!("SELECT count(*) FROM {table}"))
+        .fetch_one(&pool)
+        .await
+        .expect("count retained");
+    assert_eq!(count, 1, "80% of cap 2 keeps exactly one row");
+
+    sqlx::query(&format!("DROP TABLE {table}"))
+        .execute(&pool)
+        .await
+        .expect("drop probe table");
+}
