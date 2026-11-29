@@ -102,6 +102,7 @@ impl PluginHttpServer {
             sse_streams: Arc::clone(&self.sse_streams),
             server_state: Arc::clone(&server),
             ws_gate: Arc::new(tokio::sync::Semaphore::new(64)),
+            sse_gate: Arc::new(tokio::sync::Semaphore::new(128)),
         });
 
         // Build Router<()> with all routes. Health endpoints are registered
@@ -198,6 +199,8 @@ pub(super) struct HttpAppState {
     server_state: Arc<PlusServerState>,
     /// Bounds concurrent WebSocket streams so one client cannot exhaust memory.
     ws_gate: Arc<tokio::sync::Semaphore>,
+    /// Bounds concurrent SSE streams.
+    sse_gate: Arc<tokio::sync::Semaphore>,
 }
 
 /// GET /health/live — lightweight process aliveness check.
@@ -225,11 +228,32 @@ async fn health_ready(Extension(_state): Extension<Arc<HttpAppState>>) -> Respon
     }
 }
 
+/// Holds an SSE concurrency permit for the lifetime of the response stream.
+struct GatedEventStream {
+    inner: sse::EventStream,
+    _permit: tokio::sync::OwnedSemaphorePermit,
+}
+
+impl futures::Stream for GatedEventStream {
+    type Item = Result<axum::response::sse::Event, std::convert::Infallible>;
+
+    fn poll_next(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Option<Self::Item>> {
+        futures::Stream::poll_next(self.inner.as_mut(), cx)
+    }
+}
+
 async fn general_sse_handler(Extension(state): Extension<Arc<HttpAppState>>) -> Response {
-    sse_response(
-        sse::general_stream(state.events.subscribe_general()),
-        Duration::from_secs(15),
-    )
+    let Ok(permit) = state.sse_gate.clone().try_acquire_owned() else {
+        return StatusCode::TOO_MANY_REQUESTS.into_response();
+    };
+    let stream: sse::EventStream = Box::pin(GatedEventStream {
+        inner: sse::general_stream(state.events.subscribe_general()),
+        _permit: permit,
+    });
+    sse_response(stream, Duration::from_secs(15))
 }
 
 fn sse_response(stream: sse::EventStream, interval: Duration) -> Response {
