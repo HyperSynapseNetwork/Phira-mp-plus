@@ -21,10 +21,9 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           fetch-depth: 0
-      - uses: actions-rust-lang/setup-rust-toolchain@v1
       - name: 自动更新 C 版本号
         id: patch
         shell: bash
@@ -45,14 +44,14 @@ jobs:
           PATCH=$((CURRENT_C + 1))
           NEW_VERSION="${MAJOR}.${MINOR}.${PATCH}"
           echo "current=$CURRENT_C computed=$PATCH"
-          # 无条件同步 lockfile：依赖变更时由 auto-patch 自动更新并提交
-          cargo generate-lockfile
-          if [[ "$CURRENT_C" != "$PATCH" && "${{ github.ref }}" == "refs/heads/main" && "${{ github.event_name }}" == "push" ]]; then
-            python scripts/sync-workspace-version.py "$NEW_VERSION"
-          fi
+          # 版本同步脚本同时改写 Cargo.toml 与 Cargo.lock（不再调用
+          # `cargo generate-lockfile`：那会在 CI 里静默重写锁文件，破坏
+          # `release.yml --locked` 的可复现性）。phira-plugin-sdk 使用
+          # 独立版本号，不随 server 联动。
+          python3 scripts/sync-workspace-version.py "$NEW_VERSION"
           git config user.name "github-actions"
           git config user.email "actions@github.com"
-          git add phira-mp-plus-server/Cargo.toml phira-plugin-sdk/Cargo.toml Cargo.lock
+          git add phira-mp-plus-server/Cargo.toml Cargo.lock
           if ! git diff --cached --quiet; then
             git commit -m "chore: sync version + lockfile [skip ci]"
             git pull --rebase origin main
@@ -66,18 +65,18 @@ jobs:
     permissions:
       contents: read
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           ref: ${{ needs.auto-patch.outputs.build_ref }}
           fetch-depth: 0
-      - uses: actions-rust-lang/setup-rust-toolchain@v1
+      - uses: actions-rust-lang/setup-rust-toolchain@166cdcfd11aee3cb47222f9ddb555ce30ddb9659 # v1
         with:
           components: clippy
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           cache-on-failure: true
       - name: Workspace version consistency
-        run: python scripts/sync-workspace-version.py --check
+        run: python3 scripts/sync-workspace-version.py --check
       - name: Check
         run: cargo check --locked --workspace --all-targets --all-features
       - name: Tests
@@ -92,14 +91,14 @@ jobs:
     permissions:
       contents: read
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           ref: ${{ needs.auto-patch.outputs.build_ref }}
           fetch-depth: 0
-      - uses: actions-rust-lang/setup-rust-toolchain@v1
+      - uses: actions-rust-lang/setup-rust-toolchain@166cdcfd11aee3cb47222f9ddb555ce30ddb9659 # v1
         with:
           target: x86_64-pc-windows-msvc
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           key: check-windows
           cache-on-failure: true
@@ -128,17 +127,16 @@ jobs:
     runs-on: ${{ matrix.os }}
     permissions:
       contents: read
-      attestations: write
     env: ${{ matrix.env }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           ref: ${{ needs.auto-patch.outputs.build_ref }}
           fetch-depth: 0
-      - uses: actions-rust-lang/setup-rust-toolchain@v1
+      - uses: actions-rust-lang/setup-rust-toolchain@166cdcfd11aee3cb47222f9ddb555ce30ddb9659 # v1
         with:
           target: ${{ matrix.target }}
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           key: build-${{ matrix.target }}
           cache-on-failure: true
@@ -147,7 +145,7 @@ jobs:
         run: ${{ matrix.setup }}
       - name: cargo build
         run: cargo build --locked --release --features sentry --target ${{ matrix.target }}
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: ${{ matrix.artifact }}
           path: ${{ matrix.artifact-path }}

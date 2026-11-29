@@ -39,7 +39,21 @@ else
   gh run view "$RUN_ID" --json jobs --jq '.jobs[] | select(.conclusion=="failure") | "  - \(.name): \(.url)"' 2>/dev/null || true
   echo ""
   echo "--- Latest check job logs (errors) ---"
-  gh run view "$RUN_ID" --log --job "check" 2>/dev/null | grep -E "(^error|^Error|error\[|Error\(|FAIL|failed|Compilation error|cannot find|not found|expected )" | head -30 || echo "(no common error patterns found)"
+  # `gh run view --job` expects the numeric job database ID, not the display
+  # name. Resolve it first; otherwise the command silently returns nothing and
+  # the monitor reports a green-looking empty log.
+  CHECK_JOB_ID=$(gh run view "$RUN_ID" --json jobs \
+    --jq '.jobs[] | select(.name == "check") | .databaseId' 2>/dev/null \
+    | sed -n '1p' || true)
+  if [ -n "$CHECK_JOB_ID" ]; then
+    # Use `sed -n '1,30p'` instead of `head`: head closes the pipe early and
+    # makes grep die with SIGPIPE (exit 141) under `set -o pipefail`.
+    gh run view "$RUN_ID" --log --job "$CHECK_JOB_ID" 2>/dev/null \
+      | grep -E "(^error|^Error|error\[|Error\(|FAIL|failed|Compilation error|cannot find|not found|expected )" \
+      | sed -n '1,30p' || echo "(no common error patterns found)"
+  else
+    echo "(check job not found in run $RUN_ID)"
+  fi
   echo ""
   echo "--- Full URL ---"
   gh run view "$RUN_ID" --json url --jq '.url' 2>/dev/null || echo "(url unavailable)"

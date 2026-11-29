@@ -18,10 +18,10 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
 
+# 默认只读；写权限按 job 最小化授予（release 需要 contents:write，
+# build 需要 provenance 的 id-token/attestations）。
 permissions:
-  contents: write
-  id-token: write
-  attestations: write
+  contents: read
 
 jobs:
   version:
@@ -30,13 +30,22 @@ jobs:
       tag: ${{ steps.tag.outputs.tag }}
       version: ${{ steps.tag.outputs.version }}
     steps:
-      - uses: actions/checkout@v4
+      - name: Enforce main branch for manual dispatch
+        if: github.event_name == 'workflow_dispatch'
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "${GITHUB_REF}" != "refs/heads/main" ]]; then
+            echo "::error::release workflow_dispatch must run from refs/heads/main (got ${GITHUB_REF})"
+            exit 1
+          fi
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - id: tag
         shell: bash
         run: |
           set -euo pipefail
           FULL_VERSION=$(grep '^version = ' phira-mp-plus-server/Cargo.toml | sed 's/.*"\(.*\)"/\1/')
-          python scripts/sync-workspace-version.py --check "$FULL_VERSION"
+          python3 scripts/sync-workspace-version.py --check "$FULL_VERSION"
           if [[ "${GITHUB_REF_TYPE:-}" == "tag" && "${GITHUB_REF_NAME}" != "v$FULL_VERSION" ]]; then
             echo "release tag ${GITHUB_REF_NAME} does not match Cargo version v$FULL_VERSION" >&2
             exit 1
@@ -50,18 +59,18 @@ jobs:
     permissions:
       contents: read
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           fetch-depth: 0
-      - uses: actions-rust-lang/setup-rust-toolchain@v1
+      - uses: actions-rust-lang/setup-rust-toolchain@166cdcfd11aee3cb47222f9ddb555ce30ddb9659 # v1
         with:
           components: clippy
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           key: release-quality
           cache-on-failure: true
       - name: Workspace version consistency
-        run: python scripts/sync-workspace-version.py --check
+        run: python3 scripts/sync-workspace-version.py --check
       - name: Check
         run: cargo check --locked --workspace --all-targets --all-features
       - name: Tests
@@ -100,13 +109,17 @@ jobs:
             setup: ""
             env: {}
     runs-on: ${{ matrix.os }}
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
     env: ${{ matrix.env }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions-rust-lang/setup-rust-toolchain@v1
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions-rust-lang/setup-rust-toolchain@166cdcfd11aee3cb47222f9ddb555ce30ddb9659 # v1
         with:
           target: ${{ matrix.target }}
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           key: release-${{ matrix.target }}
           cache-on-failure: true
@@ -133,10 +146,10 @@ jobs:
           fi
       - name: Generate provenance
         if: matrix.os == 'ubuntu-latest'
-        uses: actions/attest-build-provenance@v1
+        uses: actions/attest-build-provenance@ef244123eb79f2f7a7e75d99086184180e6d0018 # v1
         with:
           subject-path: ${{ matrix.artifact-name }}
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: ${{ matrix.artifact-name }}
           path: ${{ matrix.artifact-name }}
@@ -145,8 +158,10 @@ jobs:
   package-sdk:
     needs: [version, quality-gate]
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - name: 打包 SDK + WIT
         run: |
           set -euo pipefail
@@ -154,7 +169,7 @@ jobs:
           cp -r phira-plugin-sdk _sdk/phira-plugin-sdk
           cp -r wit _sdk/wit
           cd _sdk && tar czf ../phira-plugin-sdk.tar.gz phira-plugin-sdk wit
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: phira-plugin-sdk
           path: phira-plugin-sdk.tar.gz
@@ -165,10 +180,9 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: write
-      attestations: write
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           pattern: phira-*
           merge-multiple: true
@@ -186,7 +200,7 @@ jobs:
             phira-plugin-sdk.tar.gz > SHA256SUMS
           cat SHA256SUMS
       - name: Release
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
         with:
           token: ${{ secrets.GITHUB_TOKEN }}
           tag_name: ${{ needs.version.outputs.tag }}

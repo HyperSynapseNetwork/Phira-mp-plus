@@ -175,9 +175,10 @@ fn configuration_no_unsupported_telemetry_modes() {
         !content.contains("dual_write"),
         "deployment.md must not contain dual_write (removed from codebase)"
     );
+    // Unconditional: both removed modes must stay out of the deployment guide.
     assert!(
-        !content.contains("fallback_only") || content.contains("legacy"),
-        "deployment.md must not recommend fallback_only without legacy marker"
+        !content.contains("fallback_only"),
+        "deployment.md must not mention fallback_only (removed from codebase)"
     );
 }
 
@@ -231,14 +232,22 @@ fn plugin_dev_has_wit_abi_fields() {
 #[test]
 fn plugin_dev_prefers_canonical_wit() {
     let content = read_doc_required("plugin-dev.md");
-    // Must reference canonical WIT or mark legacy as deprecated
+    // Non-vacuous: the canonical WIT path and world must always be documented.
+    assert!(
+        content.contains("wit/phira-plugin.wit"),
+        "plugin-dev.md must document the canonical WIT path"
+    );
+    assert!(
+        content.contains("phira-plugin-v3"),
+        "plugin-dev.md must document the canonical WIT world"
+    );
+    // A legacy path may only appear when explicitly marked deprecated.
     if content.contains("wit/phira/mpplus.wit") {
         assert!(
             content.contains("legacy")
-                || content.contains("v1")
-                || content.contains("canonical")
-                || content.contains("phira-plugin.wit"),
-            "plugin-dev.md: legacy WIT reference must be marked legacy or paired with canonical"
+                || content.contains("deprecated")
+                || content.contains("已废弃"),
+            "plugin-dev.md: legacy WIT reference must be marked legacy/deprecated"
         );
     }
 }
