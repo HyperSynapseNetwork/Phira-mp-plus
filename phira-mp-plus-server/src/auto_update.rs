@@ -137,6 +137,24 @@ fn release_redirect_policy() -> reqwest::redirect::Policy {
     })
 }
 
+pub fn check_updated_version_notice() -> Option<String> {
+    let content = std::fs::read_to_string(UPDATED_VERSION_MARKER).ok()?;
+    let _ = std::fs::remove_file(UPDATED_VERSION_MARKER);
+    let marker_version = content.trim();
+    if marker_version == env!("CARGO_PKG_VERSION") {
+        Some(format!("更新完成：已更新到 v{marker_version}"))
+    } else {
+        warn!(
+            target: "auto_update",
+            marker = marker_version,
+            current = env!("CARGO_PKG_VERSION"),
+            "更新标记版本与当前版本不一致，已清除"
+        );
+        None
+    }
+}
+
+
 pub struct UpdateInfo {
     pub current_version: String,
     pub latest_version: String,
