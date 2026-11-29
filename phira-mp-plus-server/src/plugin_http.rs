@@ -101,6 +101,7 @@ impl PluginHttpServer {
             plugin_manager: Arc::clone(&server.plugin_manager),
             sse_streams: Arc::clone(&self.sse_streams),
             server_state: Arc::clone(&server),
+            ws_gate: Arc::new(tokio::sync::Semaphore::new(64)),
         });
 
         // Build Router<()> with all routes. Health endpoints are registered
@@ -188,6 +189,8 @@ pub(super) struct HttpAppState {
     /// Server state for health checks and diagnostics.
     #[allow(dead_code)]
     server_state: Arc<PlusServerState>,
+    /// Bounds concurrent WebSocket streams so one client cannot exhaust memory.
+    ws_gate: Arc<tokio::sync::Semaphore>,
 }
 
 /// GET /health/live — lightweight process aliveness check.
