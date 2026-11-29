@@ -140,7 +140,7 @@ wasm_runtime:
 |---|---:|---:|---|
 | `port` | `u16` | `12346` | TCP 游戏协议监听端口。Phira 客户端连接这个端口。 |
 | `http_port` | `u16` | `12347` | PMP HTTP/SSE/WebSocket 端口 |
-| `http_bind_address` | `String` | `0.0.0.0` | HTTP/SSE/WebSocket 监听地址。默认所有接口；通过反向代理访问时建议改为 `127.0.0.1`。 |
+| `http_bind_address` | `String` | `127.0.0.1` | HTTP/SSE/WebSocket 监听地址。默认仅本机；直接对外需显式改为 `0.0.0.0` 或具体网卡地址。 |
 | `monitors` | `Vec<i32>` | `[2]` | Phira 用户 ID 白名单，允许用 room monitor 协议旁观的用户。 |
 | `phira_api_endpoint` | `String` | `https://phira.5wyxi.com` | 全局 Phira API 地址。认证默认访问它；房间未配置覆盖时，查谱面、查成绩也访问它。 |
 | `plugins_dir` | `String` | `plugins` | WASM 插件目录。服务端启动时会自动创建。 |

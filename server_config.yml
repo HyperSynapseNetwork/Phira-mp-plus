@@ -12,9 +12,9 @@ port: 12346
 # PMP HTTP/SSE/WebSocket 端口。仅应位于受控网络，不直接暴露公网。
 http_port: 12347
 
-# HTTP/SSE 监听地址。默认 0.0.0.0（所有接口）。
-# 生产环境中如通过反向代理访问，建议改为 127.0.0.1。
-# http_bind_address: "0.0.0.0"
+# HTTP/SSE 监听地址。默认 127.0.0.1（仅本机）；需要直接对外时显式改为
+# 0.0.0.0（或具体网卡地址），并配合 proxy_allow_cidr 与防火墙。
+# http_bind_address: "127.0.0.1"
 
 # 可信转发头兼容监听端口。该端口读取 X-Forwarded-For；它不是 HAProxy PROXY protocol v1/v2。
 # 只能放在可信反向代理之后，禁止直接暴露给不可信客户端。设为 0 禁用。

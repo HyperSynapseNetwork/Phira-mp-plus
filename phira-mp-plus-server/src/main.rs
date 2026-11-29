@@ -704,7 +704,7 @@ port: 12346
 # HTTP/SSE/WebSocket 端口
 http_port: 12347
 
-# HTTP 监听地址（默认 0.0.0.0）
+# HTTP 监听地址（默认 127.0.0.1，仅本机）
 # http_bind_address: "127.0.0.1"
 
 # 可信转发兼容端口（X-Forwarded-For，设 0 禁用）
