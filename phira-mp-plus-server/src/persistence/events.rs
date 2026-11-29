@@ -87,16 +87,6 @@ impl DbManager {
             .is_ok()
     }
 
-    /// Record a room snapshot via spawn-and-forget compatibility adapter.
-    /// New production paths should enqueue a typed `PersistenceEvent` instead.
-    pub fn record_room_snapshot_sync(&self, room_id: String, room_uuid: String, payload: Value) {
-        let Self::Pg(pool) = self;
-        let pool = pool.clone();
-        tokio::spawn(async move {
-            let _ = record_room_snapshot_pg(&pool, &room_id, &room_uuid, payload).await;
-        });
-    }
-
     /// Record a room event and return PostgreSQL acknowledgement.
     pub async fn record_room_event(
         &self,
@@ -123,40 +113,6 @@ impl DbManager {
         .is_ok()
     }
 
-    /// Synchronous compatibility adapter for a room event.
-    pub fn record_room_event_sync(
-        &self,
-        kind: &str,
-        room_id: Option<String>,
-        user_id: Option<i32>,
-        payload: Value,
-    ) {
-        let Self::Pg(pool) = self;
-        let pool = pool.clone();
-        let kind = kind.to_string();
-        tokio::spawn(async move {
-            let db = DbManager::Pg(pool);
-            let _ = db.record_room_event(&kind, room_id, user_id, payload).await;
-        });
-    }
-
-    /// Compatibility adapter for room join history. It delegates to the same
-    /// transactional implementation used by `PersistenceWorker`.
-    pub fn record_user_room_history_sync(
-        &self,
-        user_id: i32,
-        room_id: String,
-        room_uuid: String,
-        joined_at: i64,
-    ) {
-        let Self::Pg(pool) = self;
-        let db = DbManager::Pg(pool.clone());
-        tokio::spawn(async move {
-            let _ = db
-                .record_user_room_history(user_id, &room_id, &room_uuid, joined_at)
-                .await;
-        });
-    }
 }
 
 #[cfg(feature = "postgres")]
