@@ -96,8 +96,11 @@ fn user_disconnect_event_kind() {
 #[tokio::test]
 async fn round_batch_jsonb_appends_and_legacy_objects_stay_readable() {
     let Ok(url) = std::env::var("PM_TEST_DATABASE_URL") else {
+        if std::env::var("PM_REQUIRE_PG_TESTS").is_ok() {
+            panic!("PM_REQUIRE_PG_TESTS is set but PM_TEST_DATABASE_URL is missing");
+        }
         // The regular check job has no PostgreSQL service; the db-tests job
-        // sets this variable and runs the real assertions.
+        // sets both variables and runs the real assertions.
         return;
     };
     let pool = sqlx::postgres::PgPoolOptions::new()
@@ -161,6 +164,9 @@ async fn round_batch_jsonb_appends_and_legacy_objects_stay_readable() {
 #[tokio::test]
 async fn retention_trims_with_equal_and_null_timestamps() {
     let Ok(url) = std::env::var("PM_TEST_DATABASE_URL") else {
+        if std::env::var("PM_REQUIRE_PG_TESTS").is_ok() {
+            panic!("PM_REQUIRE_PG_TESTS is set but PM_TEST_DATABASE_URL is missing");
+        }
         return;
     };
     let pool = sqlx::postgres::PgPoolOptions::new()
@@ -182,24 +188,22 @@ async fn retention_trims_with_equal_and_null_timestamps() {
     .execute(&pool)
     .await
     .expect("create probe table");
-    for _ in 0..5 {
-        sqlx::query(&format!("INSERT INTO {table} (created_at) VALUES (1000)"))
-            .execute(&pool)
-            .await
-            .expect("insert equal timestamp");
-    }
-    for _ in 0..2 {
-        sqlx::query(&format!("INSERT INTO {table} (created_at) VALUES (NULL)"))
-            .execute(&pool)
-            .await
-            .expect("insert null timestamp");
-    }
+    sqlx::query(&format!(
+        "INSERT INTO {table} (created_at) SELECT 1000 FROM generate_series(1, 2500)"
+    ))
+    .execute(&pool)
+    .await
+    .expect("insert equal timestamps");
+    sqlx::query(&format!("INSERT INTO {table} (created_at) VALUES (NULL), (NULL)"))
+        .execute(&pool)
+        .await
+        .expect("insert null timestamps");
 
     let mut retention = std::collections::HashMap::new();
     retention.insert(
         table.clone(),
         phira_mp_plus_server::server::config::TableRetention {
-            max_rows: Some(2),
+            max_rows: Some(1000),
             days: None,
             time_col: Some("created_at".to_string()),
         },
@@ -211,7 +215,10 @@ async fn retention_trims_with_equal_and_null_timestamps() {
         .fetch_one(&pool)
         .await
         .expect("count retained");
-    assert_eq!(count, 1, "80% of cap 2 keeps exactly one row");
+    assert_eq!(
+        count, 800,
+        "80% of cap 1000 keeps 800 rows across multiple delete batches"
+    );
 
     sqlx::query(&format!("DROP TABLE {table}"))
         .execute(&pool)
@@ -222,6 +229,9 @@ async fn retention_trims_with_equal_and_null_timestamps() {
 #[tokio::test]
 async fn old_database_with_duplicate_user_visits_upgrades_cleanly() {
     let Ok(base_url) = std::env::var("PM_TEST_DATABASE_URL") else {
+        if std::env::var("PM_REQUIRE_PG_TESTS").is_ok() {
+            panic!("PM_REQUIRE_PG_TESTS is set but PM_TEST_DATABASE_URL is missing");
+        }
         return;
     };
     let Some((prefix, _)) = base_url.rsplit_once('/') else {

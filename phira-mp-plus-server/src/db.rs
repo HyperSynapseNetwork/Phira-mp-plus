@@ -211,7 +211,19 @@ impl DbManager {
         // past the kept prefix, so a large table never runs one huge ctid
         // anti-join. The ORDER BY uses the retention time index when present.
         const BATCH: u64 = 1000;
+        // Bound the number of batches so a table that keeps growing under
+        // concurrent inserts cannot spin this cleanup forever.
+        let max_batches = ((count as u64 / BATCH) + 8).min(10_000);
+        let mut batches = 0u64;
         loop {
+            if batches >= max_batches {
+                tracing::warn!(
+                    %table, %cap,
+                    "table trim reached the batch bound; remaining rows will be trimmed next cycle"
+                );
+                break;
+            }
+            batches += 1;
             let sql = trim_query(table, time_col, target as u64, BATCH);
             match sqlx::query(&sql).execute(pool).await {
                 Ok(result) => {

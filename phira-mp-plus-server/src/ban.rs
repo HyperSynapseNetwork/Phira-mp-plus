@@ -94,16 +94,19 @@ impl BanManager {
                 .fetch_all(pool)
                 .await
                 .map_err(|e| format!("load ip bans: {e}"))?;
-        let list: Vec<IpBanEntry> = ip_bans
-            .into_iter()
-            .filter_map(|(ip, reason, banned_at)| {
-                ip.parse::<IpAddr>().ok().map(|ip| IpBanEntry {
-                    ip,
-                    reason,
-                    banned_at,
-                })
-            })
-            .collect();
+        let mut list = Vec::with_capacity(ip_bans.len());
+        for (ip_text, reason, banned_at) in ip_bans {
+            // A malformed row in the authority table must abort startup, not
+            // silently unban that IP (fail-closed).
+            let ip = ip_text.parse::<IpAddr>().map_err(|e| {
+                format!("invalid IP in mp_ip_bans ({ip_text}): {e}")
+            })?;
+            list.push(IpBanEntry {
+                ip,
+                reason,
+                banned_at,
+            });
+        }
         let json = serde_json::to_string(&list)
             .map_err(|e| format!("serialize loaded ip bans: {e}"))?;
         self.extensions.set_global(IP_BAN_KEY, json).await?;

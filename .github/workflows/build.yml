@@ -140,6 +140,7 @@ jobs:
       - name: PostgreSQL persistence tests
         env:
           PM_TEST_DATABASE_URL: postgres://pmp:pmp@localhost:5432/pmp_test
+          PM_REQUIRE_PG_TESTS: "1"
         run: cargo test --locked -p phira-mp-plus-server --all-features --test persistence_contracts
 
   build:

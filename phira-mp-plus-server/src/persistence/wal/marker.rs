@@ -118,7 +118,21 @@ impl PersistenceWal {
         };
         let value: serde_json::Value = serde_json::from_str(&content)
             .map_err(|error| format!("parse instance marker {}: {error}", marker_path.display()))?;
-        Ok(value.get("max_sequence").and_then(|s| s.as_u64()))
+        let version = value.get("version").and_then(|v| v.as_u64()).unwrap_or(0);
+        match value.get("max_sequence") {
+            Some(value) => value.as_u64().map(Some).ok_or_else(|| {
+                format!(
+                    "instance marker {} has invalid max_sequence",
+                    marker_path.display()
+                )
+            }),
+            // Pre-version markers may legitimately lack the field.
+            None if version == 0 => Ok(None),
+            None => Err(format!(
+                "instance marker {} is missing max_sequence",
+                marker_path.display()
+            )),
+        }
     }
 
     /// Update the marker to active state (WAL intentionally exists).
@@ -204,7 +218,10 @@ impl PersistenceWal {
     /// the WAL after all ACKs were confirmed.
     pub async fn check_instance_consistency(&self) -> Result<(), String> {
         let marker_path = self.path.with_extension("wal.instance");
-        if !marker_path.exists() {
+        let marker_exists = tokio::fs::try_exists(&marker_path)
+            .await
+            .map_err(|e| format!("stat marker {}: {e}", marker_path.display()))?;
+        if !marker_exists {
             return Ok(()); // first start, no instance yet
         }
 
