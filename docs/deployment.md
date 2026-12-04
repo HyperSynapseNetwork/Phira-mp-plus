@@ -4,6 +4,19 @@
 
 ---
 
+## 一键安装（推荐）
+
+```sh
+sudo ./install.sh                 # 安装 + 配置 + systemd + 健康检查
+sudo ./install.sh doctor          # 体检
+sudo ./install.sh upgrade --version v1.2.4
+sudo ./install.sh rollback        # 升级失败/手动回滚
+sudo ./install.sh uninstall       # 默认保留 data/config
+```
+
+选项、退出码、INST-01..18 验收对照与安全说明见
+[installer.md](installer.md)。以下章节描述手工/容器/发行版部署。
+
 ## 一、环境配置
 
 PMP 需要 **PostgreSQL**。`database_url` **必填**（留空会启动失败），也可通过环境变量 `PM_DATABASE_URL` 指定。

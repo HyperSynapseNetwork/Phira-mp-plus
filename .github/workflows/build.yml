@@ -85,7 +85,7 @@ jobs:
           rustup target add wasm32-unknown-unknown
           make -C phira-mp-plus-server/tests/test-plugin
       - name: Deployment configurator self-test
-        run: bash install.sh --self-test
+        run: sh install.sh --self-test
       - name: Check
         run: cargo check --locked --workspace --all-targets --all-features
       - name: Tests

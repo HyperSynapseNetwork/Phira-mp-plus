@@ -69,11 +69,23 @@
 | [tracing](https://docs.rs/tracing/) | 日志与诊断 |
 | [serde_yaml](https://docs.rs/serde_yaml/) | YAML 配置解析 |
 
-## 部署配置器
+## 一键安装与生命周期
 
-`./install.sh` 交互式生成 `server_config.yml`（可选 systemd unit），支持
-`--print-config` 预览与 `--non-interactive` 无人值守；每个选项见
-[docs/deploy-configurator.md](docs/deploy-configurator.md)。
+`./install.sh`（POSIX sh）覆盖安装、升级、回滚、卸载、诊断：
+安全下载（HTTPS + SHA256SUMS + 签名/attestation）、创建 `pmp` 低权账号与目录、
+生成唯一 `server_config.yml` 与 systemd unit、`/health/live`+`/health/ready`
+门禁、升级失败自动回滚（不可逆迁移时拒绝回滚），并支持
+`--non-interactive --json` 与 `--print-config` 预览。
+
+```sh
+sudo ./install.sh            # 交互式安装
+sudo ./install.sh doctor     # 诊断
+sudo ./install.sh upgrade --version v1.2.4
+sudo ./install.sh rollback
+sudo ./install.sh uninstall
+```
+
+完整选项与 INST-01..18 对照见 [docs/installer.md](docs/installer.md)。
 
 ## 快速开始
 
