@@ -243,9 +243,7 @@ async fn health_ready(Extension(state): Extension<Arc<HttpAppState>>) -> Respons
     }
     // A short PostgreSQL probe: readiness must fail when the authoritative
     // store is unreachable, not just when the supervisor reports problems.
-    let pool = match &state.server_state.db_manager {
-        crate::db::DbManager::Pg(pool) => pool,
-    };
+    let crate::db::DbManager::Pg(pool) = &state.server_state.db_manager;
     let probe = tokio::time::timeout(
         std::time::Duration::from_millis(750),
         sqlx::query_scalar::<_, i32>("select 1").fetch_one(pool),
