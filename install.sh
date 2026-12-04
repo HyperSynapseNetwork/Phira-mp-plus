@@ -131,67 +131,64 @@ confirm() {
 
 usage() {
   cat <<'USAGE'
-Usage: install.sh [command] [options]
+用法: install.sh [命令] [选项]
 
-Commands (default: install):
-  install                 Install a fixed version: binary, dirs, config, service, health.
-  upgrade                 Download+verify a newer version, back up, restart, health-gate,
-                          auto-rollback on failure (unless a forward migration ran).
-  rollback                Restore the previous binary (.bak) and restart.
-  uninstall               Stop and remove the binary/unit; data and config are kept.
-  doctor                  Diagnose binary/config/service/database/health.
-  version                 Print the installed version.
+命令（默认 install）:
+  install       安装指定版本：二进制、目录、配置、systemd 服务与健康检查。
+  upgrade       下载并校验新版本，备份后重启，健康失败自动回滚（前向迁移后拒绝回滚）。
+  rollback      恢复上一份 .bak 二进制并重启。
+  uninstall     停止并移除二进制/unit；默认保留 data/config/log。
+  doctor        诊断环境、二进制、配置、服务、数据库与健康端点。
+  version       打印已安装版本。
 
-Version and source:
-  --version vX.Y.Z        Exact release tag (INST-09); default: latest GitHub release.
-  --base-url URL          Release download base (default: official GitHub releases).
-  --local-binary PATH     Offline install/upgrade from a local binary (skips download).
-  --pubkey PATH           Public key for SHA256SUMS.sig (minisign) verification.
-  --allow-unsigned        Accept a release with neither .sig nor verifiable provenance.
-                          Default: refuse (INST-03).
+版本与来源:
+  --version vX.Y.Z        精确版本（INST-09）；默认取 GitHub 最新 Release。
+  --base-url URL          Release 下载基址（默认官方 GitHub Releases）。
+  --local-binary PATH     离线安装/升级（跳过下载）。
+  --pubkey PATH           SHA256SUMS.sig（minisign）公钥。
+  --allow-unsigned        无签名且无 provenance 时仍接受仅 checksum（默认拒绝）。
 
-Paths and identity:
-  --prefix DIR            Binary + VERSION marker (default: /opt/phira-mp-plus).
-  --etc-dir DIR           server_config.yml (default: /etc/phira-mp-plus).
-  --data-dir DIR          data/WAL (default: /var/lib/phira-mp-plus).
-  --log-dir DIR           log files (default: /var/log/phira-mp-plus).
-  --backup-dir DIR        Upgrade snapshots (default: /var/lib/phira-mp-plus-backups).
-  --user NAME             Service account (default: pmp; created when missing).
-  --service-name NAME     systemd unit name (default: phira-mp-plus).
-  --no-service            Do not install/start a systemd unit (dry environments).
+路径与身份:
+  --prefix DIR            二进制与 VERSION 标记（默认 /opt/phira-mp-plus）。
+  --etc-dir DIR           server_config.yml（默认 /etc/phira-mp-plus）。
+  --data-dir DIR          data/WAL（默认 /var/lib/phira-mp-plus）。
+  --log-dir DIR           日志目录（默认 /var/log/phira-mp-plus）。
+  --backup-dir DIR        升级快照（默认 /var/lib/phira-mp-plus-backups）。
+  --user NAME             服务账号（默认 pmp，不存在时创建）。
+  --service-name NAME     systemd unit 名称（默认 phira-mp-plus）。
+  --no-service            不写/不启动 systemd（容器或测试环境）。
 
-Configuration (INST-04/05/06):
-  --port N                Game TCP port (default 12346).
-  --http-port N           HTTP port, 0 disables HTTP (default 12347).
-  --http-bind ADDR        HTTP bind address (default 127.0.0.1).
-  --db-url URL            PostgreSQL URL (or PM_DATABASE_URL).
-  --db-url-file PATH      Read the URL from a file (or PM_DATABASE_URL_FILE).
-  --admin-ids LIST        Comma-separated admin Phira IDs.
-  --monitors LIST         Comma-separated monitor user IDs.
-  --server-name NAME      Display name (default Phira-mp+).
-  --log-retention N       Log retention days (default 7).
-  --shutdown-timeout N    Graceful shutdown budget (default 20; unit uses 30).
+配置（INST-04/05/06）:
+  --port N                游戏 TCP 端口（默认 12346）。
+  --http-port N           HTTP 端口，0 表示关闭（默认 12347）。
+  --http-bind ADDR        HTTP 绑定地址（默认 127.0.0.1）。
+  --db-url URL            PostgreSQL URL（或 PM_DATABASE_URL）。
+  --db-url-file PATH      从文件读取 URL（或 PM_DATABASE_URL_FILE）。
+  --admin-ids LIST        管理员 Phira ID，逗号分隔。
+  --monitors LIST         观战用户 ID，逗号分隔。
+  --server-name NAME      服务器显示名（默认 Phira-mp+）。
+  --log-retention N       日志保留天数（默认 7）。
+  --shutdown-timeout N    优雅停机预算秒数（默认 20；unit 固定 30）。
   --auto-update / --no-auto-update
-  --force-config          Overwrite an existing server_config.yml (default: refuse).
-  --print-config          Print the generated YAML and exit (writes nothing).
+  --force-config          允许覆盖已有 server_config.yml（默认拒绝）。
+  --print-config          仅打印生成的 YAML，不写文件。
 
-Behaviour:
-  --non-interactive       Never prompt (implied when stdin is not a TTY).
-  --yes                   Confirm destructive steps (uninstall --purge).
-  --json                  Machine-readable NDJSON output; no prose.
-  --dry-run               Validate and print the plan; change nothing.
-  --skip-health           Do not gate install/upgrade on /health/live+ready.
-  --skip-db-check         Do not probe PostgreSQL connectivity (offline installs).
-  --allow-downgrade       Permit installing an older version with `upgrade`.
-  --purge                 With uninstall: also remove data/config/backups.
-  --self-test             Run offline checks (used by CI).
-  -h, --help              This help.
+行为:
+  --non-interactive       不提示（stdin 非 TTY 自动启用）。
+  --yes                   确认破坏性操作（uninstall --purge 必需）。
+  --json                  机器可读 NDJSON，无中文提示污染。
+  --dry-run               只校验并打印计划，不做任何修改。
+  --skip-health           跳过 /health/live+ready 门禁。
+  --skip-db-check         跳过 PostgreSQL 连通探测（离线安装）。
+  --allow-downgrade       允许 upgrade 安装更旧版本。
+  --purge                 uninstall 时同时删除 data/config/backups。
+  --self-test             离线自检（CI 使用）。
+  -h, --help              显示本帮助。
 
-Exit codes: 0 ok, 2 usage, 3 environment, 4 download/verify, 5 database,
-6 config, 7 service, 8 health, 9 rollback refused after forward migration.
+退出码: 0 成功, 2 用法, 3 环境, 4 下载/校验, 5 数据库, 6 配置,
+        7 服务, 8 健康检查, 9 前向迁移后拒绝回滚。
 USAGE
 }
-
 # ── environment detection (INST-01) ────────────────────────────────────
 detect_os() {
   case $(uname -s) in
@@ -407,7 +404,8 @@ resolve_version() {
     return 0
   fi
   command -v curl >/dev/null 2>&1 || fail 3 "curl is required to query the latest release"
-  api_out=$(curl -fsSL --proto '=https' --tlsv1.2 "$API_LATEST") || fail 4 "cannot query $API_LATEST"
+  api_out=$(curl -fsSL --proto '=https' --tlsv1.2 --connect-timeout 10 --retry 3 --retry-delay 2 "$API_LATEST") ||
+    fail 4 "cannot query $API_LATEST：大陆网络可设置 HTTPS_PROXY/系统代理，或使用 --version vX.Y.Z 指定版本"
   VERSION=$(printf '%s' "$api_out" | sed -n 's/.*"tag_name"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -n 1)
   valid_tag "$VERSION" || fail 4 "latest release has no usable tag (got: $VERSION)"
 }
@@ -416,8 +414,9 @@ fetch() {
   url=$1
   out=$2
   command -v curl >/dev/null 2>&1 || fail 3 "curl is required for downloads"
-  curl -fsSL --proto '=https' --tlsv1.2 --retry 3 --retry-delay 2 -o "$out" "$url" ||
-    fail 4 "download failed: $url"
+  curl -fsSL --proto '=https' --tlsv1.2 --connect-timeout 10 --retry 3 --retry-delay 2 \
+    -o "$out" "$url" ||
+    fail 4 "download failed: $url（大陆网络可设置 HTTPS_PROXY/系统代理；或先手动下载后用 --local-binary 安装）"
 }
 
 verify_artifact() {
@@ -431,7 +430,7 @@ verify_artifact() {
 
   sig_url="${BASE_URL}/${VERSION}/SHA256SUMS.sig"
   sig_file="${TMP_DIR}/SHA256SUMS.sig"
-  if curl -fsSL --proto '=https' --tlsv1.2 -o "$sig_file" "$sig_url" 2>/dev/null; then
+  if curl -fsSL --proto '=https' --tlsv1.2 --connect-timeout 10 -o "$sig_file" "$sig_url" 2>/dev/null; then
     [ -n "$PUBKEY" ] || fail 4 "release ships SHA256SUMS.sig; pass --pubkey to verify it"
     command -v minisign >/dev/null 2>&1 || fail 4 "minisign is required to verify SHA256SUMS.sig"
     minisign -Vm "$sums" -x "$sig_file" -p "$PUBKEY" >/dev/null 2>&1 ||
@@ -928,20 +927,20 @@ is_uint "$LOG_RETENTION" || fail 2 "invalid --log-retention"
 is_uint "$SHUTDOWN_TIMEOUT" || fail 2 "invalid --shutdown-timeout"
 
 if interactive && [ "$PRINT_CONFIG" -eq 0 ] && [ "$COMMAND" = "install" ]; then
-  say "Phira-mp+ installer"
-  PREFIX=$(ask "Install prefix" "$PREFIX")
-  ETC_DIR=$(ask "Config directory" "$ETC_DIR")
-  DATA_DIR=$(ask "Data directory" "$DATA_DIR")
-  LOG_DIR=$(ask "Log directory" "$LOG_DIR")
-  PORT=$(ask "Game TCP port" "$PORT")
-  HTTP_PORT=$(ask "HTTP port (0 disables HTTP)" "$HTTP_PORT")
-  HTTP_BIND=$(ask "HTTP bind address" "$HTTP_BIND")
+  say "Phira-mp+ 安装器"
+  PREFIX=$(ask "安装目录" "$PREFIX")
+  ETC_DIR=$(ask "配置目录" "$ETC_DIR")
+  DATA_DIR=$(ask "数据目录" "$DATA_DIR")
+  LOG_DIR=$(ask "日志目录" "$LOG_DIR")
+  PORT=$(ask "游戏 TCP 端口" "$PORT")
+  HTTP_PORT=$(ask "HTTP 端口（0 关闭 HTTP）" "$HTTP_PORT")
+  HTTP_BIND=$(ask "HTTP 绑定地址" "$HTTP_BIND")
   DB_URL=$(ask "PostgreSQL URL" "$DB_URL")
-  ADMIN_IDS=$(ask "Admin Phira IDs (comma separated)" "$ADMIN_IDS")
-  SERVER_NAME=$(ask "Server display name" "$SERVER_NAME")
-  LOG_RETENTION=$(ask "Log retention days" "$LOG_RETENTION")
-  SHUTDOWN_TIMEOUT=$(ask "Graceful shutdown seconds" "$SHUTDOWN_TIMEOUT")
-  if ask "Enable GitHub auto-update? (y/N)" "n" | grep -qi '^y'; then
+  ADMIN_IDS=$(ask "管理员 Phira ID（逗号分隔）" "$ADMIN_IDS")
+  SERVER_NAME=$(ask "服务器显示名" "$SERVER_NAME")
+  LOG_RETENTION=$(ask "日志保留天数" "$LOG_RETENTION")
+  SHUTDOWN_TIMEOUT=$(ask "优雅停机秒数" "$SHUTDOWN_TIMEOUT")
+  if ask "启用 GitHub 自动更新？(y/N)" "n" | grep -qi '^y'; then
     AUTO_UPDATE=true
   fi
   say "配置整理中，少女祈祷中…"
