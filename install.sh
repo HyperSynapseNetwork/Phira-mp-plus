@@ -51,6 +51,9 @@ BACKEND=""
 ALLOW_UNSIGNED=0
 ALLOW_DOWNGRADE=0
 ALLOW_SCHEMA_MISMATCH=0
+HTTP_PORT_SET=0
+HTTP_BIND_SET=0
+PORT_SET=0
 PRINT_CONFIG=0
 HEALTH_TIMEOUT=${PMP_HEALTH_TIMEOUT:-60}
 
@@ -192,6 +195,18 @@ usage() {
 USAGE
 }
 # ── environment detection ──────────────────────────────────────────────
+# Read a top-level scalar from an existing server_config.yml without a YAML
+# dependency; used so upgrade/doctor probe the installed listener and database.
+config_value() {
+  awk -v key="$1" '
+    $1 == key ":" {
+      sub(/^[^:]*:[ \t]*/, "");
+      gsub(/^"|"$/, "");
+      print;
+      exit
+    }' "$CONFIG_FILE"
+}
+
 detect_os() {
   case $(uname -s) in
     Linux) printf 'linux' ;;
@@ -595,7 +610,14 @@ write_config() {
 
 install_binary() {
   binary=$1
-  install -m 0755 "$binary" "${PREFIX}/phira-mp-plus-server" || fail 7 "cannot install binary"
+  staged="${PREFIX}/.phira-mp-plus-server.$$"
+  cp "$binary" "$staged" || fail 7 "cannot stage binary"
+  chmod 0755 "$staged" || { rm -f "$staged"; fail 7 "cannot chmod staged binary"; }
+  sync 2>/dev/null || true
+  if ! mv -f "$staged" "${PREFIX}/phira-mp-plus-server"; then
+    rm -f "$staged"
+    fail 7 "cannot install binary"
+  fi
   printf '%s\n' "${VERSION#v}" >"${PREFIX}/VERSION"
   chmod 0644 "${PREFIX}/VERSION"
 }
@@ -903,6 +925,13 @@ self_test() {
   mode=$(stat -c '%a' "$tmp/server_config.yml" 2>/dev/null || echo '')
   [ "$mode" = "600" ] || fail 1 "config mode is $mode"
 
+  # Installed config values are read back for upgrade/doctor.
+  printf 'http_port: 13000\nhttp_bind_address: "127.0.0.9"\ndatabase_url: "postgres://u:p@db.example/app"\n' >"$tmp/installed.yml"
+  CONFIG_FILE="$tmp/installed.yml"
+  [ "$(config_value http_port)" = "13000" ] || fail 1 "config http_port read"
+  [ "$(config_value http_bind_address)" = "127.0.0.9" ] || fail 1 "config bind read"
+  [ "$(config_value database_url)" = "postgres://u:p@db.example/app" ] || fail 1 "config db read"
+
   # print-config must not write.
   before=$(find "$tmp" -type f | wc -l)
   printf '%s' "$cfg" >/dev/null
@@ -967,6 +996,10 @@ self_test() {
 # ── argument parsing ───────────────────────────────────────────────────
 while [ $# -gt 0 ]; do
   case $1 in
+    --version|--base-url|--local-binary|--pubkey|--prefix|--etc-dir|--data-dir|--log-dir|--backup-dir|--user|--service-name|--port|--http-port|--http-bind|--db-url|--db-url-file|--admin-ids|--monitors|--server-name|--log-retention|--shutdown-timeout)
+      [ $# -ge 2 ] || fail 2 "missing value for $1" ;;
+  esac
+  case $1 in
     install|upgrade|rollback|uninstall|doctor|version)
       COMMAND=$1; shift ;;
     --version) VERSION=$2; shift 2 ;;
@@ -982,9 +1015,9 @@ while [ $# -gt 0 ]; do
     --user) SERVICE_USER=$2; shift 2 ;;
     --service-name) SERVICE_NAME=$2; shift 2 ;;
     --no-service) NO_SERVICE=1; shift ;;
-    --port) PORT=$2; shift 2 ;;
-    --http-port) HTTP_PORT=$2; shift 2 ;;
-    --http-bind) HTTP_BIND=$2; shift 2 ;;
+    --port) PORT=$2; PORT_SET=1; shift 2 ;;
+    --http-port) HTTP_PORT=$2; HTTP_PORT_SET=1; shift 2 ;;
+    --http-bind) HTTP_BIND=$2; HTTP_BIND_SET=1; shift 2 ;;
     --db-url) DB_URL=$2; shift 2 ;;
     --db-url-file) DB_URL_FILE=$2; shift 2 ;;
     --admin-ids) ADMIN_IDS=$2; shift 2 ;;
@@ -1017,6 +1050,21 @@ INIT=$(detect_init)
 if [ -z "$DB_URL" ] && [ -z "$DB_URL_FILE" ]; then
   DB_URL=${PM_DATABASE_URL:-}
   DB_URL_FILE=${PM_DATABASE_URL_FILE:-}
+fi
+CONFIG_FILE="${ETC_DIR}/server_config.yml"
+if [ -r "$CONFIG_FILE" ]; then
+  if [ "$HTTP_PORT_SET" -eq 0 ]; then
+    cfg_port=$(config_value http_port)
+    [ -n "$cfg_port" ] && HTTP_PORT=$cfg_port
+  fi
+  if [ "$HTTP_BIND_SET" -eq 0 ]; then
+    cfg_bind=$(config_value http_bind_address)
+    [ -n "$cfg_bind" ] && HTTP_BIND=$cfg_bind
+  fi
+  if [ -z "$DB_URL" ] && [ -z "$DB_URL_FILE" ]; then
+    cfg_db=$(config_value database_url)
+    [ -n "$cfg_db" ] && DB_URL=$cfg_db
+  fi
 fi
 if [ -z "$DB_URL_FILE" ] && [ -z "$DB_URL" ]; then
   DB_URL='postgres://pmp@127.0.0.1/phira_mp_plus'
