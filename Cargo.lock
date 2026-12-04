@@ -2327,7 +2327,7 @@ dependencies = [
 
 [[package]]
 name = "phira-mp-plus-server"
-version = "1.0.74"
+version = "1.0.75"
 dependencies = [
  "anyhow",
  "async-trait",
