@@ -21,7 +21,6 @@
     "connection_rate_limit": { "type": "integer", "minimum": 1, "default": 30 },
     "connection_rate_window": { "type": "integer", "minimum": 1, "default": 10 },
     "database_url": { "type": "string" },
-    "admin_token": { "oneOf": [{ "type": "null" }, { "type": "string" }], "default": null },
     "server_name": { "oneOf": [{ "type": "null" }, { "type": "string" }] },
     "plugins_dir": { "type": "string", "default": "plugins" },
     "chat_enabled": { "type": "boolean", "default": true },
@@ -48,5 +47,5 @@
       }
     }
   },
-  "additionalProperties": false
+  "additionalProperties": true
 }

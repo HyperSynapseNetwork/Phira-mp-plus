@@ -150,9 +150,9 @@ help groups
 | `field` | `str` | 支持字段：`lock` `cycle` `hidden` `persistent` `degraded` `host` `chart-id` `phira_api_endpoint` `tournament` `live` |
 | `value` | 因字段而异 | `lock`/`cycle`/`hidden`/`persistent`/`degraded`/`tournament`/`live` 接受 `true`/`false`；`host` 接受用户 ID、`?`/`system`（系统房主） |
 
-**`live true/false`：** 房间 live 状态（建房自动置 true，此处可手动开关，供 Panel/PPB 控制）。
+**`live true/false`：** 房间 live 状态（建房自动置 true，此处可手动开关，供 Panel/PPB 等外部集成使用）。
 
-**`tournament true`：** 赛事模式房间（房间级配置，非全局）。开启后禁用 PMP 默认交互行为——准备倒计时自动开赛、每轮结算广播、房主自动转移、cycle 自动轮换、Playing 期 late-join 确认、聊天，全部交由 PPB 编排（PPB 经 OpenUDS `room.set_tournament` 设置）。
+**`tournament true`：** 赛事模式房间（房间级配置，非全局）。开启后禁用 PMP 默认交互行为——准备倒计时自动开赛、每轮结算广播、房主自动转移、cycle 自动轮换、Playing 期 late-join 确认、聊天，全部交由外部编排（如 PPB，经 OpenUDS `room.set_tournament` 设置）。
 
 **输出:** 执行结果消息
 

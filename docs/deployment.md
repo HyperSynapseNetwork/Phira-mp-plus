@@ -51,6 +51,16 @@ PM_DATABASE_URL="postgres://postgres:your_password@localhost:5432/phira_mp_plus"
 
 ---
 
+## 服务发现（SRV）
+
+PMP 不发布 mDNS；如客户端依赖 `_phira._tcp` SRV 记录，请在 DNS/反向代理侧配置，使记录指向同一 TCP 游戏端口：
+
+```dns
+_phira._tcp.example.com. 300 IN SRV 0 5 12346 game.example.com.
+```
+
+`Target` 必须是客户端可解析的主机名，`Port` 必须与 `port`（默认 12346）一致；HTTP 端口不参与该记录。
+
 ## 二、配置说明
 
 本文档说明 `server_config.yml`、运行时数据文件和常见环境变量。示例配置见项目根目录的 [`server_config.yml`](../server_config.yml)。
@@ -69,6 +79,7 @@ PM_DATABASE_URL="postgres://postgres:your_password@localhost:5432/phira_mp_plus"
 - `config reload` 仍遵循同一优先级：显式 `--monitor` 不会被 YAML 重载覆盖；运行时或数据库维护的管理员/压测凭据在 YAML 与持久化文件均未声明时保持不变。
 - `phira_api_endpoint` 在启动和重载时会去除首尾空白及末尾 `/`，并校验必须为 HTTP(S) URL。
 - `RUST_LOG`、`NO_COLOR`、`TERM`、`STY`、`TMUX` 等环境变量只影响日志或终端显示，不会覆盖业务配置项。
+- 敏感凭据：`PM_DATABASE_URL` / `PM_DATABASE_URL_FILE`（数据库）、`SENTRY_DSN`（错误上报）、`HSN_SECRET_KEY`（与 HSN 监控代理共享的密钥，未设置时使用进程内临时值）。
 
 ### 最小可用配置
 
@@ -171,7 +182,7 @@ wasm_runtime:
 | `connection_rate_limit` | `u32` | `30` | 每个统计窗口内允许的连接次数。 |
 | `connection_rate_window` | `u32` | `10` | 连接限速窗口，单位秒。 |
 | `round_data_retention_days` | `u32` | `7` | Touches/Judges 轮次文件保留天数，`0` 表示不清理轮次文件。 |
-| `database_url` | `String` | `""` | PostgreSQL 连接串，格式 `postgres://user:password@host:port/dbname`。留空时使用本地默认连接（Unix socket peer auth）。**生产环境必须填写**。数据库不存在时自动创建。 |
+| `database_url` | `String` | `""` | PostgreSQL 连接串，格式 `postgres://user:password@host:port/dbname`。留空时使用本地默认连接（Unix socket peer auth）。**生产环境必须填写**；数据库需预先创建（PMP 只执行迁移，不会建库）。 |
 | `table_retention` | `map` | `{}` | 每表保留策略：`{ days?: u32, max_rows?: u64, time_col?: string }`；未配置的表不清理。 |
 | `table_retention.mp_touches` / `table_retention.mp_judges` | `map` | 未设置 | 高频遥测单独配置；未配置时不清理。 |
 | `runtime` | `object` | 见下文 | 持久化内部策略。用于配置 PersistenceWorker。 |
@@ -262,7 +273,7 @@ config reload
 
 ### 统一 PostgreSQL 持久化
 
-PMP 需要 PostgreSQL，`database_url` 留空时自动尝试连接本地 PostgreSQL（Unix socket peer auth，无需密码）。数据库不存在时自动创建。所有结构化数据统一写入 PostgreSQL。
+PMP 需要 PostgreSQL，`database_url` 留空时自动尝试连接本地 PostgreSQL（Unix socket peer auth，无需密码）。数据库需预先创建（PMP 只执行迁移，不会建库）。所有结构化数据统一写入 PostgreSQL。
 
 当前会保存的主要信息：
 
