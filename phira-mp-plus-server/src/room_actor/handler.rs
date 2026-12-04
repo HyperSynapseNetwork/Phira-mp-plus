@@ -424,6 +424,13 @@ enum ReadyCheckOutcome {
 /// 返回 [`ReadyCheckOutcome`] 供调用方区分等待/成功/失败——round
 /// open 失败时此前已 Ready 的用户会收到 CancelReady，避免客户端与服务器
 /// Ready 状态发散。
+/// Room monitors are observers: their Ready/CancelReady is a silent no-op
+/// (DEC-02). Kept as a tiny predicate so the behaviour is unit-testable
+/// without constructing a full actor.
+fn is_room_monitor(as_: &crate::room_actor::actor::RoomActorState, user_id: i32) -> bool {
+    as_.state.members.monitors.contains(&user_id)
+}
+
 async fn check_all_ready(
     lc: &dyn RoomLifecycle,
     as_: &mut crate::room_actor::actor::RoomActorState,
@@ -1750,6 +1757,15 @@ impl RoomCommandHandler {
                 if origin_stale(lc, origin, *user_id).await {
                     return refuse_stale_origin();
                 }
+                // DEC-02: a monitor is never a ready participant. Official
+                // clients still send Ready; answer Ok without touching the
+                // started set or broadcasting.
+                if is_room_monitor(as_, *user_id) {
+                    return ok(RoomCommandPayload::UserReady {
+                        room_id: room_id.clone().to_string(),
+                        user_id: *user_id,
+                    });
+                }
                 // 权威状态变更前递增序号。
                 let _seq = bump_room_seq(lc, &mut as_.state).await;
                 match &mut as_.state.lifecycle {
@@ -1807,6 +1823,13 @@ impl RoomCommandHandler {
                 // command was queued — refuse the commit.
                 if origin_stale(lc, origin, *user_id).await {
                     return refuse_stale_origin();
+                }
+                // DEC-02: monitor ready state is not authoritative; silent no-op.
+                if is_room_monitor(as_, *user_id) {
+                    return ok(RoomCommandPayload::UserNotReady {
+                        room_id: room_id.clone().to_string(),
+                        user_id: *user_id,
+                    });
                 }
                 // 权威状态变更前递增序号。
                 let _seq = bump_room_seq(lc, &mut as_.state).await;
@@ -2737,6 +2760,51 @@ mod tests {
             result.error_message().as_deref(),
             Some("command deadline elapsed")
         );
+    }
+
+    #[test]
+    fn monitors_are_detected_for_ready_noop() {
+        let state = crate::room_actor::actor::RoomActorState::new(
+            "room".into(),
+            uuid::Uuid::nil().to_string(),
+            crate::room_actor::actor::RoomState {
+                control: crate::room::RoomControlSnapshot {
+                    host_id: None,
+                    locked: false,
+                    cycle: false,
+                    hidden: false,
+                    persistent_empty: false,
+                    system_host: false,
+                    phira_api_endpoint: None,
+                    admin_start_pending: false,
+                    max_users: 8,
+                    generation: 0,
+                    tournament: false,
+                },
+                lifecycle: crate::room::InternalRoomState::SelectChart,
+                members: crate::room_actor::actor::RoomMembers {
+                    users: vec![1],
+                    monitors: vec![7],
+                },
+                chart: None,
+                chart_name: None,
+                round: crate::room_actor::actor::RoundInfo {
+                    round_id: None,
+                    round_uuid: None,
+                },
+                live: false,
+                degraded: false,
+                ready_countdown_started_at: None,
+                playing_timeout_deadline: None,
+                chart_duration: None,
+                playing_started_at: None,
+                progress_subscribers: Default::default(),
+                room_event_seq: 0,
+            },
+            0,
+        );
+        assert!(is_room_monitor(&state, 7));
+        assert!(!is_room_monitor(&state, 1));
     }
 
     #[test]

@@ -170,20 +170,4 @@ impl DbManager {
         transaction.commit().await.is_ok()
     }
 
-    /// Synchronous (spawn-and-forget) variant of record_runtime_telemetry_batches.
-    pub fn record_runtime_telemetry_batches_sync(
-        &self,
-        records: Vec<crate::db::RuntimeTelemetryBatchRecord>,
-    ) -> bool {
-        if records.is_empty() {
-            return true;
-        }
-        let Self::Pg(pool) = self;
-        let pool = pool.clone();
-        tokio::spawn(async move {
-            let db = DbManager::Pg(pool);
-            let _ = db.record_runtime_telemetry_batches(records).await;
-        });
-        true
-    }
 }

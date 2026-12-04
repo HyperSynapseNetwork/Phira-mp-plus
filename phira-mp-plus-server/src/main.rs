@@ -408,6 +408,10 @@ async fn main() -> Result<()> {
         session.stream.close();
     }
 
+    // Any persistence step skipped for lack of budget, or any dropped/pending
+    // row, must make the process exit non-zero.
+    let mut persistence_ok = true;
+
     // Emit one canonical disconnect and one offline write per user. This avoids
     // the ordinary reconnect grace period leaving stale online rows on process exit.
     let lifecycle_budget = remaining();
@@ -433,6 +437,7 @@ async fn main() -> Result<()> {
                     .await
                 {
                     warn!(user = user_id, kind = %e.kind(), "UserDisconnect enqueue failed during shutdown");
+                    persistence_ok = false;
                 }
                 if let Err(e) = server
                     .state
@@ -448,6 +453,7 @@ async fn main() -> Result<()> {
                     .await
                 {
                     warn!(user = user_id, kind = %e.kind(), "UserOffline enqueue failed during shutdown");
+                    persistence_ok = false;
                 }
             }
         };
@@ -456,14 +462,22 @@ async fn main() -> Result<()> {
             .is_err()
         {
             warn!("session lifecycle shutdown exceeded the shared deadline");
+            persistence_ok = false;
         }
+    } else {
+        warn!("session lifecycle persistence skipped: shutdown budget exhausted");
+        persistence_ok = false;
     }
 
     let budget = remaining();
     if !budget.is_zero() {
         if let Err(error) = server.state.plugin_manager.flush_events(budget).await {
             warn!(%error, "plugin event flush failed during shutdown");
+            persistence_ok = false;
         }
+    } else {
+        warn!("plugin event flush skipped: shutdown budget exhausted");
+        persistence_ok = false;
     }
     let budget = remaining();
     if !budget.is_zero() {
@@ -474,7 +488,11 @@ async fn main() -> Result<()> {
             .await
         {
             warn!(%error, "plugin event dispatcher shutdown failed");
+            persistence_ok = false;
         }
+    } else {
+        warn!("plugin event dispatcher shutdown skipped: shutdown budget exhausted");
+        persistence_ok = false;
     }
 
     let budget = remaining();
@@ -490,23 +508,31 @@ async fn main() -> Result<()> {
     if !budget.is_zero() {
         match tokio::time::timeout(budget, server.state.extensions.persist()).await {
             Ok(Ok(())) => {}
-            Ok(Err(err)) => warn!(?err, "failed to persist extension data"),
-            Err(_) => warn!("extension persistence exceeded the shared shutdown deadline"),
+            Ok(Err(err)) => {
+                warn!(?err, "failed to persist extension data");
+                persistence_ok = false;
+            }
+            Err(_) => {
+                warn!("extension persistence exceeded the shared shutdown deadline");
+                persistence_ok = false;
+            }
         }
+    } else {
+        warn!("extension persistence skipped: shutdown budget exhausted");
+        persistence_ok = false;
     }
 
     // Flush and shutdown the high-frequency writer before the PersistenceWorker
     // so pending Touch/Judge batches are committed to PostgreSQL.
-    // A failed HF flush or shutdown now sets the overall persistence result so
-    // an incomplete HF shutdown (DataLoss, timeout, control not delivered)
-    // cannot be reported as a clean exit.
-    let mut persistence_ok = true;
     let budget = remaining();
     if !budget.is_zero() {
         if let Err(e) = server.state.high_frequency_writer.flush(budget).await {
             warn!(%e, "high frequency writer flush failed during shutdown");
             persistence_ok = false;
         }
+    } else {
+        warn!("high frequency writer flush skipped: shutdown budget exhausted");
+        persistence_ok = false;
     }
     let budget = remaining();
     if !budget.is_zero() {
@@ -519,6 +545,9 @@ async fn main() -> Result<()> {
             warn!(%e, "high frequency writer shutdown failed");
             persistence_ok = false;
         }
+    } else {
+        warn!("high frequency writer shutdown skipped: shutdown budget exhausted");
+        persistence_ok = false;
     }
 
     // Emit a reconciliation of what the high-frequency writer accepted,
@@ -526,6 +555,11 @@ async fn main() -> Result<()> {
     // at exit. The worker has stopped, so the sequence
     // tracker is stable and this split is exact.
     let hf_recon = server.state.high_frequency_writer.stats().reconciliation();
+    if hf_recon.dropped > 0 || hf_recon.pending > 0 {
+        // Accepted-but-not-committed or dropped rows are data loss regardless
+        // of whether the process is restarting for an update.
+        persistence_ok = false;
+    }
     info!(
         hf_accepted = hf_recon.accepted,
         hf_committed = hf_recon.committed,
@@ -543,6 +577,9 @@ async fn main() -> Result<()> {
             warn!(%error, "persistence flush failed during shutdown");
             persistence_ok = false;
         }
+    } else {
+        warn!("persistence flush skipped: shutdown budget exhausted");
+        persistence_ok = false;
     }
     let budget = remaining();
     if !budget.is_zero() {
@@ -550,6 +587,9 @@ async fn main() -> Result<()> {
             warn!(%error, "persistence shutdown failed");
             persistence_ok = false;
         }
+    } else {
+        warn!("persistence shutdown skipped: shutdown budget exhausted");
+        persistence_ok = false;
     }
 
     // Record the final heartbeat on graceful shutdown so that any playtime
@@ -563,9 +603,18 @@ async fn main() -> Result<()> {
         let hb = server.state.db_manager.heartbeat_server_instance(instance_id, now);
         match tokio::time::timeout(budget, hb).await {
             Ok(Ok(())) => {}
-            Ok(Err(e)) => warn!(error = %e, "failed to record final heartbeat on shutdown"),
-            Err(_) => warn!("final heartbeat timed out against shutdown budget"),
+            Ok(Err(e)) => {
+                warn!(error = %e, "failed to record final heartbeat on shutdown");
+                persistence_ok = false;
+            }
+            Err(_) => {
+                warn!("final heartbeat timed out against shutdown budget");
+                persistence_ok = false;
+            }
         }
+    } else {
+        warn!("final heartbeat skipped: shutdown budget exhausted");
+        persistence_ok = false;
     }
 
     let budget = remaining();
@@ -585,8 +634,8 @@ async fn main() -> Result<()> {
     // shutdown was not durable, fall through to the persistence error path so
     // a data-loss exit is never disguised as a clean update restart.
     let restart_requested = phira_mp_plus_server::auto_update::restart_requested();
-    let restart_safe =
-        restart_requested && persistence_ok && hf_recon.dropped == 0 && hf_recon.pending == 0;
+    let restart_safe = restart_requested
+        && durable_shutdown_ok(persistence_ok, hf_recon.dropped, hf_recon.pending);
     if restart_safe {
         info!("restarting to apply the downloaded update");
         // Drain the non-blocking log worker before the hard exit; destructors
@@ -627,6 +676,12 @@ async fn main() -> Result<()> {
             hf_recon.last_accepted_sequence,
         ))
     }
+}
+
+/// A clean exit requires both persistence completion and no dropped or pending
+/// high-frequency rows, independent of whether the process is restarting.
+fn durable_shutdown_ok(persistence_ok: bool, dropped: u64, pending: u64) -> bool {
+    persistence_ok && dropped == 0 && pending == 0
 }
 
 fn optional_channel<T>(enabled: bool) -> (Option<mpsc::Sender<T>>, Option<mpsc::Receiver<T>>) {
@@ -811,4 +866,17 @@ cli_enabled: true
     }
     let _ = std::fs::write(path, content);
     content.to_string()
+}
+
+#[cfg(test)]
+mod durability_tests {
+    use super::durable_shutdown_ok;
+
+    #[test]
+    fn dropped_or_pending_rows_block_a_clean_exit() {
+        assert!(durable_shutdown_ok(true, 0, 0));
+        assert!(!durable_shutdown_ok(false, 0, 0));
+        assert!(!durable_shutdown_ok(true, 1, 0));
+        assert!(!durable_shutdown_ok(true, 0, 1));
+    }
 }

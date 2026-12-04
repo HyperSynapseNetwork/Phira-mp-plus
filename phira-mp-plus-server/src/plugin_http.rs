@@ -110,6 +110,7 @@ impl PluginHttpServer {
         let mut app = Router::new()
             .route("/health/live", get(health_live))
             .route("/health/ready", get(health_ready))
+            .route("/metrics", get(metrics))
             .route("/api/events", get(general_sse_handler))
             .route("/api/ws", get(websocket::handler))
             .route("/{*path}", any(dynamic_handler))
@@ -226,12 +227,30 @@ async fn health_live() -> Response {
 }
 
 /// GET /health/ready — true readiness check with dependency verification.
-async fn health_ready(Extension(_state): Extension<Arc<HttpAppState>>) -> Response {
+async fn health_ready(Extension(state): Extension<Arc<HttpAppState>>) -> Response {
     let mut issues: Vec<String> = Vec::new();
 
     // Check Supervisor not degraded
     if crate::supervisor_actor::is_degraded() {
         issues.push("supervisor is degraded".to_string());
+    }
+    if state
+        .server_state
+        .shutting_down
+        .load(std::sync::atomic::Ordering::Acquire)
+    {
+        issues.push("server is shutting down".to_string());
+    }
+    // A short PostgreSQL probe: readiness must fail when the authoritative
+    // store is unreachable, not just when the supervisor reports problems.
+    let crate::db::DbManager::Pg(pool) = &state.server_state.db_manager;
+    let probe = tokio::time::timeout(
+        std::time::Duration::from_millis(750),
+        sqlx::query_scalar::<_, i32>("select 1").fetch_one(pool),
+    )
+    .await;
+    if !matches!(probe, Ok(Ok(_))) {
+        issues.push("postgres is unavailable".to_string());
     }
 
     if issues.is_empty() {
@@ -243,6 +262,50 @@ async fn health_ready(Extension(_state): Extension<Arc<HttpAppState>>) -> Respon
         })))
         .into_response()
     }
+}
+
+/// Loopback-only Prometheus metrics. The HTTP server binds loopback by
+/// default; when an operator exposes it publicly the endpoint stays 404 so
+/// low-cardinality internals are not published by accident.
+fn is_loopback_bind(bind: &str) -> bool {
+    matches!(bind.trim(), "127.0.0.1" | "::1" | "localhost" | "[::1]")
+}
+
+async fn metrics(Extension(state): Extension<Arc<HttpAppState>>) -> Response {
+    if !is_loopback_bind(&state.server_state.config.http_bind_address) {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    let users = state
+        .server_state
+        .users
+        .try_read()
+        .map(|guard| guard.len())
+        .unwrap_or(0);
+    let rooms = state
+        .server_state
+        .rooms
+        .try_read()
+        .map(|guard| guard.len())
+        .unwrap_or(0);
+    let sessions = state
+        .server_state
+        .sessions
+        .try_read()
+        .map(|guard| guard.len())
+        .unwrap_or(0);
+    let shutting_down = state
+        .server_state
+        .shutting_down
+        .load(std::sync::atomic::Ordering::Relaxed) as u8;
+    let body = format!(
+        "# HELP pmp_users_online Registered users\n         # TYPE pmp_users_online gauge\n         pmp_users_online {users}\n         # HELP pmp_rooms_active Active rooms\n         # TYPE pmp_rooms_active gauge\n         pmp_rooms_active {rooms}\n         # HELP pmp_sessions_active Active sessions\n         # TYPE pmp_sessions_active gauge\n         pmp_sessions_active {sessions}\n         # HELP pmp_shutting_down 1 while the server drains\n         # TYPE pmp_shutting_down gauge\n         pmp_shutting_down {shutting_down}\n"
+    );
+    (
+        StatusCode::OK,
+        [(header::CONTENT_TYPE, "text/plain; version=0.0.4")],
+        body,
+    )
+        .into_response()
 }
 
 /// Browser requests must be same-origin (or loopback); native clients that do
@@ -486,6 +549,14 @@ mod tests {
 
     fn make_server() -> PluginHttpServer {
         PluginHttpServer::new(0, "127.0.0.1", 0, Arc::new(super::SseHub::new()))
+    }
+
+    #[test]
+    fn metrics_are_loopback_only() {
+        assert!(is_loopback_bind("127.0.0.1"));
+        assert!(is_loopback_bind("::1"));
+        assert!(!is_loopback_bind("0.0.0.0"));
+        assert!(!is_loopback_bind("10.0.0.5"));
     }
 
     #[test]

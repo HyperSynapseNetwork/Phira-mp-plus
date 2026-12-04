@@ -111,7 +111,7 @@ pub fn specs() -> Vec<CommandSpec> {
                 let mut lines = vec![format!("  ◆ 服务端: {} v{}", env!("CARGO_PKG_NAME"), env!("CARGO_PKG_VERSION"))];
                 lines.push(format!("  ◆ TCP 端口: {}", state.config.port));
                 lines.push(format!("  ◆ HTTP: {}:{}", state.config.http_bind_address, state.config.http_port));
-                lines.push(format!("  ◆ 数据库: {}", if state.config.database_url.is_empty() { "本地默认" } else { &state.config.database_url }));
+                lines.push(format!("  ◆ 数据库: {}", redact_database_url(&state.config.database_url)));
                 lines.push(format!("  ◆ 插件目录: {}", state.config.plugins_dir));
                 lines.push(format!("  ◆ 最大会话: {}", state.config.max_sessions));
                 lines.push(format!("  ◆ 最大房间: {}", state.config.max_rooms.map(|v| v.to_string()).unwrap_or("无限制".into())));
@@ -206,4 +206,45 @@ pub fn specs() -> Vec<CommandSpec> {
             })
         })),
     ]
+}
+
+/// Show only scheme/host/port/database, never credentials. `check-config`
+/// used to print the full DSN (including the password) to the console.
+pub(crate) fn redact_database_url(raw: &str) -> String {
+    if raw.trim().is_empty() {
+        return "本地默认".to_string();
+    }
+    match reqwest::Url::parse(raw) {
+        Ok(url) => {
+            let host = url.host_str().unwrap_or("<unknown>");
+            let port = url.port().map(|p| format!(":{p}")).unwrap_or_default();
+            let database = url.path().trim_start_matches('/');
+            if database.is_empty() {
+                format!("{}://{host}{port}", url.scheme())
+            } else {
+                format!("{}://{host}{port}/{database}", url.scheme())
+            }
+        }
+        Err(_) => "<redacted>".to_string(),
+    }
+}
+
+#[cfg(test)]
+mod redaction_tests {
+    use super::redact_database_url;
+
+    #[test]
+    fn database_credentials_are_never_printed() {
+        let redacted = redact_database_url("postgres://pmp:s3cret@db.internal:5432/phira_mp_plus");
+        assert!(!redacted.contains("pmp"));
+        assert!(!redacted.contains("s3cret"));
+        assert!(redacted.contains("db.internal:5432"));
+        assert!(redacted.contains("phira_mp_plus"));
+    }
+
+    #[test]
+    fn empty_and_broken_urls_are_safe() {
+        assert_eq!(redact_database_url(""), "本地默认");
+        assert_eq!(redact_database_url("not a url"), "<redacted>");
+    }
 }

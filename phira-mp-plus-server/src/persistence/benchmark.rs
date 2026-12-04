@@ -240,18 +240,6 @@ impl DbManager {
         .is_ok()
     }
 
-    pub fn record_runtime_benchmark_report_sync(
-        &self,
-        record: crate::persistence::BenchmarkReportPersistenceRecord,
-    ) -> bool {
-        let Self::Pg(pool) = self;
-        let pool = pool.clone();
-        tokio::spawn(async move {
-            let db = DbManager::Pg(pool);
-            let _ = db.record_runtime_benchmark_report(record).await;
-        });
-        true
-    }
 
     pub async fn runtime_benchmark_report_history(
         &self,
