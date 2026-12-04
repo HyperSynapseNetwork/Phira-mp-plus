@@ -66,9 +66,9 @@ pub struct PluginTcpActor {
     event_channels: HashMap<String, Arc<PluginEventChannel>>,
     /// Per-plugin event worker task handles.  One entry per worker (there are
     /// MAX_CONCURRENT_CALLBACKS per plugin) so unload aborts ALL of them —
-    /// previously only one handle was stored and the others leaked (P1).
+    /// previously only one handle was stored and the others leaked.
     event_workers: HashMap<String, Vec<tokio::task::JoinHandle<()>>>,
-    // ── Resource ownership (PMP25 P5) ───────────────────────────────
+    // ── Resource ownership ───────────────────────────────
     /// handle → owning plugin_id
     handle_owner: HashMap<u64, String>,
     /// plugin_id → connection count
@@ -243,7 +243,7 @@ impl PluginTcpActor {
                 // await each callback: this bounds BOTH queued events (bounded
                 // channel) AND in-flight callbacks (one per worker).
                 //
-                // Per-connection mailbox (P0-E): events for the SAME connection
+                // Per-connection mailbox: events for the SAME connection
                 // are FIFO inside its mailbox; a worker claims a ready handle,
                 // takes its per-connection serialization lock, pops the front
                 // event and runs the callback while holding the lock — so a
@@ -287,7 +287,7 @@ impl PluginTcpActor {
                                 }
                                 if is_disconnect {
                                     // Remove the mailbox AFTER the disconnect
-                                    // callback completes (P0-E): no residual
+                                    // callback completes: no residual
                                     // receive may run concurrently with it, and
                                     // its byte/count reservations are reclaimed.
                                     channel.remove_connection(handle);
@@ -385,7 +385,7 @@ impl PluginTcpActor {
                                     serde_json::json!({"listener_handle": listener_handle, "conn_handle": conn_handle, "remote_addr": remote_addr, "plugin_id": pid}));
                                 if matches!(outcome, PushOutcome::Overflow { .. }) {
                                     // The plugin never learned about this
-                                    // connection — close it (P0-F: no silent drop).
+                                    // connection — close it (no silent drop).
                                     warn!(%conn_handle, %pid, "tcp:accept lifecycle event overflowed; dropping connection");
                                     self.close_handle(conn_handle);
                                     let _ = plugin_id_tx.send(String::new());
@@ -404,7 +404,7 @@ impl PluginTcpActor {
                             if matches!(outcome, PushOutcome::Overflow { .. }) {
                                 // The plugin cannot receive the disconnect
                                 // notification — reclaim the mailbox now so its
-                                // reservations do not leak (P0-F).
+                                // reservations do not leak.
                                 warn!(%handle, %plugin_id, "tcp:disconnect lifecycle event overflowed; reclaiming mailbox");
                                 if let Some(channel) = self.event_channels.get(&plugin_id) {
                                     channel.remove_connection(handle);
@@ -449,7 +449,7 @@ impl PluginTcpActor {
             }
         }
         // Actor is shutting down — cancel ALL per-plugin event workers so no
-        // callback task continues to run after the actor is gone (P1: actor
+        // callback task continues to run after the actor is gone (actor
         // shutdown cancellation).
         for (_plugin_id, handles) in self.event_workers.drain() {
             for handle in handles {
@@ -550,7 +550,7 @@ impl PluginTcpActor {
                         );
                         if matches!(outcome, PushOutcome::Overflow { .. }) {
                             // The plugin cannot receive error notifications —
-                            // force-close the connection (P0-F).
+                            // force-close the connection.
                             warn!(%handle, "tcp:error lifecycle event overflowed; closing connection");
                             self.close_handle(handle);
                         }
@@ -560,7 +560,7 @@ impl PluginTcpActor {
                     if self.check_owner(handle, &plugin_id).is_ok() {
                         self.close_handle(handle);
                         // Reclaim the connection's mailbox — the plugin closed
-                        // it, so queued events are no longer wanted (P0-E).
+                        // it, so queued events are no longer wanted.
                         if let Some(channel) = self.event_channels.get(&plugin_id) {
                             channel.remove_connection(handle);
                         }

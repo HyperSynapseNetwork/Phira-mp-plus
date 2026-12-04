@@ -56,7 +56,7 @@ pub struct RoomSnapshot {
     pub playing_users: Vec<i32>,
     /// Actor-authoritative member lists (actor-state members, not Room connection refs).
     pub members: RoomMembers,
-    /// PMP45 P0-K: degraded 标志——Join 补偿失败（Ghost member 待清理）时房间
+    /// degraded 标志——Join 补偿失败（Ghost member 待清理）时房间
     /// 不再接受新的 Join，直到操作员 / 未来 reconcile 清空。`#[serde(default)]`
     /// 保证旧的持久化快照可解析。
     #[serde(default)]
@@ -153,15 +153,14 @@ pub struct RoomState {
     pub chart_name: Option<String>,
     pub round: RoundInfo,
     pub live: bool,
-    /// PMP45 P0-K: degraded 标志——Join 补偿失败（Ghost member 待清理）时置
+    /// degraded 标志——Join 补偿失败（Ghost member 待清理）时置
     /// true，AddUser 将拒绝新的 Join，直到被显式清空（操作员 / 未来 reconcile）。
     pub degraded: bool,
     /// 准备倒计时开始时间（毫秒时间戳）。None 表示未启动倒计时。
     pub ready_countdown_started_at: Option<i64>,
     /// 对局超时截止时间（毫秒时间戳）。None 表示未启用超时或已超时。
     pub playing_timeout_deadline: Option<i64>,
-    /// 当前谱面时长（秒）。选谱时异步解析写入，结算时清空（PMP48：谱面
-    /// 时时可能更新，不长期缓存——每次选谱解析，每轮结算后释放）。
+    /// 当前谱面时长（秒）。选谱时异步解析写入，结算时清空（谱面时长可能更新，不长期缓存——每次选谱解析，每轮结算后释放）。
     pub chart_duration: Option<f64>,
     /// 本轮游玩开始时间（毫秒时间戳）。进入 Playing 时设置，结算/超时清除。
     /// 进度通知按谱面时长 + 该时间计算进度百分比与剩余分钟（deadline 会被
@@ -170,11 +169,11 @@ pub struct RoomState {
     /// 进度通知订阅者：user_id → 上次通知时间（毫秒）。加入游玩中房间时
     /// 注册，轮次结束或用户离开时移除；mailbox 周期维护每 30 秒推送一次。
     pub progress_subscribers: HashMap<i32, i64>,
-    /// PMP46 Blocker 2: Room Actor 权威状态事件序号。每次权威状态变更递增；
+    /// Room Actor 权威状态事件序号。每次权威状态变更递增；
     /// `BindAndSnapshot` 返回快照时刻的该序号作为 `snapshot_seq`。发往 Session
     /// Gate 的状态事件携带它，认证激活时 `room_seq <= snapshot_seq` 才可剔除。
     /// Room Actor 序号与 Gate 自身序号是两个无关数字，绝不能用 Gate 序号对齐
-    /// 快照（audit §7）。
+    /// 快照。
     pub room_event_seq: u64,
 }
 
@@ -247,10 +246,10 @@ impl RoomState {
         self.control.hidden = hidden;
     }
 
-    /// PMP46 Blocker 2: 权威状态事件序号递增（返回新值）。每次权威状态变更前
+    /// 权威状态事件序号递增（返回新值）。每次权威状态变更前
     /// 调用——`BindAndSnapshot` 返回快照时刻的该序号作为 `snapshot_seq`；发往
     /// Session Gate 的状态事件以它打戳，认证激活时 `room_seq <= snapshot_seq`
-    /// 才剔除（快照已包含），快照点之后的事件绝不误删（audit §7.5）。
+    /// 才剔除（快照已包含），快照点之后的事件绝不误删。
     pub fn bump_room_event_seq(&mut self) -> u64 {
         self.room_event_seq += 1;
         self.room_event_seq
@@ -361,7 +360,7 @@ impl RoomActor {
     }
 
     /// Execute a fire-and-forget telemetry command.
-    /// 审计 P0: telemetry path is lighter — no snapshot refresh, no audit,
+    /// Telemetry path is lighter — no snapshot refresh, no audit,
     /// no oneshot reply, no `finish_command`. Only updates `player_data`.
     pub(super) async fn execute_telemetry(&mut self, command: RoomActorCommand) {
         match command {
@@ -407,7 +406,7 @@ impl RoomActor {
                 self.room.uuid,
                 self.latest_snapshot.clone(),
             );
-            // P1-E: Debounced RoomSnapshot persistence — cancel any previous
+            // Debounced RoomSnapshot persistence — cancel any previous
             // debounce timer, then schedule a new one that waits 500ms before
             // enqueuing. This ensures rapid-fire state mutations produce at
             // most one enqueue after the last change settles, without flooding

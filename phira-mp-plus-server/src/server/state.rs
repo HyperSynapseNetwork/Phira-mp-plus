@@ -118,7 +118,7 @@ pub struct PlusServerState {
     pub game_monitors: SafeMap<i32, Weak<crate::session::Session>>,
     /// PostgreSQL 数据库管理器。
     pub db_manager: crate::db::DbManager,
-    /// Plugin TCP actor command sender (PMP25: production-wired).
+    /// Plugin TCP actor command sender (production-wired).
     pub plugin_tcp_tx: Option<tokio::sync::mpsc::Sender<crate::plugin_tcp::PluginTcpCommand>>,
     /// 最近一次所有真实玩家（id>0）全部下线的时间戳。自动更新据此判定空闲时长。
     pub last_all_offline_at: Mutex<Instant>,

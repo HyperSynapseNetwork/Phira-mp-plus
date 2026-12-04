@@ -14,7 +14,7 @@
 //! - Replay failure is **fail-closed**: the WAL rejects further admissions
 //!   and reports the failure through Supervisor.  The sole exception is a
 //!   hard-kill torn TAIL — the final line may be auto-cleaned when an intact
-//!   prefix proves the damage is isolated to the last write (PMP47).
+//!   prefix proves the damage is isolated to the last write.
 //! - File permissions are enforced to `0o600`.
 
 mod marker;
@@ -32,7 +32,7 @@ use tracing::warn;
 /// Current frame format version. Increment when the wire format changes.
 const WAL_FORMAT_VERSION: u8 = 3;
 
-/// Degraded-reason bit flags (P0-F): each has an independent recovery
+/// Degraded-reason bit flags: each has an independent recovery
 /// condition, and an ACK success clears only the ACK bit.
 pub(crate) const DEGRADED_ACK: u8 = 1 << 0;
 pub(crate) const DEGRADED_CORRUPTION: u8 = 1 << 1;
@@ -86,7 +86,7 @@ impl WalFrame {
     }
 
     fn compute_checksum(ver: u8, record: &WalRecord) -> Result<String, String> {
-        // 归一化浮点后再算 checksum（PMP47/浮点 round-trip 修复）：payload 里
+        // 归一化浮点后再算 checksum（浮点 round-trip 修复）：payload 里
         // 的 f32 字段经 `serialize_f32` 提升成 f64（如 0.18517304956912994），
         // 而 verify 时从 JSON 文本反序列化走 zmij 最短表示（0.18517304956912992）
         // ——写入与 verify 对同一浮点产生不同文本，合法帧被误判 corrupt
@@ -126,7 +126,7 @@ fn is_zero(n: &u64) -> bool {
 }
 
 /// Outcome of a WAL frame append attempt, classified when the write/flush/
-/// sync path reports an error (P0-B).  The caller decides whether the frame
+/// sync path reports an error. The caller decides whether the frame
 /// is admitted, rejected, or the WAL is in an unknown/fatal state.
 #[derive(Debug)]
 enum AppendOutcome {
@@ -151,7 +151,7 @@ pub struct PersistenceWal {
     io_gate: Mutex<()>,
     /// Set to true when replay succeeds; admissions are rejected until then.
     replay_succeeded: AtomicBool,
-    /// Bitmask of independent WAL degradation reasons (P0-F).  Each reason has
+    /// Bitmask of independent WAL degradation reasons. Each reason has
     /// its own recovery condition; an ACK success clears only the ACK bit.
     degraded: std::sync::atomic::AtomicU8,
     /// Monotonically increasing admission sequence counter.
@@ -212,7 +212,7 @@ impl PersistenceWal {
     }
 
     /// Mark the WAL as degraded for the given reason bit.  Independent reasons
-    /// coexist; clearing one does not clear the others (P0-F).
+    /// coexist; clearing one does not clear the others.
     pub fn mark_degraded(&self, reason: u8) {
         self.degraded.fetch_or(reason, Ordering::AcqRel);
     }
@@ -224,20 +224,20 @@ impl PersistenceWal {
     }
 
     /// Clear the marker-degraded reason (called when the marker is
-    /// successfully written/repaired, P1).
+    /// successfully written/repaired).
     pub fn clear_marker_degraded(&self) {
         self.degraded.fetch_and(!DEGRADED_MARKER, Ordering::AcqRel);
     }
 
     /// Clear the compact-degraded reason.  Called after a successful
     /// compaction — the compact transaction is healthy again.  Corruption is
-    /// latched and is NEVER cleared here (P0-C).
+    /// latched and is NEVER cleared here.
     pub fn clear_compact_degraded(&self) {
         self.degraded.fetch_and(!DEGRADED_COMPACT, Ordering::AcqRel);
     }
 
     /// Whether the WAL is in a FATAL state — corruption, format mismatch, or compact failure —
-    /// in which NO writes are permitted, including ACK appends (P0-A).  The
+    /// in which NO writes are permitted, including ACK appends. The
     /// recoverable ACK and MARKER reasons do NOT make the WAL fatal.
     pub fn is_fatal(&self) -> bool {
         let mask = self.degraded.load(Ordering::Acquire);
@@ -357,7 +357,7 @@ impl PersistenceWal {
             Ok(AppendOutcome::Ok) | Ok(AppendOutcome::AdmittedDegraded) => Ok(()),
             // FatalUnknown is already latched as CORRUPTION by
             // append_frame_inner — propagate the failure so the caller does
-            // not treat it as a retryable ordinary error (P0-B).
+            // not treat it as a retryable ordinary error.
             Ok(AppendOutcome::FatalUnknown(msg)) | Ok(AppendOutcome::Rejected(msg)) | Err(msg) => {
                 Err(msg)
             }
@@ -368,7 +368,7 @@ impl PersistenceWal {
     ///
     /// Returns an [`AppendOutcome`] so the caller can distinguish a fully
     /// written frame (admit/ACK actually durable) from a cleanly rolled-back
-    /// frame (rejected) from an unknown/fatal tail state (P0-B).
+    /// frame (rejected) from an unknown/fatal tail state.
     async fn append_frame_inner(&self, frame: &WalFrame) -> Result<AppendOutcome, String> {
         self.ensure_parent().await?;
         // Enforce secure permissions on existing file (best-effort).
@@ -382,7 +382,7 @@ impl PersistenceWal {
             // read(true) so a failed append can read the tail back through the
             // SAME handle (classify_append_failure) instead of re-opening the
             // file — a re-open can race with page-cache propagation and miss
-            // bytes this append just wrote (PMP46 blocker 2).
+            // bytes this append just wrote.
             .read(true)
             .append(true)
             .open(&self.path)
@@ -421,7 +421,7 @@ impl PersistenceWal {
 
         // Record the file length before writing so a partial frame can be
         // truncated back on failure.  If metadata fails we CANNOT confirm the
-        // rollback point — fail-closed: do not write (P0-B).
+        // rollback point — fail-closed: do not write.
         let original_len = file
             .metadata()
             .await
@@ -442,7 +442,7 @@ impl PersistenceWal {
         }
         .await;
         if let Err(e) = write_result {
-            // P0-B: the simple "set_len + sync_all" rollback may itself fail,
+            // The simple "set_len + sync_all" rollback may itself fail,
             // leaving the tail state ambiguous.  Classify the actual bytes that
             // were written before deciding how to respond.
             let outcome = self
@@ -456,7 +456,7 @@ impl PersistenceWal {
                 }
                 AppendOutcome::FatalUnknown(_) => {
                     // FatalUnknown is latched so no further writes (admit/ACK)
-                    // can proceed against the uncertain tail (P0-B).
+                    // can proceed against the uncertain tail.
                     self.mark_degraded(DEGRADED_CORRUPTION);
                 }
                 _ => {}
@@ -477,8 +477,7 @@ impl PersistenceWal {
     /// file.  Re-opening can race with page-cache propagation and observe a
     /// stale (or missing) tail for bytes this append just wrote, which would
     /// misclassify a durable frame as a rollback candidate and truncate it
-    /// (PMP46 blocker 2 / flaky
-    /// `classify_complete_frame_as_admitted_degraded`).
+    /// (flaky path in `classify_complete_frame_as_admitted_degraded`).
     ///
     /// Distinguishes:
     /// - a complete, checksum-valid frame ending in `\n` → re-sync and return
@@ -547,7 +546,7 @@ impl PersistenceWal {
         };
 
         // Complete frame WITH trailing newline — the frame is fully durable;
-        // re-sync to confirm (P0-B) and do NOT roll it back.
+        // re-sync to confirm and do NOT roll it back.
         if tail.last() == Some(&b'\n') && is_valid_frame(&tail[..tail.len() - 1]) {
             return match file.sync_data().await {
                 Ok(()) => AppendOutcome::AdmittedDegraded,
@@ -563,7 +562,7 @@ impl PersistenceWal {
         // write and the delimiter).  The frame is durable and must NOT be
         // rolled back, but leaving it unterminated would merge the next append
         // into it.  Append the missing delimiter via the same handle and
-        // re-sync (PMP46: same hazard `append_missing_newline` repairs during
+        // re-sync (the same hazard `append_missing_newline` repairs during
         // replay).
         if is_valid_frame(&tail) {
             return match async {
@@ -594,7 +593,7 @@ impl PersistenceWal {
 
     /// Durably roll back a failed append: set_len + sync_all + parent sync.
     /// On success the caller should report a plain Rejection; on failure the
-    /// tail is unknown — return FatalUnknown (P0-B).
+    /// tail is unknown — return FatalUnknown.
     async fn durable_rollback(
         &self,
         file: &mut tokio::fs::File,
@@ -604,7 +603,7 @@ impl PersistenceWal {
         // Guard: set_len() only ever TRUNCATES.  If the file is already shorter
         // than the rollback point, set_len(original_len) would EXTEND the file
         // with zero bytes — that is WAL corruption, not recovery.  The tail
-        // state is then unknowable: fail closed (P0-A).
+        // state is then unknowable: fail closed.
         let cur_len = match file.metadata().await {
             Ok(m) => m.len(),
             Err(e) => {
@@ -656,7 +655,7 @@ impl PersistenceWal {
     /// during replay when a complete valid frame is found without a trailing
     /// newline (crash between write and newline).  Without normalization the
     /// next append would write immediately after the frame's `}`, merging two
-    /// frames into one corrupt line (PMP38 P0-B).  Caller MUST hold `io_gate`.
+    /// frames into one corrupt line. Caller MUST hold `io_gate`.
     async fn append_missing_newline(&self) -> Result<(), String> {
         let mut file = tokio::fs::OpenOptions::new()
             .append(true)
@@ -686,7 +685,7 @@ impl PersistenceWal {
         if !self.replay_succeeded.load(Ordering::Acquire) {
             return Err("WAL replay has not succeeded; admissions are rejected".to_string());
         }
-        // Reason-based admission policy (P0-D): corruption and compact-fatal
+        // Reason-based admission policy: corruption and compact-fatal
         // degradation reject new admissions (data integrity cannot be
         // guaranteed).  ACK and MARKER degradation do NOT block admission —
         // ACK is retried, MARKER yields AdmittedDegraded.
@@ -714,7 +713,7 @@ impl PersistenceWal {
         })?;
         match self.append_frame_inner(&frame).await {
             Ok(AppendOutcome::AdmittedDegraded) => {
-                // P0-B: the frame is fully present and was re-synced — the
+                // The frame is fully present and was re-synced — the
                 // event IS durably admitted.  Do NOT return a plain Rejected
                 // (the client must not see a failure for an event that will
                 // be executed on replay).
@@ -736,7 +735,7 @@ impl PersistenceWal {
             Ok(AppendOutcome::Rejected(msg)) | Err(msg) => {
                 // The frame was not durably written (or setup failed).  The
                 // sequence counter is NOT advanced so a retry reuses the same
-                // sequence — no permanent gap (P0-B).
+                // sequence — no permanent gap.
                 Err(msg)
             }
             Ok(AppendOutcome::FatalUnknown(msg)) => {
@@ -750,7 +749,7 @@ impl PersistenceWal {
     /// After a durable admission append, mark the instance marker active
     /// (deletion-guard).  A marker failure must NOT reject the admission —
     /// the event is already safe in the WAL — so we degrade the guard and the
-    /// caller sees AdmittedDegraded (P0-A).
+    /// caller sees AdmittedDegraded.
     async fn mark_marker_active_after_admit(&self, id: uuid::Uuid) {
         if let Err(e) = self.mark_marker_active().await {
             self.mark_degraded(DEGRADED_MARKER);
@@ -771,7 +770,7 @@ impl PersistenceWal {
         if !self.replay_succeeded.load(Ordering::Acquire) {
             return Err("WAL replay has not succeeded; ACKs are rejected".to_string());
         }
-        // P0-A: corruption/compact are FATAL — no WAL append of any kind is
+        // Corruption/compact are FATAL — no WAL append of any kind is
         // permitted, including ACKs.  Appending to an uncertain tail could
         // turn a truncated tail into mid-file corruption.  The recoverable
         // ACK and MARKER reasons do NOT block ACKs.
@@ -807,7 +806,7 @@ impl PersistenceWal {
     /// - Truncated trailing bytes (last line incomplete) are silently discarded
     ///   because a crash during append produces exactly this pattern.
     /// - A newline-terminated final line that fails parse/checksum (the
-    ///   delimiter flushed but the frame body did not, PMP47) is truncated to
+    ///   delimiter flushed but the frame body did not) is truncated to
     ///   the preceding intact prefix.
     ///
     /// A corrupt final line is auto-cleaned ONLY when an earlier non-empty line
@@ -849,7 +848,7 @@ impl PersistenceWal {
         // Whether the WAL file was empty when read.  Captured BEFORE any
         // trailing-truncation rewrite below.  An empty WAL with no marker is
         // equivalent to no WAL — the marker is written CLEAN so the next boot
-        // does not fail-closed on a legitimately empty file (P1 / §17).  If
+        // does not fail-closed on a legitimately empty file. If
         // the file had content that was later truncated away, the marker stays
         // ACTIVE (conservative fail-closed).
         let wal_was_empty = bytes.is_empty();
@@ -907,7 +906,7 @@ impl PersistenceWal {
                             }
                             // Complete valid frame without trailing newline — keep it
                             // and normalize by appending the missing newline so the
-                            // next append does not corrupt it (PMP38 P0-B).
+                            // next append does not corrupt it.
                             lines.push(last);
                             self.append_missing_newline().await?;
                         }
@@ -1154,12 +1153,12 @@ impl PersistenceWal {
         // Refresh the marker so its max_sequence reflects the restored
         // high-water mark even on first boot with an existing WAL.  Propagate
         // the error — an unpersisted high-water mark could allow sequence
-        // regression after a later compact (P0-E).
+        // regression after a later compact.
         let marker_path = self.path.with_extension("wal.instance");
         // An empty WAL (only reachable when no marker existed at consistency
         // check time — marker+empty-WAL is handled/errored there) is equivalent
         // to no WAL: write the marker CLEAN so the next boot does not fail-closed
-        // on a legitimately empty file (P1 / §17).
+        // on a legitimately empty file.
         self.write_marker_inner(&marker_path, wal_was_empty, restore_seq)
             .await?;
 
@@ -1256,7 +1255,7 @@ impl PersistenceWal {
                 // says CLEAN (compact-to-zero or no WAL yet).  An ACTIVE
                 // marker with a missing WAL means the WAL was abnormally lost —
                 // do NOT rewrite it to clean (that would mask the loss); return
-                // Err and mark degraded (PMP38 P0-A).
+                // Err and mark degraded.
                 let marker_path = self.path.with_extension("wal.instance");
                 let is_clean = match tokio::fs::read_to_string(&marker_path).await {
                     Ok(c) => serde_json::from_str::<serde_json::Value>(&c)
@@ -1268,7 +1267,7 @@ impl PersistenceWal {
                         return Ok(0);
                     }
                     Err(e) => {
-                        // Marker exists but is unreadable — fail-closed (P0-G):
+                        // Marker exists but is unreadable — fail-closed:
                         // cannot confirm the WAL absence is intentional.
                         self.mark_degraded(DEGRADED_MARKER);
                         return Err(format!(
@@ -1281,7 +1280,7 @@ impl PersistenceWal {
                     // Marker exists and is clean.
                     Some(true) => return Ok(0),
                     // Marker active, or present but corrupt/parsing failed —
-                    // abnormal — fail-closed instead of assuming clean (P0-G).
+                    // abnormal — fail-closed instead of assuming clean.
                     _ => {
                         self.mark_degraded(DEGRADED_COMPACT);
                         return Err(format!(
@@ -1295,7 +1294,7 @@ impl PersistenceWal {
             Err(e) => {
                 // Reading the current WAL failed — a compact-transaction error
                 // (not a detected corruption).  Lock the WAL so unsafe
-                // admissions cannot proceed (P0-C).
+                // admissions cannot proceed.
                 self.mark_degraded(DEGRADED_COMPACT);
                 return Err(format!("read WAL for compact {}: {e}", self.path.display()));
             }
@@ -1394,9 +1393,9 @@ impl PersistenceWal {
         if pending.is_empty() {
             // Nothing to compact; remove the WAL file and record a clean
             // marker so that the next startup does not treat the missing
-            // WAL as accidental deletion (Issue #5 / P0 regression).
+            // WAL as accidental deletion.
             // Record the current high-water mark so sequence numbers do not
-            // regress after a compact-to-zero (P1).
+            // regress after a compact-to-zero.
             let max_sequence = self.admit_sequence.load(Ordering::Acquire);
             let marker_path = self.path.with_extension("wal.instance");
             // Persist the CLEAN marker first: removing the WAL before the marker
@@ -1418,7 +1417,7 @@ impl PersistenceWal {
             self.admission_count.store(0, Ordering::Release);
             self.ack_count.store(0, Ordering::Release);
             // Compact succeeded — clear only the recoverable COMPACT bit.
-            // CORRUPTION is latched and never cleared here (P0-C).
+            // CORRUPTION is latched and never cleared here.
             self.clear_compact_degraded();
             return Ok(0);
         }
@@ -1503,7 +1502,7 @@ impl PersistenceWal {
         }
 
         // Compact succeeded — clear only the recoverable COMPACT bit.
-        // CORRUPTION is latched and never cleared here (P0-C).
+        // CORRUPTION is latched and never cleared here.
         self.clear_compact_degraded();
 
         Ok(pending.len())
@@ -1991,7 +1990,7 @@ mod tests {
         // Append a corrupt frame BETWEEN valid frames: valid admission, then
         // corrupt, then a trailing valid ACK.  The corrupt line is NOT the
         // final line, so it is genuine mid-file corruption — list_pending
-        // must fail closed (PMP47 tail leniency only covers the LAST line).
+        // must fail closed (tail leniency only covers the LAST line).
         let mut content = tokio::fs::read(&path).await.unwrap();
         let corrupt = br#"{"ver":2,"record":"admission","id":"00000000-0000-0000-0000-0000000000ff","event":{"ServerEvent":{"kind":"corrupt","payload":{"n":1}}},"sequence":99,"cksum":"0000"}"#;
         content.extend_from_slice(b"\n");
@@ -2424,7 +2423,7 @@ mod tests {
         let _ = tokio::fs::remove_file(path).await;
     }
 
-    // ── P0-A: fatal states forbid ACK/admit writes ─────────────────────────
+    // ── fatal states forbid ACK/admit writes ─────────────────────────
 
     #[tokio::test]
     async fn fatal_corruption_rejects_ack_and_admit_without_touching_file() {
@@ -2434,7 +2433,7 @@ mod tests {
         wal.replay().await.unwrap();
         let (id, _) = wal.admit(make_event("e")).await.unwrap();
 
-        // Latch corruption (P0-A: fatal).  File must not change afterwards.
+        // Latch corruption (fatal). File must not change afterwards.
         wal.mark_degraded(DEGRADED_CORRUPTION);
         assert!(wal.is_fatal());
 
@@ -2471,7 +2470,7 @@ mod tests {
             "ack must fail while COMPACT (fatal) is latched"
         );
 
-        // A successful compact clears the recoverable COMPACT bit (P0-C).
+        // A successful compact clears the recoverable COMPACT bit.
         wal.clear_compact_degraded();
         assert!(!wal.is_fatal(), "clearing COMPACT must un-latch fatal");
         assert!(
@@ -2483,7 +2482,7 @@ mod tests {
         let _ = tokio::fs::remove_file(path).await;
     }
 
-    // ── P0-B: rollback-failure fact classification ─────────────────────────
+    // ── rollback-failure fact classification ─────────────────────────
 
     #[tokio::test]
     async fn classify_complete_frame_as_admitted_degraded() {
@@ -2584,7 +2583,7 @@ mod tests {
         // trailing newline before the sync failed (crash between frame and
         // delimiter).  classify must KEEP the frame and append the missing
         // newline — leaving it unterminated would merge the next append into a
-        // single corrupt line (PMP46 / PMP38 P0-B).
+        // single corrupt line.
         use tokio::io::AsyncWriteExt;
         let mut file = tokio::fs::OpenOptions::new()
             .read(true)
@@ -2633,7 +2632,7 @@ mod tests {
         let _ = tokio::fs::remove_file(path).await;
     }
 
-    // ── P0-C: compact errors latch degraded state ──────────────────────────
+    // ── compact errors latch degraded state ──────────────────────────
 
     #[tokio::test]
     async fn compact_corruption_latches_fatal_and_blocks_admissions() {
@@ -2706,7 +2705,7 @@ mod tests {
         let _ = tokio::fs::remove_file(path).await;
     }
 
-    // ── P0-D: marker runtime integrity ─────────────────────────────────────
+    // ── marker runtime integrity ─────────────────────────────────────
 
     #[tokio::test]
     async fn marker_recreated_active_when_missing_at_runtime() {
@@ -2758,7 +2757,7 @@ mod tests {
         assert!(wal.marker_degraded());
 
         // Next admission verifies the (already active) marker and self-heals
-        // the MARKER degraded reason (parent-fsync-failure case, §9 P0-05).
+        // the MARKER degraded reason (parent-fsync-failure case).
         wal.admit(make_event("b")).await.unwrap();
         assert!(
             !wal.marker_degraded(),
@@ -2769,7 +2768,7 @@ mod tests {
         let _ = tokio::fs::remove_file(path).await;
     }
 
-    // ── P1: WAL file boundary (clean/empty handling) ───────────────────────
+    // ── WAL file boundary (clean/empty handling) ───────────────────────
 
     #[tokio::test]
     async fn clean_marker_empty_wal_equivalent_to_no_wal() {

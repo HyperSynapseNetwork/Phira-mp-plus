@@ -213,7 +213,7 @@ async fn tcp_read_task(
 
     // Per-connection read rate limit (token bucket).  A fast remote cannot
     // flood the plugin beyond this sustained rate; bursts up to the full
-    // bucket are allowed (P1: per-connection rate).
+    // bucket are allowed (per-connection rate).
     let rate_bytes_per_sec = MAX_RATE_BYTES_PER_SEC as f64;
     let mut tokens = rate_bytes_per_sec;
     let mut last_refill = std::time::Instant::now();
@@ -230,7 +230,7 @@ async fn tcp_read_task(
                             }));
                             // Complete the lifecycle (error → disconnect) so the
                             // actor reclaims state and the per-connection
-                            // mailbox is removed (P0-E/P0-F).  Even when the
+                            // mailbox is removed. Even when the
                             // error event itself overflowed, the disconnect
                             // attempt still drives cleanup.
                             if (internal_tx.send(PluginTcpInternal::Disconnected {

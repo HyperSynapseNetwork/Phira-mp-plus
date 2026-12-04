@@ -102,7 +102,7 @@ pub async fn recover_state(state: &Arc<PlusServerState>, db: &DbManager) -> Resu
     // in the WAL are applied to PostgreSQL before we query for unfinished
     // rounds — otherwise rounds that actually completed would be falsely
     // marked as aborted.
-    // P0-C: use a configurable timeout (default 30s) that comfortably exceeds
+    // Use a configurable timeout (default 30s) that comfortably exceeds
     // the persistence pipeline's own retry budget so a transient DB fault can
     // self-heal instead of failing startup.
     let recovery_timeout = std::time::Duration::from_secs(
@@ -193,7 +193,7 @@ async fn abort_unfinished_rounds(db: &DbManager) -> Result<()> {
         // then the round actually completed in the WAL — do NOT abort it.
         // A database error here must abort recovery (fail-closed): treating
         // the error as "no completion event" could abort a genuinely
-        // completed round (P0-11).
+        // completed round.
         let has_completion = db
             .has_round_completion_event(&round.round_uuid)
             .await

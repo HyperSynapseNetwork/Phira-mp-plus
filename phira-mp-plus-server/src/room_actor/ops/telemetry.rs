@@ -2,7 +2,7 @@
 //!
 //! add_touches and add_judges use fire-and-forget `TelemetryTouches` /
 //! `TelemetryJudges` commands that skip the oneshot reply, avoiding
-//! control mailbox contention (审计 P0).  If the telemetry sender is
+//! control mailbox contention. If the telemetry sender is
 //! unavailable the data is dropped (no control mailbox fallback).
 //! SetDisplayName remains a request/reply control command.
 
@@ -29,7 +29,7 @@ impl RoomCommandGateway {
     ) -> Result<Value, String> {
         let rid = room_id.to_string();
         let data = touches.to_vec();
-        // 审计 P0: cast fire-and-forget telemetry via try_send.
+        // Cast fire-and-forget telemetry via try_send.
         if let Some(tx) = self.telemetry_sender(room_id).await {
             match tx.try_send(RoomActorCommand::TelemetryTouches {
                 room_id: rid,
@@ -44,7 +44,7 @@ impl RoomCommandGateway {
             }
         }
         // Telemetry sender unavailable — drop the data rather than falling
-        // back to the control mailbox (审计 P1).
+        // back to the control mailbox.
         Err("telemetry sender unavailable".to_string())
     }
 

@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 /// Count of session-generation mismatches observed during auth conflicts.
 /// A non-zero value indicates a reconnect/retry correctness issue worth
-/// surfacing in diagnostics (PMP38 P1).
+/// surfacing in diagnostics.
 static SESSION_GENERATION_MISMATCHES: AtomicU64 = AtomicU64::new(0);
 
 pub fn record_session_generation_mismatch() {
@@ -42,7 +42,7 @@ impl DbManager {
         let Self::Pg(pool) = self;
         // Use the event's original disconnect time (preserved through replay)
         // so a delayed offline event accrues playtime only up to the actual
-        // disconnect, never counting downtime after it (P1).
+        // disconnect, never counting downtime after it.
         let off_at = if occurred_at > 0 { occurred_at } else { now_ms_inline() };
         match sqlx::query(
             "UPDATE playtime
@@ -70,12 +70,12 @@ impl DbManager {
     /// Record a user disconnect and wait for acknowledgement.
     ///
     /// Uses the event's occurred_at (preserved through replay) rather than the
-    /// processing time (P1).  Every time field is advanced monotonically with
+    /// processing time. Every time field is advanced monotonically with
     /// GREATEST so a delayed old disconnect can never roll `last_seen_at`,
     /// `last_disconnected_at` or `updated_at` back to an earlier value after a
-    /// newer auth (PMP41 P1: Disconnect time fields fully monotonic).
+    /// newer auth (Disconnect time fields fully monotonic).
     ///
-    /// Session generation binding (PMP41 P1): the update only applies when the
+    /// Session generation binding: the update only applies when the
     /// event's `session_id` is still the user's current session generation —
     /// i.e. it is the latest row in `mp_user_visits`.  A stale disconnect
     /// replayed after a newer auth therefore cannot overwrite the new session's
@@ -158,7 +158,7 @@ impl DbManager {
     /// Record user disconnect with optional name and time.
     ///
     /// Fire-and-forget helper with no session identity to bind; it applies the
-    /// monotonic GREATEST guard so times can never roll back (PMP41 P1).  The
+    /// monotonic GREATEST guard so times can never roll back. The
     /// async event path (`record_user_disconnect`) additionally binds the
     /// session generation.
     pub fn record_user_disconnect_sync(&self, user_id: i32, name: &str) {
@@ -230,7 +230,7 @@ impl DbManager {
     }
 
     /// Reconcile `mp_users.login_count` against the actual per-user visit count
-    /// in `mp_user_visits` (P1: total visits reconciliation).
+    /// in `mp_user_visits` (total visits reconciliation).
     ///
     /// Returns the number of user rows corrected.  Runs periodically so that
     /// transient auth failures or retry paths cannot permanently desync the
@@ -282,7 +282,7 @@ impl DbManager {
         // 1. Insert visit record (idempotent guard).
         // `ON CONFLICT DO NOTHING` (no index) catches conflicts on ANY unique
         // constraint (event_id AND session_id); specifying only (event_id)
-        // would hard-error a retry reusing a session_id and loop the DLQ (P1).
+        // would hard-error a retry reusing a session_id and loop the DLQ.
         let is_new_visit = match sqlx::query(
             "INSERT INTO mp_user_visits (event_id, session_id, user_id, connected_at, created_at)
              VALUES ($1, $2, $3, $4, $5)
@@ -302,7 +302,7 @@ impl DbManager {
                 // the existing visit and verify ALL identity fields match
                 // (idempotent replay of the same event) rather than a session
                 // generation mismatch / different user reusing this session
-                // (PMP38 P1: full-field verification).
+                // (full-field verification).
                 let existing: Option<(i32, String, i64, String)> = sqlx::query_as(
                     "SELECT user_id, session_id, connected_at, event_id FROM mp_user_visits
                       WHERE event_id = $1 OR session_id = $2
@@ -325,7 +325,7 @@ impl DbManager {
                         // Precise idempotent replay — the event was already
                         // fully processed.  Return success IMMEDIATELY as a
                         // complete no-op: no user upsert, no IP history update,
-                        // no playtime rewrite, no time-field changes (P0-A).
+                        // no playtime rewrite, no time-field changes.
                         let _ = tx.commit().await;
                         return true;
                     }
@@ -345,7 +345,7 @@ impl DbManager {
                     None => {
                         // Conflict reported but no row found — an anomaly
                         // (concurrent deletion/race).  Fail-closed: roll back
-                        // rather than silently proceeding (P1).
+                        // rather than silently proceeding.
                         tracing::warn!(
                             session_id,
                             event_id,
@@ -480,7 +480,7 @@ impl DbManager {
         // Accrue playtime only up to the old instance's last known alive time
         // (heartbeat), not the recovery's startup time.  Server downtime
         // between the old instance's death and this recovery is therefore NOT
-        // counted as player playtime (P0-H).  Sessions without an instance
+        // counted as player playtime. Sessions without an instance
         // record (pre-migration data) fall back to the startup time, capped at
         // max_recovery_secs as before.
         let result = sqlx::query(

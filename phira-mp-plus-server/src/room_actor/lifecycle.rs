@@ -38,7 +38,7 @@ pub trait RoomLifecycle: Send + Sync {
     /// Get a reference to the server state.
     fn server_state(&self) -> &PlusServerState;
 
-    /// PMP44 P0-M: 获取 `PlusServerState` 的 owned `Arc`，用于把插件事件
+    /// 获取 `PlusServerState` 的 owned `Arc`，用于把插件事件
     /// 派发拆到 Actor reply 之后的后台任务（response-after）。
     fn server_state_arc(&self) -> Arc<PlusServerState>;
 
@@ -90,7 +90,7 @@ pub trait RoomLifecycle: Send + Sync {
 }
 
 /// Default implementation of [`RoomLifecycle`] that wraps a `Room` broadcast
-/// bus and a `PlusServerState` Arc (PMP44 P0-M: 持有 owned `Arc`，这样插件
+/// bus and a `PlusServerState` Arc (持有 owned `Arc`，这样插件
 /// 事件可以克隆出独立引用放到 Actor reply 之后的后台任务里执行)。
 pub struct DefaultRoomLifecycle {
     room: Arc<Room>,

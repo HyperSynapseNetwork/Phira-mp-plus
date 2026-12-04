@@ -1,4 +1,4 @@
-//! Protocol observability counters (PMP42 P1).
+//! Protocol observability counters.
 //!
 //! Tracks the official-client response pipeline end to end:
 //!
@@ -12,7 +12,7 @@
 //! - `late_commit`: a command reached the actor after its absolute deadline and
 //!   was refused execution.
 //! - `commit_without_response`: a command handler exceeded its response deadline
-//!   and may have committed authoritative state without a response (PMP45 P0-J);
+//!   and may have committed authoritative state without a response;
 //!   the origin transport is closed so the client reconnects to recover state.
 //!
 //! The latency histogram records the server-side response latency from command
@@ -87,7 +87,7 @@ pub(crate) struct ProtocolTrace {
     /// Commands that arrived at the actor after their absolute deadline and
     /// were refused execution. MUST be 0 under normal operation.
     pub late_commit: AtomicU64,
-    /// PMP45 P0-J (audit §16/§17): 命令 handler 在 response deadline 内未完成
+    /// 命令 handler 在 response deadline 内未完成
     /// （超时中止）——它可能已提交权威状态（RoomActor 提交 / user.room 变更 /
     /// WAL 写入 / 官方广播），但客户端未收到响应。中止 future 不会回滚这些
     /// 提交，因此进入不确定终端（关闭 origin 传输，客户端 reconnect 恢复权威
@@ -95,45 +95,45 @@ pub(crate) struct ProtocolTrace {
     pub commit_without_response: AtomicU64,
     /// Post-response compat-queue items dropped because their origin session
     /// became stale (reconnect bumped the generation) or was torn down. MUST be
-    /// 0 under normal operation (P1 observability).
+    /// 0 under normal operation (observability).
     pub compat_queue_drop: AtomicU64,
     /// Room-actor commits refused because the originating Session was superseded
-    /// (P0-C). MUST be 0 under normal operation.
+    /// MUST be 0 under normal operation.
     pub stale_commit_prevented: AtomicU64,
-    /// PMP44 P0-G/P0-H: SessionOutboundGate 丢弃的缓冲事件（高频遥测 coalesce、
+    /// SessionOutboundGate 丢弃的缓冲事件（高频遥测 coalesce、
     /// 控制事件 drop-oldest、以及快照切换屏障 cutover 剔除的快照内事件）。
     /// 握手窗口内因速率限制丢弃是预期的；稳态活跃后应趋近 0。
     pub gate_dropped: AtomicU64,
-    /// PMP44 P1 §33: 跨会话命令——命令到达时其 origin session 已非该用户
+    /// 跨会话命令——命令到达时其 origin session 已非该用户
     /// 当前绑定（重连抬升代际），被 `worker_should_run` 拒绝执行。正常运行时
     /// 应趋近 0（仅在重连竞态窗口出现）。
     pub cross_session_command: AtomicU64,
-    /// PMP44 P1 §33: 出站认证屏障激活（drain）失败次数。`SessionOutboundGate`
+    /// 出站认证屏障激活（drain）失败次数。`SessionOutboundGate`
     /// 排空缓冲期间发送失败、或激活超时，会话 fail-closed 关闭传输。正常应趋近 0。
     pub activation_drain_failure: AtomicU64,
-    /// PMP44 P1 §33: gauge——认证屏障当前缓冲的事件数。由 `PendingGauge` 在
+    /// gauge——认证屏障当前缓冲的事件数。由 `PendingGauge` 在
     /// 条目入队时 `fetch_add`、条目移除/`Drop` 时 `fetch_sub`（并发会话不会
     /// 互相覆盖）。
     pub auth_barrier_pending_events: AtomicU64,
-    /// PMP44 P1 §33: gauge——认证屏障当前缓冲的字节粗估（`GatePending.bytes`）。
+    /// gauge——认证屏障当前缓冲的字节粗估（`GatePending.bytes`）。
     /// 与 `auth_barrier_pending_events` 一起提供预认证缓冲的实时视图。
     pub auth_barrier_pending_bytes: AtomicU64,
-    /// PMP44 P1 §33: 快照切换屏障在激活时剔除的缓冲事件数（`seq <= cutover`，
+    /// 快照切换屏障在激活时剔除的缓冲事件数（`seq <= cutover`，
     /// 已包含在即将构建的快照中）。与 `gate_dropped` 度量不同：后者是
     /// 有界丢弃策略（coalesce / drop-oldest），此处专指 cutover 剔除。
     pub snapshot_duplicate_event: AtomicU64,
-    /// PMP45 P0-H: 控制事件溢出次数——某条非遥测事件即使清空整个认证缓冲
+    /// 控制事件溢出次数——某条非遥测事件即使清空整个认证缓冲
     /// 仍超字节预算，`push_bounded` 置 `overflowed`、`activate` fail-closed。
     /// 正常运行时必须为 0（状态不完整的会话绝不允许激活）。
     pub gate_control_overflow: AtomicU64,
-    /// PMP45 P1: 认证已入 WAL（DurableAccepted）但从未达到 Active 的次数——
+    /// 认证已入 WAL（DurableAccepted）但从未达到 Active 的次数——
     /// WAL 事实存在而客户端未完成认证，伴随持久化 Offline 补偿。正常应趋近 0
     ///（仅失败认证出现）。
     pub auth_durable_but_not_active: AtomicU64,
-    /// PMP45 P1: 半认证 Session 发布尝试次数——`accept` 等待 Active 超时后未
+    /// 半认证 Session 发布尝试次数——`accept` 等待 Active 超时后未
     /// 发布。正常应趋近 0（半认证 Session 绝不允许进入全局 sessions 表）。
     pub provisional_sessions: AtomicU64,
-    /// PMP45 P1: 关键补偿（ChangeHost/ChangeState 等状态修正）被丢弃的次数。
+    /// 关键补偿（ChangeHost/ChangeState 等状态修正）被丢弃的次数。
     /// 区别于 `compat_queue_drop`（所有补偿）——专指客户端建立正确房间状态所
     /// 必需的关键修正，正常必须为 0。
     pub critical_compat_drop: AtomicU64,
@@ -209,10 +209,10 @@ mod tests {
             .request_received
             .fetch_add(1, Ordering::Relaxed);
         assert!(trace.request_received.load(Ordering::Relaxed) >= 1);
-        // PMP44 P0-G: gate 丢弃计数器可读可自增。
+        // gate 丢弃计数器可读可自增。
         trace.gate_dropped.fetch_add(1, Ordering::Relaxed);
         assert!(trace.gate_dropped.load(Ordering::Relaxed) >= 1);
-        // PMP44 P1 §33: 新增观测计数器全部可读可自增。
+        // 新增观测计数器全部可读可自增。
         trace.cross_session_command.fetch_add(1, Ordering::Relaxed);
         assert!(trace.cross_session_command.load(Ordering::Relaxed) >= 1);
         trace.activation_drain_failure.fetch_add(1, Ordering::Relaxed);
@@ -234,7 +234,7 @@ mod tests {
             .fetch_sub(1, Ordering::Relaxed);
         trace.snapshot_duplicate_event.fetch_add(1, Ordering::Relaxed);
         assert!(trace.snapshot_duplicate_event.load(Ordering::Relaxed) >= 1);
-        // PMP45 P0-J: 不确定终端（提交后无响应）计数器可读可自增。
+        // 不确定终端（提交后无响应）计数器可读可自增。
         trace.commit_without_response.fetch_add(1, Ordering::Relaxed);
         assert!(trace.commit_without_response.load(Ordering::Relaxed) >= 1);
     }

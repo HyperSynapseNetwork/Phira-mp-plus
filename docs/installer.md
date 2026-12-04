@@ -44,11 +44,11 @@ sudo ./install.sh uninstall --purge --yes
 
 | 选项 | 默认 | 说明 |
 |---|---|---|
-| `--version vX.Y.Z` | latest GitHub release | 精确安装任意历史/预发布版本（INST-09）；`upgrade` 默认拒绝降级，需 `--allow-downgrade` |
+| `--version vX.Y.Z` | latest GitHub release | 精确安装任意历史/预发布版本；`upgrade` 默认拒绝降级，需 `--allow-downgrade` |
 | `--base-url URL` | `https://github.com/HyperSynapseNetwork/Phira-mp-plus/releases/download` | Release 下载基址；仅 HTTPS |
 | `--local-binary PATH` | — | 离线安装/升级（跳过下载，仅用于内网或自建构建） |
 | `--pubkey PATH` | — | `SHA256SUMS.sig`（minisign）公钥；存在签名而未提供会拒绝安装 |
-| `--allow-unsigned` | 关 | 无 `.sig` 且无法用 `gh attestation verify` 验证 provenance 时仍接受 checksum-only（默认拒绝，INST-03） |
+| `--allow-unsigned` | 关 | 无 `.sig` 且无法用 `gh attestation verify` 验证 provenance 时仍接受 checksum-only（默认拒绝） |
 
 ### 路径与身份
 
@@ -100,8 +100,8 @@ sudo ./install.sh uninstall --purge --yes
 - 数据库只读探测（`select 1`），绝不创建/清空库；首次启动由服务端执行迁移。
 - 配置首次生成后默认不覆盖；`--force-config` 才替换。
 - 升级前保存二进制 `.bak`、`VERSION.bak`、配置副本与 DB schema 版本；健康失败自动回滚。
-- **不可逆迁移护栏**：升级前后 `_sqlx_migrations` 最大版本变化时拒绝自动回滚（退出 9），保留快照供人工恢复（INST-10/11 + GPT-EXT-14）。
-- 临时文件使用 `mktemp -d` 并在 EXIT/INT/TERM/HUP 清理；下载校验成功后才原子替换（INST-12）。
+- **不可逆迁移护栏**：升级前后 `_sqlx_migrations` 最大版本变化时拒绝自动回滚（退出 9），保留快照供人工恢复。
+- 临时文件使用 `mktemp -d` 并在 EXIT/INT/TERM/HUP 清理；下载校验成功后才原子替换。
 
 ## INST-01..18 对照
 
@@ -123,11 +123,11 @@ sudo ./install.sh uninstall --purge --yes
 | INST-14 | 默认保留数据；`--purge --yes` 才彻底删除 |
 | INST-15 | `--non-interactive --yes --json`、稳定退出码 |
 | INST-16 | 仅 TTY 中文引导（含“少女祈祷中…”）；JSON/非 TTY 静默 |
-| INST-17 | 需在真实 systemd/Docker 发行版执行（CI `--self-test` 覆盖离线生命周期，真实 E2E 仍为外部门禁） |
+| INST-17 | 需在真实 systemd/Docker 发行版执行（CI `--self-test` 覆盖离线生命周期，真实 E2E 仍为外部验收） |
 | INST-18 | 本文档给出安装→体检→升级→回滚→卸载闭环；`docs/deployment.md` 链接至此 |
 
 ## 限制
 
 - 仅支持 Linux x86_64/aarch64；Windows 不提供安装器。
 - 未提供 `SHA256SUMS.sig` 的旧版本默认会被拒绝（可用 `--allow-unsigned` 显式降级为 checksum-only）。
-- `INST-17` 的真实发行版/Docker E2E 必须在具备 systemd/docker 的环境执行；CI 只跑离线自检和生命周期沙箱。
+- 真实发行版/Docker E2E 必须在具备 systemd/docker 的环境执行；CI 只跑离线自检和生命周期沙箱。

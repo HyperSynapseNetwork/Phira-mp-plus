@@ -2,7 +2,7 @@
 # Phira-mp+ one-click installer / lifecycle manager (POSIX sh).
 #
 # Commands: install (default), upgrade, rollback, uninstall, doctor, version
-# Covers the INST-01..INST-18 acceptance matrix: environment detection, secure
+# Covers the installer acceptance matrix: environment detection, secure
 # download with checksum + provenance/signature verification, database checks,
 # config/service generation, health gating, version pinning, upgrade/rollback,
 # idempotent re-runs, safe uninstall, JSON/non-interactive mode and docs.
@@ -78,7 +78,7 @@ warn() {
   fi
 }
 
-# Fail with a stable exit code (INST-15): 2 usage, 3 environment,
+# Fail with a stable exit code: 2 usage, 3 environment,
 # 4 download/verification, 5 database, 6 config, 7 service, 8 health,
 # 9 rollback refused (irreversible migration).
 fail() {
@@ -143,12 +143,12 @@ Commands (default: install):
   version                 Print the installed version.
 
 Version and source:
-  --version vX.Y.Z        Exact release tag (INST-09); default: latest GitHub release.
+  --version vX.Y.Z        Exact release tag; default: latest GitHub release.
   --base-url URL          Release download base (default: official GitHub releases).
   --local-binary PATH     Offline install/upgrade from a local binary (skips download).
   --pubkey PATH           Public key for SHA256SUMS.sig (minisign) verification.
   --allow-unsigned        Accept a release with neither .sig nor verifiable provenance.
-                          Default: refuse (INST-03).
+                          Default: refuse.
 
 Paths and identity:
   --prefix DIR            Binary + VERSION marker (default: /opt/phira-mp-plus).
@@ -160,7 +160,7 @@ Paths and identity:
   --service-name NAME     systemd unit name (default: phira-mp-plus).
   --no-service            Do not install/start a systemd unit (dry environments).
 
-Configuration (INST-04/05/06):
+Configuration:
   --port N                Game TCP port (default 12346).
   --http-port N           HTTP port, 0 disables HTTP (default 12347).
   --http-bind ADDR        HTTP bind address (default 127.0.0.1).
@@ -192,7 +192,7 @@ Exit codes: 0 ok, 2 usage, 3 environment, 4 download/verify, 5 database,
 USAGE
 }
 
-# ── environment detection (INST-01) ────────────────────────────────────
+# ── environment detection ──────────────────────────────────────────────
 detect_os() {
   case $(uname -s) in
     Linux) printf 'linux' ;;
@@ -312,7 +312,7 @@ yaml_quote() {
   printf '"%s"' "$(printf '%s' "$value" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g')"
 }
 
-# ── config rendering (INST-05) ─────────────────────────────────────────
+# ── config rendering ──────────────────────────────────────────────────
 render_config() {
   ids=$(normalize_ids "$ADMIN_IDS")
   monitors=$(normalize_ids "$MONITORS")
@@ -396,7 +396,7 @@ print_plan() {
   fi
 }
 
-# ── secure download (INST-03) ──────────────────────────────────────────
+# ── secure download ───────────────────────────────────────────────────
 resolve_version() {
   if [ -n "$VERSION" ] && [ "$VERSION" != "latest" ]; then
     valid_tag "$VERSION" || fail 2 "invalid version tag: $VERSION (expected vX.Y.Z)"
@@ -472,7 +472,7 @@ cleanup_tmp() {
   fi
 }
 
-# ── database (INST-04) ─────────────────────────────────────────────────
+# ── database ──────────────────────────────────────────────────────────
 read_db_url() {
   if [ -z "$DB_URL" ] && [ -n "$DB_URL_FILE" ]; then
     [ -r "$DB_URL_FILE" ] || fail 5 "cannot read --db-url-file: $DB_URL_FILE"
@@ -514,7 +514,7 @@ read_schema_version() {
   fi
 }
 
-# ── filesystem / identity (INST-06) ────────────────────────────────────
+# ── filesystem / identity ─────────────────────────────────────────────
 need_root() {
   # --no-service explicitly opts out of system integration (containers, CI,
   # user-owned prefixes); those callers only need write access to their paths.
@@ -627,7 +627,7 @@ cmd_install() {
   else
     resolve_version
     # Download/verify before touching users or directories: a failed network
-    # or checksum step must leave the host unchanged (INST-12).
+    # or checksum step must leave the host unchanged.
     download_release
   fi
   ensure_user
@@ -813,7 +813,7 @@ self_test() {
   after=$(find "$tmp" -type f | wc -l)
   [ "$before" = "$after" ] || fail 1 "print-config wrote files"
 
-  # Offline lifecycle sandbox (INST-10..14): install -> upgrade -> rollback ->
+  # Offline lifecycle sandbox: install -> upgrade -> rollback ->
   # uninstall, using a fake binary and no systemd/PG. Runs the real CLI paths.
   sandbox="$tmp/sandbox"
   prefix="$sandbox/opt"
@@ -836,7 +836,7 @@ self_test() {
   [ "$(cat "$prefix/VERSION")" = "1.0.0" ] || fail 1 "install version marker"
   [ -f "$etc/server_config.yml" ] || fail 1 "install did not write config"
 
-  # Re-running install must not destroy the config (INST-13).
+  # Re-running install must not destroy the config.
   printf 'sentinel: true
 ' >"$etc/server_config.yml"
   run_installer install --local-binary "$fake1" --version v1.0.0 >/dev/null

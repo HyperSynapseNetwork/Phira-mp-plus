@@ -3,7 +3,7 @@
 //! Extracted from session.rs to keep the session lifecycle separate from
 //! the ClientCommand match dispatch.
 //!
-//! PMP42 P0-A: the official Phira client is an immutable compatibility target.
+//! The official Phira client is an immutable compatibility target.
 //! Every official request-type command MUST receive a matching `ServerCommand`
 //! response. This module therefore maps permission / room / query failures to
 //! the corresponding error response instead of returning a silent `None`.
@@ -26,12 +26,12 @@ pub(crate) async fn process(
     deadline: std::time::Instant,
     commit_deadline: std::time::Instant,
 ) -> Option<ServerCommand> {
-    // P0-F: JoinRoom(Ok) is delivered internally by join_room, so the minimum
+    // JoinRoom(Ok) is delivered internally by join_room, so the minimum
     // response latency must be enforced there. `received_at` is the network
     // receive point captured in session.rs; `deadline` is derived from it at the
-    // same boundary (P0-J) — never re-created here.
+    // same boundary — never re-created here.
     //
-    // PMP45 P0-I: `deadline` 是 response deadline（enqueue/reply 等待与响应
+    // `deadline` 是 response deadline（enqueue/reply 等待与响应
     // flush 共用）；`commit_deadline` = `deadline` - `commit_response_reserve_ms`，
     // handler 的权威提交（RoomActor 提交 / user.room / WAL）必须在其前完成。
     // 两者都在网络边界一次性派生，这里只透传，绝不重新计算。
@@ -69,7 +69,7 @@ pub(crate) async fn process(
             ?cmd,
             "command rejected for session category"
         );
-        // P0-A: a permission rejection must produce the official error response
+        // A permission rejection must produce the official error response
         // for the command, never a silent drop.
         let msg = crate::l10n::translate_system(
             &user.lang,

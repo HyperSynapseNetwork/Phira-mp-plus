@@ -34,7 +34,7 @@ enum HfMessage {
         reply: oneshot::Sender<Result<(), String>>,
         /// Absolute deadline (ms since epoch) captured from the caller's
         /// timeout so the worker does not retry database writes past the
-        /// point where the caller has already given up (P0-K).
+        /// point where the caller has already given up.
         deadline_ms: i64,
     },
 }
@@ -73,10 +73,10 @@ pub struct HighFrequencyWriter {
     closed: AtomicBool,
     stats: Arc<HighFrequencyStats>,
     /// Linearizes enqueue vs shutdown: an item is either fully admitted before
-    /// shutdown begins, or rejected because shutdown already happened (P0-F).
+    /// shutdown begins, or rejected because shutdown already happened.
     /// Tokio mutex so it can be held across awaits in shutdown().
     admission_gate: tokio::sync::Mutex<()>,
-    /// Shutdown lifecycle state (P0-G + PMP41 P1):
+    /// Shutdown lifecycle state:
     ///
     /// `Open → Requested → ControlSent → Terminated*`.  A control send that
     /// never reached the worker leaves `ControlNotSent`, which is the only
@@ -84,11 +84,11 @@ pub struct HighFrequencyWriter {
     /// acknowledged (or the caller gave up while the worker is exiting), the
     /// handle lands in a `Terminated*` state and NEVER returns to `Open` —
     /// a returned worker cannot be re-started, so pretending it is open would
-    /// let callers retry into a dead channel (PMP41 P1).
+    /// let callers retry into a dead channel.
     shutdown_state: AtomicU8,
 }
 
-// Shutdown state machine values (P0-G / PMP41 P1).
+// Shutdown state machine values.
 const SHUTDOWN_OPEN: u8 = 0;
 const SHUTDOWN_REQUESTED: u8 = 1;
 const SHUTDOWN_CONTROL_SENT: u8 = 2;
@@ -127,7 +127,7 @@ impl HighFrequencyWriter {
         let worker_stats = Arc::clone(&stats);
         let worker_db = Arc::clone(&db);
 
-        // 审计 P2: overflow queue 用于主队列满时暂存
+        // overflow queue 用于主队列满时暂存
         let (overflow_tx, overflow_rx) = if config.overflow_capacity > 0 {
             let (tx, rx) = mpsc::channel::<OverflowItem>(config.overflow_capacity);
             (Some(tx), Some(rx))
@@ -167,7 +167,7 @@ impl HighFrequencyWriter {
     /// Returns `Ok(EnqueueOutcome::MainQueue)`, `Ok(EnqueueOutcome::OverflowQueue)`,
     /// `Ok(EnqueueOutcome::Dropped)`, or `Err(String)` when closed.
     pub async fn enqueue(&self, mut item: HighFrequencyItem) -> Result<EnqueueOutcome, String> {
-        // Linearization point with shutdown (P0-F): hold the admission gate so
+        // Linearization point with shutdown: hold the admission gate so
         // shutdown cannot interleave between our closed check and the actual
         // admission.  Either this item is fully admitted before shutdown
         // begins, or shutdown already happened and it is rejected — never a
@@ -198,7 +198,7 @@ impl HighFrequencyWriter {
                 Ok(EnqueueOutcome::MainQueue)
             }
             Err(mpsc::error::TrySendError::Full(HfMessage::Item(item))) => {
-                // 审计 P2: 主队列满时尝试 overflow queue
+                // 主队列满时尝试 overflow queue
                 self.stats.queue_full_count.fetch_add(1, Ordering::Relaxed);
                 self.stats.received.fetch_add(1, Ordering::Relaxed);
                 self.stats.received_points.fetch_add(points, Ordering::Relaxed);
@@ -244,7 +244,7 @@ impl HighFrequencyWriter {
     /// Flush all items accepted before this call.
     ///
     /// Waits for the background task to write the current batch to the
-    /// database and reply, using the caller's timeout as the deadline (P1).
+    /// database and reply, using the caller's timeout as the deadline.
     pub async fn flush(&self, timeout: Duration) -> Result<(), String> {
         let (reply, rx) = oneshot::channel();
         if self.closed.load(Ordering::Acquire) {
@@ -257,7 +257,7 @@ impl HighFrequencyWriter {
         }
         let deadline_ms = now_ms() + timeout.as_millis() as i64;
         // A SINGLE absolute deadline covers send + reply: the send phase
-        // consumes from the reply budget (P1).
+        // consumes from the reply budget.
         let deadline = std::time::Instant::now() + timeout;
         let send_timeout = deadline.saturating_duration_since(std::time::Instant::now());
         match tokio::time::timeout(send_timeout, self.tx.send(HfMessage::Flush { reply, target_seq, deadline_ms })).await {
@@ -279,18 +279,18 @@ impl HighFrequencyWriter {
     pub async fn shutdown(&self, timeout: Duration) -> Result<(), String> {
         let (reply, rx) = oneshot::channel();
         // A SINGLE absolute deadline covers admission-gate wait + control send
-        // + worker processing + reply (P1): every phase consumes from the same
+        // + worker processing + reply: every phase consumes from the same
         // budget so a slow send can never push the reply wait past the
         // caller's timeout.
         let deadline = std::time::Instant::now() + timeout;
         // Pass the caller's absolute deadline into the worker so it stops
-        // retrying database writes at the same time the caller gives up (P0-K).
+        // retrying database writes at the same time the caller gives up.
         let deadline_ms = now_ms() + timeout.as_millis() as i64;
-        // Linearize with enqueue (P0-F): hold the admission gate while setting
+        // Linearize with enqueue: hold the admission gate while setting
         // closed, so any enqueue that has already admitted is included in the
         // worker's drain, and no new item can be accepted after this point.
         let _gate = self.admission_gate.lock().await;
-        // Shutdown state machine (P0-G / PMP41 P1): proceed from OPEN or from
+        // Shutdown state machine: proceed from OPEN or from
         // CONTROL_NOT_SENT (the control never reached the worker, so a retry is
         // meaningful).  A shutdown already in flight, or one that already
         // terminated, returns an error — never a fake Ok.
@@ -346,7 +346,7 @@ impl HighFrequencyWriter {
             }
         }
         self.shutdown_state.store(SHUTDOWN_CONTROL_SENT, Ordering::Release);
-        // Reply wait uses the REMAINING time after the send phase (P1).
+        // Reply wait uses the REMAINING time after the send phase.
         let reply_timeout = deadline.saturating_duration_since(std::time::Instant::now());
         let result = match tokio::time::timeout(reply_timeout, rx).await {
             Ok(Ok(result)) => result,
@@ -393,7 +393,7 @@ impl HighFrequencyWriter {
 /// The worker breaks out of its loop after replying, so the handle can never
 /// return to `Open` here — the channel is about to close.  DataLoss gets its
 /// own state so callers can distinguish "data was permanently lost" from a
-/// generic incomplete shutdown (PMP41 P1).
+/// generic incomplete shutdown.
 fn classify_shutdown_result(result: &Result<(), String>) -> u8 {
     match result {
         Ok(()) => SHUTDOWN_TERMINATED_CLEAN,
@@ -437,7 +437,7 @@ async fn run_hf_writer(
                         batch.push(item);
                         // Interleave overflow items with the main queue so that
                         // overflow is not starved when main-channel items arrive
-                        // continuously (审计 P2).
+                        // continuously.
                         let remaining = max_batch_size.saturating_sub(batch.len());
                         drain_overflow(&mut batch, &mut overflow_rx, &stats, overflow_max_age_ms, remaining).await;
 
@@ -451,7 +451,7 @@ async fn run_hf_writer(
                         let result = loop {
                             // Check deadline captured at call time so the worker
                             // does not loop indefinitely after the caller has
-                            // already timed out (PMP32 P0-F-4).
+                            // already timed out.
                             if now_ms() >= deadline_ms {
                                 break Err("high frequency flush timed out in worker".to_string());
                             }
@@ -524,7 +524,7 @@ async fn run_hf_writer(
                         // If the caller's deadline has already passed, do not
                         // attempt the flush — report the timeout immediately so
                         // the worker does not continue working past the point
-                        // where the caller has given up (P0-K).
+                        // where the caller has given up.
                         if now_ms() >= deadline_ms {
                             let _ = reply.send(Err(
                                 "high frequency shutdown timed out before final flush".to_string()
@@ -541,8 +541,7 @@ async fn run_hf_writer(
                         // After the final flush, verify that all accepted
                         // sequences are resolved (committed or dropped).
                         // If not, report the specific condition so the
-                        // caller knows whether data loss occurred
-                        // (PMP32 P0-F-3).
+                        // caller knows whether data loss occurred.
                         let target_seq = stats.last_accepted_sequence.load(Ordering::Acquire);
                         let result = if flush_result.is_err() {
                             // The flush itself failed — preserve that error.
@@ -742,7 +741,7 @@ async fn flush_batch(
         // Try COPY-first; fall back to INSERT-based path if COPY fails.
         // Each single DB call is bounded by the remaining time to
         // effective_deadline so a hung COPY/INSERT cannot exceed the
-        // Flush/Shutdown deadline (P0-E).
+        // Flush/Shutdown deadline.
         let ok = {
             let attempt_write = async {
                 match super::postgres::try_copy_write(db, &records).await {
@@ -807,8 +806,8 @@ async fn flush_batch(
     // All retries exhausted — mark every item's admission sequence as
     // dropped in the SequenceTracker so the tracker's watermark knows
     // to stop before this gap and Flush/Shutdown can detect the loss
-    // (PMP32 P0-F-1).  Without this the second Flush of the same
-    // target_seq finds the batch empty and loops forever (PMP32 P0-F-2).
+    // Without this the second Flush of the same
+    // target_seq finds the batch empty and loops forever.
     {
         let mut tracker = stats.sequence_tracker.lock().unwrap();
         for item in &items {
@@ -866,7 +865,7 @@ async fn flush_and_update_seq(
             stats.committed_sequence.store(target_seq, Ordering::Relaxed);
         }
         // Mark committed using the batch's actual sequence intervals so that
-        // gaps in the batch are not falsely committed (PMP33 P0-G).
+        // gaps in the batch are not falsely committed.
         let mut unique_seqs: Vec<u64> = seqs.into_iter().filter(|&s| s > 0).collect();
         unique_seqs.sort_unstable();
         unique_seqs.dedup();

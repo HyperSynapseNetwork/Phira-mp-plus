@@ -540,7 +540,7 @@ enum PhiraHttpFailureKind {
     RetryableStatus,
     NonRetryableStatus,
     Decode,
-    /// 认证/命令绝对预算耗尽（PMP44 P0-D）——重试与退避不得把总耗时
+    /// 认证/命令绝对预算耗尽——重试与退避不得把总耗时
     /// 推到官方客户端约 7 秒 deadline 之后。
     Timeout,
 }
@@ -551,7 +551,7 @@ pub enum PhiraRetryNoticeTarget<'a> {
     /// sending chat messages to real players.
     Silent,
     Stream(&'a StreamSender<ServerCommand>),
-    /// PMP44 P0-F: 官方客户端认证序列隔离。认证握手窗口内（Authenticate(Ok)
+    /// 官方客户端认证序列隔离。认证握手窗口内（Authenticate(Ok)
     /// 送达前）绝不向客户端发送 PMP 扩展 Chat 包，只记录重试计数与日志。
     /// 无字段的单元变体：`StreamSender` 在 phira_mp_common 内部构造，
     /// 测试无法获得实例；且该变体本就不发送任何包，携带 sender 无意义。
@@ -650,7 +650,7 @@ impl PhiraRetryClient {
         let endpoint_key = path.clone();
 
         for attempt in 0..=self.policy.max_retries {
-            // PMP44 P0-D: 认证绝对预算内的每一次请求发送前都检查剩余预算；
+            // 认证绝对预算内的每一次请求发送前都检查剩余预算；
             // 预算耗尽立即失败，而不是让重试把总耗时推到官方客户端 deadline 之后。
             if let Some(d) = deadline {
                 let remaining = d.saturating_duration_since(std::time::Instant::now());
@@ -1120,7 +1120,7 @@ impl PhiraRetryClient {
         .map(|info| info.name)
     }
 
-    /// PMP44 P0-D: 重试退避 sleep 受绝对预算约束——绝不睡过 deadline。
+    /// 重试退避 sleep 受绝对预算约束——绝不睡过 deadline。
     /// 预算已耗尽时本轮直接跳过退避（下一次循环的请求前检查会拒绝请求）。
     async fn bounded_backoff_sleep(
         &self,
@@ -1140,7 +1140,7 @@ impl PhiraRetryClient {
     async fn send_retry_notice(&self, target: &PhiraRetryNoticeTarget<'_>) {
         match target {
             PhiraRetryNoticeTarget::Silent => {}
-            // PMP44 P0-F: 认证预授权窗口内只记录重试计数与日志，绝不向官方
+            // 认证预授权窗口内只记录重试计数与日志，绝不向官方
             // 客户端发送非 Authenticate 包（否则会破坏官方认证序列）。
             PhiraRetryNoticeTarget::StreamLogOnly => {
                 self.counters.retry_notices.fetch_add(1, Ordering::Relaxed);
@@ -1477,7 +1477,7 @@ mod tests {
         assert!(policy.max_retries >= 1, "default retries >= 1");
     }
 
-    /// PMP44 P0-F: `StreamLogOnly` 只递增重试计数并记录日志，绝不向任何
+    /// `StreamLogOnly` 只递增重试计数并记录日志，绝不向任何
     /// 传输发送包（官方客户端在认证握手窗口内不得收到 PMP 扩展 Chat）。
     /// 该变体不携带 sender，因此无需构造 `StreamSender` 即可验证。
     #[tokio::test]

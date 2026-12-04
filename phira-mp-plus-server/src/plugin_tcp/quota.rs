@@ -1,6 +1,6 @@
 //! Resource quota limits for plugin TCP operations.
 //!
-//! These constants enforce per-plugin resource limits (PMP25 P5).
+//! These constants enforce per-plugin resource limits.
 
 /// Maximum concurrent outbound connections per plugin.
 pub(crate) const MAX_CONNECTIONS_PER_PLUGIN: u32 = 32;
@@ -19,27 +19,27 @@ pub(crate) const MAX_PENDING_EVENTS_PER_PLUGIN: usize = 64;
 
 /// Maximum total payload bytes buffered in a plugin's event channel (across
 /// both queues).  Bounds memory even when event count is within limits but
-/// individual receive payloads are large (PMP38 P0-F).
+/// individual receive payloads are large.
 pub(crate) const MAX_PENDING_EVENT_BYTES_PER_PLUGIN: usize = 4 * 1024 * 1024; // 4 MiB
 
 /// Maximum raw payload bytes for a SINGLE receive event.  A larger chunk is
-/// dropped immediately (per-event bound, P1).  Receive events that are merged
-/// into an existing queued receive must also stay within this bound (P0-G).
+/// dropped immediately (per-event bound). Receive events that are merged
+/// into an existing queued receive must also stay within this bound.
 pub(crate) const MAX_EVENT_RAW_BYTES: usize = 1024 * 1024; // 1 MiB
 
 /// Maximum total raw payload bytes buffered for a SINGLE connection's pending
 /// events.  Bounds per-connection memory even when the plugin-wide budget is
-/// not exhausted (P0-G).
+/// not exhausted.
 pub(crate) const MAX_PENDING_EVENT_BYTES_PER_CONNECTION: usize = 2 * 1024 * 1024; // 2 MiB
 
 /// Reserved slice of the plugin event budget exclusively for lifecycle events
 /// (accept/connect/error/disconnect).  A receive flood cannot consume this
-/// reserve, so lifecycle events always have room (P0-F).
+/// reserve, so lifecycle events always have room.
 pub(crate) const MAX_LIFECYCLE_RESERVED_BYTES: usize = 256 * 1024; // 256 KiB
 
 /// Per-connection sustained read rate (bytes/sec) for plugin TCP receive.
 /// A token bucket of this size allows full-burst reads; sustained throughput
-/// is throttled to this rate (P1: per-connection rate).
+/// is throttled to this rate (per-connection rate).
 pub(crate) const MAX_RATE_BYTES_PER_SEC: usize = 5 * 1024 * 1024; // 5 MiB/s
 
 /// Maximum payload a plugin may hand to `phira_tcp::send` in one call.

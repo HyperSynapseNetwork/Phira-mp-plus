@@ -201,7 +201,7 @@ pub async fn create_room(
     deadline: Instant,
     origin: &CommandOrigin,
 ) -> Result<()> {
-    // PMP44 P0-J: 绝对预算已耗尽时拒绝创建——不得在客户端已超时之后
+    // 绝对预算已耗尽时拒绝创建——不得在客户端已超时之后
     // 拿到 user.room 写锁或写入 rooms 注册表。
     if crate::official_client_compat::timing::deadline_expired(deadline) {
         crate::official_client_compat::protocol_trace::ProtocolTrace::get()
@@ -331,7 +331,7 @@ pub async fn create_room(
     // the creator before that response.
     drop(room_guard);
 
-    // P0-H: the official CreateRoom(Ok) + Message::CreateRoom sequence must not
+    // The official CreateRoom(Ok) + Message::CreateRoom sequence must not
     // wait on PMP extension work. Room-event persistence, room history, plugin
     // events, runtime telemetry and mailbox pre-creation are all moved to a
     // response-after task bound to the create origin. The authoritative commit
@@ -384,8 +384,8 @@ pub async fn create_room(
     Ok(())
 }
 
-/// PMP45 P0-K: Join 补偿守护——future 被取消（run_or_deadline 超时）时在 Drop
-/// 中派发补偿 remove_user，杜绝 Ghost member（audit §19）。在连接映射成功
+/// Join 补偿守护——future 被取消（run_or_deadline 超时）时在 Drop
+/// 中派发补偿 remove_user，杜绝 Ghost member。在连接映射成功
 /// 后 disarm，避免双重补偿。
 ///
 /// async Drop 不可用，因此 Drop 体通过 `supervisor_actor::spawn_named` 派发一个
@@ -396,7 +396,7 @@ struct JoinCompensationGuard {
     room_id: String,
     user_id: i32,
     /// 补偿 remove_user 携带的 room-actor origin token。保留原始 origin 使补偿
-    /// 与 join 同源：若会话仍绑定则该补偿通过 P0-C stale 检查；若会话已被
+    /// 与 join 同源：若会话仍绑定则该补偿通过 stale 检查；若会话已被
     /// reconnect 取代则被拒绝 → 房间置 degraded（安全兜底）。
     room_origin: crate::room_actor::command::RoomOrigin,
     /// Actor AddUser 已提交成员——只有从此刻起的取消才需要补偿。
@@ -456,9 +456,9 @@ impl Drop for JoinCompensationGuard {
         crate::supervisor_actor::spawn_named(
             format!("join-compensate-{user_id}-{room_id}"),
             async move {
-                // PMP45 P0-K: 补偿使用「内部清理 deadline」（200ms）而非命令原始
+                // 补偿使用「内部清理 deadline」（200ms）而非命令原始
                 // deadline——补偿必须在 handler 内完整跑完，绝不能被响应预算或外层
-                // run_or_deadline 超时取消（取消会留下 Ghost member，audit §16.2）。
+                // run_or_deadline 超时取消（取消会留下 Ghost member）。
                 let cleanup_deadline = Instant::now() + std::time::Duration::from_millis(200);
                 let compensation = server
                     .room_commands
@@ -524,11 +524,11 @@ pub async fn join_room(
     received_at: Instant,
     origin: &CommandOrigin,
 ) -> Result<()> {
-    // PMP45 P0-I: `deadline` 是 COMMIT deadline（= response deadline 减去
+    // `deadline` 是 COMMIT deadline（= response deadline 减去
     // `commit_response_reserve_ms`）——所有权威状态提交（add_user 等）必须在它
     // 之前完成；`response_deadline` 是 RESPONSE deadline，供最低响应时延等待与
-    // JoinRoom(Ok) flush 使用（响应预算独立于提交预算，audit §17）。
-    // P0-E: a late Join must never mutate authoritative room state. Every
+    // JoinRoom(Ok) flush 使用（响应预算独立于提交预算）。
+    // A late Join must never mutate authoritative room state. Every
     // pre-check step re-tests the commit deadline; an expired deadline bails
     // with a deterministic error response (no commit, no connection close).
     macro_rules! check_deadline {
@@ -678,7 +678,7 @@ pub async fn join_room(
     }
     check_deadline!();
 
-    // P0-E: verify the origin is still current before the AddUser commit point.
+    // Verify the origin is still current before the AddUser commit point.
     // A superseded session (reconnect bumped the generation) must never mutate
     // authoritative room state — bail with a deterministic error.
     if !origin.is_current().await {
@@ -686,7 +686,7 @@ pub async fn join_room(
     }
     check_deadline!();
 
-    // P0-E: room-full pre-check BEFORE the actor AddUser so a full room bails
+    // Room-full pre-check BEFORE the actor AddUser so a full room bails
     // deterministically instead of running actor AddUser + registry rollback.
     if !effective_monitor {
         let max_users = room.control_snapshot().max_users;
@@ -696,9 +696,9 @@ pub async fn join_room(
     }
     check_deadline!();
 
-    // PMP45 P0-K: Join 补偿守护——arm 于 Actor AddUser 提交之前。若
+    // Join 补偿守护——arm 于 Actor AddUser 提交之前。若
     // `run_or_deadline` 在 AddUser 提交后、连接映射完成前取消本 future，Drop 会
-    // 派发补偿 remove_user（audit §19：AddUser 与连接映射是两个操作，取消发生在
+    // 派发补偿 remove_user（AddUser 与连接映射是两个操作，取消发生在
     // 两者之间时原有补偿代码不运行，会留下 Ghost member）。连接映射成功后 disarm。
     let mut join_guard = JoinCompensationGuard::new(
         Arc::clone(&user.server),
@@ -739,8 +739,8 @@ pub async fn join_room(
         RoomCommandResult::Err { error, .. } => bail!("{}", tr(error)),
     }
     // NOTE: after the actor AddUser commits, `deadline`（commit）不再是预检查。
-    // 后续 flush 使用 `response_deadline`（PMP45 P0-I）的 remaining-budget
-    // 超时 → close_uncertain + bail（P0-D uncertain-after-commit），绝不普通
+    // 后续 flush 使用 `response_deadline` 的 remaining-budget
+    // 超时 → close_uncertain + bail（uncertain-after-commit），绝不普通
     // bail——那会让用户已提交而客户端被误导。
 
     info!(
@@ -767,8 +767,8 @@ pub async fn join_room(
     // point must remove the actor membership and registry entry.
     join_guard.disarm();
 
-    // P0-I: the actor AddUser promotes the first non-monitor joiner to host
-    // WITHOUT broadcasting ChangeHost(true) (§15). Run this only after the
+    // The actor AddUser promotes the first non-monitor joiner to host
+    // WITHOUT broadcasting ChangeHost(true). Run this only after the
     // user.room slot commit: a failed commit must not leave a host behind.
     // Cancellation from here on leaves the user joined (the guard is disarmed)
     // and a later join/assign can still promote a host.
@@ -786,7 +786,7 @@ pub async fn join_room(
         user: user.id,
         name: user.name.clone(),
     });
-    // P0-D: official phira-mp broadcasts OnJoinRoom then Message::JoinRoom to ALL
+    // Official phira-mp broadcasts OnJoinRoom then Message::JoinRoom to ALL
     // room members (including the joiner) BEFORE returning JoinRoom(Ok). The
     // joiner's client updates its roster from these packets and the response
     // carries the full snapshot, but the packet ORDER must match the official
@@ -826,17 +826,17 @@ pub async fn join_room(
         users: users.into_iter().map(|user| user.to_info()).collect(),
         live: room.is_live(),
     };
-    // P0-F: JoinRoom(Ok) must not arrive before the minimum response latency
+    // JoinRoom(Ok) must not arrive before the minimum response latency
     // window (the official client installs its callback after send).
-    // PMP45 P0-I: 最低响应时延等待与 JoinRoom(Ok) flush 共用 RESPONSE deadline
+    // 最低响应时延等待与 JoinRoom(Ok) flush 共用 RESPONSE deadline
     //（`response_deadline`，完整预算）——权威提交已用 `deadline`（commit），
-    // 响应预算独立保留给本 flush，避免「服务端已提交、客户端已超时」（audit §17）。
+    // 响应预算独立保留给本 flush，避免「服务端已提交、客户端已超时」。
     crate::official_client_compat::timing::CompatTiming::from_config(&user.server.config)
         .wait_until_minimum_bounded(received_at, Some(response_deadline))
         .await;
 
-    // P0-E/P0-C: the JoinRoom(Ok) flush uses the RESPONSE deadline — remaining
-    // budget only, never an independent 5s constant (§9). The flush is bound to
+    // The JoinRoom(Ok) flush uses the RESPONSE deadline — remaining
+    // budget only, never an independent 5s constant. The flush is bound to
     // the ORIGIN session, so after a reconnect it can never reach (or close)
     // the new session.
     let remaining = response_deadline.saturating_duration_since(Instant::now());
@@ -854,7 +854,7 @@ pub async fn join_room(
             true
         }
         _ => {
-            // P0-D/P0-E: after the official join sequence was already broadcast,
+            // After the official join sequence was already broadcast,
             // a flush failure or timeout is UNCERTAIN. Never run an incomplete
             // transaction rollback (remove_user would broadcast Leave to a
             // client that may already have installed the room). Close the origin
@@ -871,7 +871,7 @@ pub async fn join_room(
     let _ = flushed;
 
     // ── After the official response is proven flushed ────────────────────
-    // P0-I/P0-H: compensations and extension work are response-after. Same
+    // Compensations and extension work are response-after. Same
     // origin compensations are emitted in fixed PostResponseKind order
     // (ChangeHost before ChangeState) by the compat queue.
     let mut compensations = Vec::new();
@@ -886,7 +886,7 @@ pub async fn join_room(
         );
     }
     if deferred_wfr {
-        // ProtocolHack (P1): 客户端刚收到 SelectChart 快照，需在官方响应 flush
+        // ProtocolHack: 客户端刚收到 SelectChart 快照，需在官方响应 flush
         // 之后发送 GameStart 让客户端切换到 WaitingForReady 并显示准备按钮。
         compensations.push(
             crate::official_client_compat::post_response::PostResponseItem::to_origin(
@@ -944,7 +944,7 @@ pub async fn join_room(
         });
     }
 
-    // P0-H: room event / plugin / runtime telemetry / history / metadata / live /
+    // Room event / plugin / runtime telemetry / history / metadata / live /
     // display-name are extension work — never block the JoinRoom(Ok) flush or
     // the actor task. All of it runs in a response-after task.
     let server = Arc::clone(&user.server);
@@ -1029,7 +1029,7 @@ pub async fn leave_room(
             origin.to_room_origin(),
         )
         .await;
-    // 审计 P3/PMP25 P4: Actor RemoveUser 失败时返回 Err，不再走 direct fallback。
+    // Actor RemoveUser 失败时返回 Err，不再走 direct fallback。
     if result.is_err() {
         let err_msg = format!("Actor RemoveUser failed for user {}", user.id);
         warn!("{}", err_msg);
@@ -1150,7 +1150,7 @@ pub async fn select_chart(
         trace!("fetch");
         // Use live_config endpoint first, falling back to config file.
         let endpoint = resolve_phira_api_endpoint_for_room(&user.server, Some(&room)).await;
-        // P0-H: the external Phira API fetch is bounded by the command's
+        // The external Phira API fetch is bounded by the command's
         // remaining absolute deadline — a slow/blocked API must never let a
         // SelectChart commit after the client already timed out.
         let fetch_budget = deadline.saturating_duration_since(Instant::now());
@@ -1194,7 +1194,7 @@ pub async fn select_chart(
         };
         debug!("chart name: {chart_name}");
 
-        // P0-C: refuse a late commit — the client has already timed out.
+        // Refuse a late commit — the client has already timed out.
         if crate::official_client_compat::timing::deadline_expired(deadline) {
             bail!("select chart timed out");
         }
@@ -1375,7 +1375,7 @@ pub async fn played(
     let room = current_room(&user).await?;
     // Use live_config endpoint first, falling back to config file.
     let endpoint = resolve_phira_api_endpoint_for_room(&user.server, Some(&room)).await;
-    // P0-H: the remote record fetch is bounded by the command's remaining
+    // The remote record fetch is bounded by the command's remaining
     // absolute deadline — a slow/blocked Phira API must never let Played commit
     // after the client already timed out.
     let fetch_budget = deadline.saturating_duration_since(Instant::now());
@@ -1403,7 +1403,7 @@ pub async fn played(
         user = user.id,
         "user played: {res:?}"
     );
-    // P0-C: refuse a late commit — the client has already timed out.
+    // Refuse a late commit — the client has already timed out.
     if crate::official_client_compat::timing::deadline_expired(deadline) {
         bail!("played timed out");
     }

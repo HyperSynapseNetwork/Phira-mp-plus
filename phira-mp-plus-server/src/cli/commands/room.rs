@@ -869,7 +869,7 @@ impl CliHandler {
                 }
             }
             "degraded" => {
-                // PMP45 P0-K: 操作员清空房间 degraded 标志（Join 补偿失败后房间
+                // 操作员清空房间 degraded 标志（Join 补偿失败后房间
                 // 阻塞新的 Join）。置 false 恢复 Join；也可手动置 true 主动停摆。
                 let v = parse_cli_bool(value);
                 match self

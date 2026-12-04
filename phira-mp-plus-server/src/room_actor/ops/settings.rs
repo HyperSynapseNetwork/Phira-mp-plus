@@ -52,7 +52,7 @@ impl RoomCommandGateway {
         deadline: Option<Instant>,
         origin: RoomOrigin,
     ) -> Result<Value, String> {
-        // P0-C: non-session callers pass `None` — fall back to the internal
+        // Non-session callers pass `None` — fall back to the internal
         // 30s room-mailbox timeout so admin/CLI paths are not deadline-killed.
         let deadline = deadline.unwrap_or_else(|| Instant::now() + std::time::Duration::from_secs(30));
         let started = Instant::now();
@@ -194,7 +194,7 @@ impl RoomCommandGateway {
         .into_untyped()
     }
 
-    /// PMP25 P4: 空房间初始化——一次性设置 endpoint 和 persistent_empty。
+    /// 空房间初始化——一次性设置 endpoint 和 persistent_empty。
     /// 失败时由调用方负责回滚 registry。
     pub async fn init_empty_room(
         &self,

@@ -3,13 +3,13 @@
 //! 每个 Session 创建时初始化独立 mailbox，命令通过该 Session 的邮箱路由。
 //! 所有有序业务命令必须经过该邮箱。
 //!
-//! PMP44 P0-K：路由结果区分「确定未入队」与「入队后不确定」。确定未入队
+//! 路由结果区分「确定未入队」与「入队后不确定」。确定未入队
 //! （邮箱缺失、关闭、入队超时）不关闭连接——调用方在原 deadline 内先发送
-//! 官方错误响应，客户端据此可重试（audit §17.1）；入队后回复丢失（通道
+//! 官方错误响应，客户端据此可重试；入队后回复丢失（通道
 //! 关闭/超时）才关闭 origin 传输（结果不确定，actor 可能已提交），并返回
-//! best-effort 错误响应。绝不静默丢弃请求（PMP42 P0-A）。
+//! best-effort 错误响应。绝不静默丢弃请求。
 //!
-//! PMP42 P0-C：每条命令携带绝对 deadline（`CommandMeta::deadline`），
+//! 每条命令携带绝对 deadline（`CommandMeta::deadline`），
 //! mailbox 发送与 reply 共享该预算；Actor 在执行前检查 deadline，
 //! 过期命令不提交状态，直接返回对应错误。
 //!
@@ -37,7 +37,7 @@ pub(crate) fn init_session_mailbox(session: &Arc<Session>) -> mpsc::Sender<Sessi
             if weak_session.upgrade().is_none() {
                 break;
             }
-            // P0-A: a command whose origin session is no longer the user's
+            // A command whose origin session is no longer the user's
             // current session (a reconnect bumped the generation) must never
             // execute — its response and compensations are bound to the old
             // origin. Stop the worker; the origin transport is being torn down.
@@ -256,15 +256,15 @@ pub(crate) struct CommandMeta {
     /// deadline). `route_via_mailbox` 的 enqueue/reply 等待与 `run_or_deadline`
     /// 的 handler 超时都使用它。
     pub deadline: std::time::Instant,
-    /// PMP45 P0-I: 权威提交截止（= `deadline` 减去 `commit_response_reserve_ms`）。
+    /// 权威提交截止（= `deadline` 减去 `commit_response_reserve_ms`）。
     /// handler 的所有权威状态变更（RoomActor 提交 / user.room / WAL / 官方广播）
     /// 必须在 `commit_deadline` 前完成，留下 response budget
     /// （`deadline` - `commit_deadline`）供最小响应时延与响应 flush——避免
-    /// 「服务端已提交、客户端已超时」（audit §17）。
+    /// 「服务端已提交、客户端已超时」。
     pub commit_deadline: std::time::Instant,
     /// The Session that initiated this command. Every response, error, close
     /// and post-response compensation is bound to this origin, never to the
-    /// user's current session (P0-A).
+    /// user's current session.
     pub origin: CommandOrigin,
 }
 
@@ -290,13 +290,13 @@ impl CommandMeta {
 /// Decision point for the mailbox worker: may this queued command still run?
 /// A stale origin means the user reconnected while the command was queued, so
 /// it must be refused — its response and compensations are bound to the old
-/// session (P0-A). Refusing also stops the worker, because the origin session
+/// session. Refusing also stops the worker, because the origin session
 /// is being torn down.
 pub(crate) async fn worker_should_run(origin: &CommandOrigin) -> bool {
     let current = origin.is_current().await;
     if !current {
-        // PMP44 P1 §33: origin session 已非该用户当前绑定（重连抬升代际），
-        // 命令被拒绝执行（P0-A）——跨会话命令观测计数 +1。
+        // origin session 已非该用户当前绑定（重连抬升代际），
+        // 命令被拒绝执行——跨会话命令观测计数 +1。
         crate::official_client_compat::protocol_trace::ProtocolTrace::get()
             .cross_session_command
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -342,7 +342,7 @@ pub(crate) enum SessionActorCmd {
         category: SessionCategory,
         id: RoomId,
         monitor: bool,
-        /// Command receipt time recorded at the dispatch boundary (P0-F). Used
+        /// Command receipt time recorded at the dispatch boundary. Used
         /// to enforce the minimum response latency for the internally-delivered
         /// JoinRoom(Ok) response.
         received_at: std::time::Instant,
@@ -384,7 +384,7 @@ pub(crate) enum SessionActorCmd {
 
 impl SessionActorCmd {
     /// The originating Session every response/compensation for this command is
-    /// bound to (P0-A).
+    /// bound to.
     pub(crate) fn origin(&self) -> &CommandOrigin {
         match self {
             SessionActorCmd::Chat { meta, .. }
@@ -412,14 +412,13 @@ async fn close_uncertain_session(origin: &CommandOrigin, reason: &'static str) {
 
 /// Execute a command handler unless the absolute actor deadline has already
 /// passed. A late command MUST NOT mutate authoritative state — reply with the
-/// matching error response and count it as a blocked late commit (P0-C).
+/// matching error response and count it as a blocked late commit.
 ///
-/// PMP44 P0-J: the handler is wrapped in the REMAINING budget. A handler that
+/// The handler is wrapped in the REMAINING budget. A handler that
 /// outlives its absolute deadline (e.g. an external Phira fetch, persistence
 /// admission or plugin callback) is aborted and the error response is returned
 /// instead of committing after the client already timed out.
 ///
-/// PMP45 P0-I/P0-J (audit §16/§17):
 /// - `deadline` 是 RESPONSE deadline：handler 的总执行超时与 reply 等待用它。
 /// - `commit_deadline` 是 COMMIT deadline（= `deadline` - `commit_response_reserve_ms`）：
 ///   handler 的权威状态提交必须在其前完成。开始执行前先检查它——过期则安全拒绝
@@ -476,10 +475,10 @@ async fn run_or_deadline(
     }
 }
 
-/// PMP44 P0-K: 路由结果——区分确定未入队与入队后不确定。
+/// 路由结果——区分确定未入队与入队后不确定。
 ///
-/// `route_via_mailbox` 不再对“确定未入队”的情况关闭 origin 传输（audit §17.1：
-/// 关闭会先于错误响应杀掉连接，客户端只看到断连而收不到官方 Err）。
+/// `route_via_mailbox` 不再对“确定未入队”的情况关闭 origin 传输：关闭会先于
+/// 错误响应杀掉连接，客户端只看到断连而收不到官方 Err。
 enum MailboxRouteResult {
     /// 命令确定未入队（mailbox 缺失/关闭/入队超时），未修改任何权威状态。
     /// 调用方应在原 Session deadline 内先发送对应官方 Err，再按策略关闭。
@@ -491,7 +490,7 @@ enum MailboxRouteResult {
     Uncertain,
 }
 
-/// PMP44 P0-K: 纯决策——把邮箱阶段的失败归类为「确定未入队」还是「入队后
+/// 纯决策——把邮箱阶段的失败归类为「确定未入队」还是「入队后
 /// 不确定」。仅用于失败分支；`enqueued=true, reply_ok=true` 是成功路径，调用方
 /// 持有真实 handler 结果直接构造 `Completed(result)`，不经过本分类器（此时返回
 /// 的 `Completed(None)` 只是占位，绝不会被使用）。
@@ -505,7 +504,7 @@ fn classify_mailbox_failure(enqueued: bool, reply_ok: bool) -> MailboxRouteResul
     }
 }
 
-/// PMP44 P0-K: 把 `route_via_mailbox` 的路由结果翻译为 dispatch 层最终响应的
+/// 把 `route_via_mailbox` 的路由结果翻译为 dispatch 层最终响应的
 /// `Option<ServerCommand>`（保持各 `route_xxx` 外签名不变）。
 ///
 /// - `Completed` 原样透传 handler 结果。
@@ -513,8 +512,8 @@ fn classify_mailbox_failure(enqueued: bool, reply_ok: bool) -> MailboxRouteResul
 ///   失败原因（可重试）；若 origin 已被 reconnect 取代（旧会话正在拆毁），直接
 ///   丢弃响应（OriginStale：不发送 Err 也不关闭）。
 /// - `Uncertain`：origin 已被 `route_via_mailbox` 关闭，返回的 Err 只是
-///   best-effort（发送失败会自然进入 lost-connection 路径，符合 audit
-///   “不确定结果关闭 origin 合理，但不应再假装能够发送业务 Err”）。
+///   best-effort（发送失败会自然进入 lost-connection 路径；不确定结果关闭
+///   origin 是合理的，但不应再假装能够发送业务 Err）。
 async fn translate_route_result(
     origin: &CommandOrigin,
     result: MailboxRouteResult,
@@ -542,12 +541,12 @@ async fn translate_route_result(
 /// Send a command through the per-session mailbox.
 ///
 /// There is deliberately no direct fallback. The result distinguishes whether
-/// the command was enqueued so the caller can decide how to answer (PMP44 P0-K):
+/// the command was enqueued so the caller can decide how to answer:
 ///
 /// - Deterministic not-enqueued failures (mailbox missing, channel closed before
 ///   enqueue, enqueue timeout) do NOT close the transport — the caller must send
 ///   the official error response within the origin deadline so the client learns
-///   the failure instead of only seeing a disconnect (§17.1).
+///   the failure instead of only seeing a disconnect.
 /// - After a successful enqueue, a lost reply (channel closed or timeout) is
 ///   genuinely uncertain — the actor may have committed — so the origin transport
 ///   is closed and the caller's error response is best-effort.
@@ -567,7 +566,7 @@ where
             tokio::sync::oneshot::Sender<Option<ServerCommand>>,
         ) -> SessionActorCmd,
 {
-    // P0-A: the origin is captured at the network boundary (session.rs), NOT by
+    // The origin is captured at the network boundary (session.rs), NOT by
     // re-reading the user's current binding here. The user's *current* session
     // may be replaced by a reconnect at any time; every response, error, close
     // and compensation for this command stays bound to the origin captured at
@@ -580,8 +579,8 @@ where
         .upgrade()
         .and_then(|session| session.actor_tx.get().cloned());
     let Some(tx) = tx else {
-        // PMP44 P0-K: 邮箱缺失——命令确定未入队。不在此关闭传输：origin session
-        // 可能仍活着，关闭会先于错误响应杀掉连接（§17.1）。若 origin 已被取代，
+        // 邮箱缺失——命令确定未入队。不在此关闭传输：origin session
+        // 可能仍活着，关闭会先于错误响应杀掉连接。若 origin 已被取代，
         // translate_route_result 会检测到并直接丢弃响应（OriginStale）。
         return classify_mailbox_failure(false, false);
     };
@@ -652,7 +651,7 @@ async fn handle_chat(
             return Some(ServerCommand::Chat(Ok(())));
         }
     }
-    // PMP44 P0-J: 绝对预算已耗尽时拒绝提交（persistence enqueue + room
+    // 绝对预算已耗尽时拒绝提交（persistence enqueue + room
     // broadcast 都不得在客户端已超时之后执行）。
     if crate::official_client_compat::timing::deadline_expired(deadline) {
         crate::official_client_compat::protocol_trace::ProtocolTrace::get()
@@ -1203,7 +1202,7 @@ mod tests {
         let meta = CommandMeta::new(deadline, commit_deadline, origin.clone());
         assert_eq!(meta.origin.generation, 7);
         assert_eq!(meta.origin.session.as_ptr(), origin.session.as_ptr());
-        // PMP45 P0-I: commit deadline 必须早于 response deadline（response budget
+        // commit deadline 必须早于 response deadline（response budget
         // = deadline - commit_deadline，保留给最小响应时延与 flush）。
         assert!(meta.commit_deadline < meta.deadline);
     }
@@ -1211,7 +1210,7 @@ mod tests {
     #[tokio::test]
     async fn stale_origin_stops_worker_execution() {
         // A command whose origin session is already dropped must never run —
-        // the worker's P0-A check refuses it before any handler executes.
+        // the worker's check refuses it before any handler executes.
         let origin = CommandOrigin {
             session: Weak::new(),
             generation: 3,
@@ -1219,7 +1218,7 @@ mod tests {
         assert!(!worker_should_run(&origin).await);
     }
 
-    /// PMP44 P0-K: 邮箱失败分类——确定未入队（NotEnqueued）与入队后不确定
+    /// 邮箱失败分类——确定未入队（NotEnqueued）与入队后不确定
     /// （Uncertain）必须严格区分，前者不得关闭传输。
     #[test]
     fn classify_mailbox_failure_pins_p0k_semantics() {

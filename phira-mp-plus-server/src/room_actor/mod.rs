@@ -42,7 +42,7 @@
 pub mod actor;
 mod audit;
 /// `pub(crate)`: `session.rs` names `crate::room_actor::command::RoomOrigin`
-/// when projecting a `CommandOrigin` into the room-actor token (PMP44 P0-C).
+/// when projecting a `CommandOrigin` into the room-actor token.
 pub(crate) mod command;
 mod context;
 mod handler;
@@ -108,9 +108,9 @@ const MAX_ROOM_COMMAND_AUDIT: usize = 128;
 struct RoomMailboxEntry {
     room_uuid: uuid::Uuid,
     tx: mpsc::Sender<RoomActorCommand>,
-    /// Fire-and-forget telemetry channel (审计 P0).
+    /// Fire-and-forget telemetry channel.
     telemetry_tx: mpsc::Sender<RoomActorCommand>,
-    /// Bounded broadcast channel for monitor telemetry (审计 P1-A).
+    /// Bounded broadcast channel for monitor telemetry.
     /// try_send drops if full — slow monitors never block the hot path.
     /// A per-room relay task reads from this channel and forwards to connected
     /// monitor sessions via Room::broadcast_monitors.
@@ -217,7 +217,7 @@ impl RoomCommandGateway {
         mailboxes.get(room_id).map(|entry| entry.monitor_telemetry_tx.clone())
     }
 
-    /// PMP45 P0-F: 网关单调命令序号（Room Actor 排序点观测）。`finish_command`
+    /// 网关单调命令序号（Room Actor 排序点观测）。`finish_command`
     /// 在每条命令完成后 `fetch_add`；`BindAndSnapshot` 处理器读取它作为
     /// cutover token——快照反映的是所有 `command_id <= token` 命令提交后的
     /// 权威状态。

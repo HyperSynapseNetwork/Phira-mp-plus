@@ -90,7 +90,7 @@ impl PlusServerState {
             self.config.play_history_cache_size,
             self.config.chat_history_limit,
         ));
-        // PMP25 P4: 先插入 registry，再通过 RoomActorInit 一次性初始化属性。
+        // 先插入 registry，再通过 RoomActorInit 一次性初始化属性。
         // 初始化失败时回滚删除 room。
         {
             let mut rooms = self.rooms.write().await;
@@ -172,7 +172,7 @@ impl PlusServerState {
     /// (host -1). This function serves as an additional safety net for paths
     /// (like force_move) that bypass AddUser.
     ///
-    /// P0-I: `announce` controls whether a first-host assignment broadcasts
+    /// `announce` controls whether a first-host assignment broadcasts
     /// `ChangeHost(true)` inline (via the actor SetHost handler). The JOIN path
     /// passes `announce=false`: the actor AddUser already promoted the joiner,
     /// so this returns whether the user is the host WITHOUT calling set_host —
@@ -209,7 +209,7 @@ impl PlusServerState {
             return false;
         }
         if !announce {
-            // P0-I: the actor AddUser promotes the first non-monitor joiner
+            // The actor AddUser promotes the first non-monitor joiner
             // without broadcasting. Never call set_host here — the inline
             // ChangeHost(true) would arrive before JoinRoom(Ok). Report the
             // promoted state so the caller schedules the compensation instead.
@@ -458,7 +458,7 @@ impl PlusServerState {
                         .and_then(Value::as_bool)
                         .unwrap_or(false),
                     Err(e) => {
-                        // 审计 P3: Actor RemoveUser 失败时不再 fallback 到 direct cleanup，
+                        // Actor RemoveUser 失败时不再 fallback 到 direct cleanup，
                         // 而是终止整个 move 操作。使用者应当重试或关闭 Session。
                         return Err(format!(
                             "force_move: RemoveUser failed for user {target_id} in {old_id_text}: {e}"
@@ -494,7 +494,7 @@ impl PlusServerState {
                 .await
         };
 
-        // 审计 P1 (PMP28): AddUser 失败时通过 actor 回滚 RemoveUser; 如果旧房间已被删除则置
+        // AddUser 失败时通过 actor 回滚 RemoveUser; 如果旧房间已被删除则置
         // user.room 为 None 避免悬挂引用。
         if let Err(err) = add_result {
             user.monitor.store(was_monitor, Ordering::SeqCst);
@@ -575,7 +575,7 @@ impl PlusServerState {
         let room_state = crate::session_room::build_client_room_state(&target_room, &user).await;
         let is_host = room_state.is_host;
         // JoinRoom(Ok) 是「加入新房间」的关键响应：必须经 Critical 路径
-        // `send_and_flush` 证明真正 flush 到 socket 才返回（P0-E/P0-F），与正常
+        // `send_and_flush` 证明真正 flush 到 socket 才返回，与正常
         // join_room 的 `origin.send_and_flush(JoinRoom(Ok))` 一致。不能用
         // `try_send`（best-effort `OutboundItem::Packet`）：出站队列拥塞时会静默
         // 丢弃并断开 Session，被转移用户收不到通知、客户端卡住直到重连。响应

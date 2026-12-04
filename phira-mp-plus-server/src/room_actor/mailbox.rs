@@ -8,7 +8,7 @@ use std::sync::{atomic::Ordering, Arc, Weak};
 use std::time::Instant;
 use tokio::sync::{broadcast, mpsc, oneshot};
 
-/// PMP44 P1 §26: lifecycle 维护周期（代际检查 / stale 清理 / Ready 倒计时 /
+/// lifecycle 维护周期（代际检查 / stale 清理 / Ready 倒计时 /
 /// Playing 超时）。`biased` select 下 control 分支始终优先，可能长期饿死
 /// `lifecycle_tick` 分支；control 分支内用同一常量做 deadline 检查兜底，
 /// 保证维护至少按此周期运行。
@@ -72,7 +72,7 @@ impl RoomCommandGateway {
 
         self.mailbox_registry_miss.fetch_add(1, Ordering::Relaxed);
         // 作用域限制 StdRwLockWriteGuard 在 .await 之前释放
-        // 审计 P1-A: bounded broadcast channel for monitor telemetry.
+        // Bounded broadcast channel for monitor telemetry.
         // Capacity 16 — small and bounded. try_send drops oldest when full,
         // so slow monitors never block the game hot path.
         const MONITOR_TELEMETRY_CAPACITY: usize = 16;
@@ -86,7 +86,7 @@ impl RoomCommandGateway {
             }
             let cap = self.mailbox_capacity.load(Ordering::Acquire).max(16);
             let (tx, rx) = mpsc::channel::<RoomActorCommand>(cap);
-            // 审计 P0: 独立 telemetry channel，容量 2× control 以应对高频 Touch/Judge。
+            // 独立 telemetry channel，容量 2× control 以应对高频 Touch/Judge。
             let telemetry_cap = cap * 2;
             let (telemetry_tx, telemetry_rx) = mpsc::channel::<RoomActorCommand>(telemetry_cap);
             let (monitor_tx, monitor_rx) =
@@ -133,7 +133,7 @@ impl RoomCommandGateway {
                     actor.snapshot().clone(),
                 );
 
-                // 审计 P1-A: 独立 monitor telemetry relay task。
+                // 独立 monitor telemetry relay task。
                 // Reads from the bounded broadcast channel and forwards to actual
                 // monitor connections. If the broadcast channel is full, old
                 // telemetry frames are dropped (coalesce/skip old telemetry).
@@ -164,7 +164,7 @@ impl RoomCommandGateway {
 
                 let mut lifecycle_tick = tokio::time::interval(LIFECYCLE_INTERVAL);
                 lifecycle_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-                // PMP44 P1 §26: 记录上次 lifecycle 维护的时间。`biased` select
+                // 记录上次 lifecycle 维护的时间。`biased` select
                 // 下 control 分支始终优先，若仅靠 `lifecycle_tick.tick()` 触发，
                 // 持续的控制命令压力会饿死该分支（Ready 倒计时 / Playing 超时 /
                 // stale 清理永不运行）。control 分支内按 `elapsed` 做 deadline
@@ -173,7 +173,7 @@ impl RoomCommandGateway {
                 loop {
                     tokio::select! {
                         biased;
-                        // 审计 P0: control 命令优先处理。
+                        // control 命令优先处理。
                         command = rx.recv() => {
                             let Some(command) = command else {
                                 break;
@@ -182,7 +182,7 @@ impl RoomCommandGateway {
                             if should_stop {
                                 break;
                             }
-                            // PMP44 P1 §26: control 分支内检查 lifecycle tick 是否到期——
+                            // control 分支内检查 lifecycle tick 是否到期——
                             // 若已超期立即让出执行维护，避免 biased select 饿死维护。
                             // 注：`tick()` 只在周期边界触发，此处按 elapsed 判断可能
                             // 略早（一个周期内）运行维护；这是可接受的——维护至少按
@@ -198,7 +198,7 @@ impl RoomCommandGateway {
                                 last_tick = tokio::time::Instant::now();
                             }
                         }
-                        // 审计 P0: telemetry 命令通过独立 channel 非阻塞接收。
+                        // telemetry 命令通过独立 channel 非阻塞接收。
                         telemetry = telemetry_rx.recv() => {
                             let Some(telemetry) = telemetry else {
                                 break;
@@ -293,7 +293,7 @@ impl RoomCommandGateway {
     /// uncertain mailboxes fail explicitly so the room control plane has one
     /// execution model and one lock ordering.
     ///
-    /// P0-C/P0-G: `deadline` is the absolute actor deadline carried by the
+    /// `deadline` is the absolute actor deadline carried by the
     /// invoking client command. When `Some(d)`, both the enqueue and the reply
     /// wait use `d.saturating_duration_since(now)` as their budget so the actor
     /// never keeps a client's response channel open past its deadline. When
@@ -375,7 +375,7 @@ impl RoomCommandGateway {
     }
 }
 
-/// PMP44 P1 §26: 周期性 lifecycle 维护。从 select 循环中抽出以便 control
+/// 周期性 lifecycle 维护。从 select 循环中抽出以便 control
 /// 分支和 `lifecycle_tick.tick()` 分支共用，避免 `biased` select 下该维护被
 /// 持续控制命令饿死。内容包括：房间代际检查（过期则返回 `true` 停止 worker）、
 /// stale player_data / display_names 清理、Ready 倒计时超时强制开赛、
@@ -519,7 +519,7 @@ async fn run_lifecycle_maintenance(
     // 若不在此刷新 snapshot 缓存，外部读（current_room_in_select_chart /
     // request_start / room info）会看到过期的 lifecycle（如 Playing 或
     // WaitForReady），导致房主游玩结束后请求开赛被拒为 invalid room state
-    //（PMP28 回归）。
+    //（历史回归场景）。
     actor.refresh_snapshot_from_state();
     actor.state.room_commands.store_snapshot_if_current(
         &worker_rid.to_string(),

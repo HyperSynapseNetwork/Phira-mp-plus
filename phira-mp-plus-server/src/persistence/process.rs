@@ -311,7 +311,7 @@ pub async fn process_event_through_pipeline(
                 Ok(()) => {
                     // Only clear the ACK-degraded flag when the pending retry
                     // queue is empty — a single success must not mask failures
-                    // still being retried (P0-D: latched degraded state).
+                    // still being retried (latched degraded state).
                     if pending_acks.is_empty() {
                         worker_wal.clear_ack_degraded();
                     }
@@ -319,7 +319,7 @@ pub async fn process_event_through_pipeline(
                     in_flight.lock().await.remove(&wal_id);
                 }
                 Err(error) => {
-                    // P0-A: corruption/compact are FATAL.  Do NOT queue this
+                    // Corruption/compact are FATAL. Do NOT queue this
                     // ACK for retry — retrying would append to an uncertain
                     // tail.  Signal the worker to halt instead.
                     if worker_wal.is_fatal() {

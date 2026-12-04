@@ -15,7 +15,7 @@ mod telemetry;
 
 impl RoomCommandGateway {
     /// 写入或清空当前谱面时长（秒）。选谱解析后异步调用写入；结算时传
-    /// `None` 释放（PMP48：选谱解析、结算释放，不长期缓存）。
+    /// `None` 释放（选谱解析、结算释放，不长期缓存）。
     pub async fn set_chart_duration(
         &self,
         state: &crate::server::PlusServerState,

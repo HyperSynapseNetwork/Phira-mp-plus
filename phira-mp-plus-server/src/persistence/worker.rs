@@ -66,8 +66,7 @@ pub struct PersistenceWorker {
     /// re-enqueueing entries that are already in-flight.
     in_flight: Arc<Mutex<HashSet<uuid::Uuid>>>,
     /// Current number of entries in the pending-ACK retry queue.  Exposed so
-    /// `is_healthy()` can require zero pending ACKs before reporting healthy
-    /// (P0-D).
+    /// `is_healthy()` can require zero pending ACKs before reporting healthy.
     pending_acks: Arc<AtomicUsize>,
 }
 
@@ -175,12 +174,12 @@ async fn process_worker_loop(
             // (we used as_mut(), not take()) and the loop continues.
         }
 
-        // ---- Retry pending WAL ACKs (P0-D) ----
+        // ---- Retry pending WAL ACKs ----
         // Runs every iteration BEFORE the message fetch so a pending ACK is
         // retried even when the channel is idle; if it sat after the fetch it
         // would be skipped whenever no message arrived.
         if let Some((retry_id, retry_attempt)) = pending_acks.front().copied() {
-            // P0-A: corruption/compact are FATAL — do NOT keep retrying ACK
+            // Corruption/compact are FATAL — do NOT keep retrying ACK
             // appends against a possibly-bad tail.  Report the fatal state and
             // transition the worker into degraded mode (rejects all events).
             if worker_wal.is_fatal() {
@@ -205,7 +204,7 @@ async fn process_worker_loop(
                     debug!(wal_id = %retry_id, "ACK retry succeeded");
                     pending_acks.pop_front();
                     // Clear the degraded flag only when the retry queue is now
-                    // empty (P0-D: a single success must not mask other
+                    // empty (a single success must not mask other
                     // pending ACK failures).
                     if pending_acks.is_empty() {
                         worker_wal.clear_ack_degraded();
@@ -225,15 +224,15 @@ async fn process_worker_loop(
                 }
             }
         }
-        // Sync the pending-ACK count for health checks (P0-D).
+        // Sync the pending-ACK count for health checks.
         pending_acks_count.store(pending_acks.len(), Ordering::Release);
 
-        // ---- Drain initial replay into the buffer (P0-A) ----
+        // ---- Drain initial replay into the buffer ----
         //
         // Replay events share the SAME sequence-gated buffer as channel events,
         // keyed by their real wal_sequence; a seq=0 sentinel would let an early
         // replay failure be skipped while later events commit — out-of-order
-        // state (P0-01).
+        // state.
         if !replay.is_empty() {
             while let Some((wal_id, event, seq)) = replay.pop_front() {
                 buffer.insert(seq, (wal_id, event, true)); // needs_wal_ack = true
@@ -270,7 +269,7 @@ async fn process_worker_loop(
             // 2. Channel receive with sequence gating.
             // Use a short timeout whenever there is deferred work so the loop
             // wakes up to retry it even when no new message arrives: pending
-            // control (flush/shutdown fence) or pending WAL ACKs (P0-D —
+            // control (flush/shutdown fence) or pending WAL ACKs —
             // ACK retry must not depend on new channel messages).
             let has_deferred_work = pending_control.is_some() || !pending_acks.is_empty();
             let msg = if has_deferred_work {
@@ -446,7 +445,7 @@ async fn process_worker_loop(
                 break;
             }
             ProcessOutcome::FatalFailure => {
-                // P0-A: the WAL is in a fatal state (corruption/compact).
+                // The WAL is in a fatal state (corruption/compact).
                 // Halt event processing — reject all events, only accept
                 // Shutdown — so the service does not keep admitting against an
                 // unverifiable WAL.
@@ -486,7 +485,7 @@ async fn process_worker_loop(
                 // or PendingWalAck).  The sequence gate can advance.
                 if wal_sequence != 0 {
                     let base = wal_sequence + 1;
-                    // P0-B: allow legitimate ACK sequence gaps.  After a
+                    // Allow legitimate ACK sequence gaps. After a
                     // compaction + restart the WAL may lack an intermediate
                     // sequence that was ACKed and removed.  If the buffer holds
                     // a HIGHER sequence and `base` is not itself buffered, check
@@ -499,7 +498,7 @@ async fn process_worker_loop(
                             buffer.range(base..).next().map(|(k, _)| k)
                         {
                             // Determine the pending set.  A WAL read error here
-                            // must fail-closed (P0-D): keep the gate at base
+                            // must fail-closed: keep the gate at base
                             // (skip nothing — the failed event is retried, not
                             // bypassed) and report a critical failure.
                             let pending: Option<HashSet<u64>> =
@@ -549,7 +548,7 @@ async fn process_worker_loop(
                 // durable terminal state, clear it from the replay pending set.
                 // When the replay deque is exhausted AND the set is empty, all
                 // initial replay events are fully committed — only then is
-                // initial_replay_drained set (P0-F).
+                // initial_replay_drained set.
                 let removed = replay_pending_ids.lock().await.remove(&wal_id);
                 if removed && replay.is_empty() && replay_pending_ids.lock().await.is_empty() {
                     initial_replay_drained.store(true, Ordering::Release);
@@ -595,7 +594,7 @@ async fn drain_pending_acks(
     let mut attempts = 0u64;
 
     while !pending_acks.is_empty() && Instant::now() < deadline {
-        // P0-A: in a fatal state (corruption/compact) retrying ACKs is futile
+        // In a fatal state (corruption/compact) retrying ACKs is futile
         // and forbidden — abort the drain immediately rather than burning the
         // deadline on doomed append attempts.
         if worker_wal.is_fatal() {
@@ -609,7 +608,7 @@ async fn drain_pending_acks(
             match worker_wal.ack(id).await {
                 Ok(()) => {
                     // Latched: clear degraded only when the retry queue is
-                    // fully drained (P0-D).
+                    // fully drained.
                     if pending_acks.is_empty() {
                         worker_wal.clear_ack_degraded();
                     }
@@ -617,7 +616,7 @@ async fn drain_pending_acks(
                     in_flight.lock().await.remove(&id);
                 }
                 Err(_e) => {
-                    // P0-A: if this ACK attempt pushed the WAL into a fatal
+                    // If this ACK attempt pushed the WAL into a fatal
                     // state (e.g. FatalUnknown latched CORRUPTION), do NOT keep
                     // it queued or mislabel it as a plain ACK degradation.
                     if worker_wal.is_fatal() {
@@ -654,7 +653,7 @@ async fn drain_pending_acks(
 /// unverified WAL.
 ///
 /// When the WAL is in a fatal state (`wal.is_fatal()`), Flush/Shutdown replies
-/// report an error because durability cannot be confirmed (P0-A).
+/// report an error because durability cannot be confirmed.
 async fn process_degraded_worker_loop(
     rx: &mut mpsc::Receiver<WorkerMessage>,
     wal: &Arc<PersistenceWal>,
@@ -673,7 +672,7 @@ async fn process_degraded_worker_loop(
                 continue;
             }
             WorkerMessage::Flush { reply, .. } => {
-                // P0-A: a flush cannot confirm durability while the WAL is in
+                // A flush cannot confirm durability while the WAL is in
                 // a fatal state — do not report success.
                 let _ = if wal.is_fatal() {
                     reply.send(Err(
@@ -726,7 +725,7 @@ async fn wal_recovery_scanner(
     let mut interval = tokio::time::interval(Duration::from_secs(5));
     // Consume the immediate first tick so the loop's tick drives the first
     // real scan at t = 5s (one configured period); two pre-loop ticks would
-    // delay it to 10s, too slow to self-heal a failed replay at startup (P0-D).
+    // delay it to 10s, too slow to self-heal a failed replay at startup.
     interval.tick().await;
 
     loop {
@@ -862,12 +861,12 @@ impl PersistenceWorker {
         // Replay-derived WAL IDs that have not yet reached a durable terminal
         // state.  initial_replay_drained is only set once this set is empty
         // (all replayed events committed), so recovery does not proceed while
-        // a replayed event is still pending (P0-F).
+        // a replayed event is still pending.
         let replay_pending_ids: Arc<Mutex<HashSet<uuid::Uuid>>> =
             Arc::new(Mutex::new(HashSet::new()));
         let worker_replay_pending_ids = Arc::clone(&replay_pending_ids);
 
-        // Pending-ACK count exposed for health checks (P0-D).
+        // Pending-ACK count exposed for health checks.
         let pending_acks_count: Arc<AtomicUsize> = Arc::new(AtomicUsize::new(0));
         let worker_pending_acks_count = Arc::clone(&pending_acks_count);
 
@@ -991,7 +990,7 @@ impl PersistenceWorker {
             }
         };
         // The event is durable in WAL even if the deletion-guard marker failed
-        // to update; surface that as AdmittedDegraded (P0-A).
+        // to update; surface that as AdmittedDegraded.
         let marker_degraded = self.wal.marker_degraded();
         // Reserve queue capacity.  If the queue is full, try a bounded
         // wait (100 ms) before giving up — the event is already in WAL,
@@ -1044,14 +1043,14 @@ impl PersistenceWorker {
     pub async fn flush(&self, timeout: Duration) -> Result<(), String> {
         let (reply, rx) = oneshot::channel();
         // A SINGLE absolute deadline covers send_gate acquisition + control
-        // send + worker processing + reply (PMP41 P1); bounding only the reply
+        // send + worker processing + reply; bounding only the reply
         // wait would let a contended send_gate or full channel exceed the
         // caller's timeout.
         let deadline = Instant::now() + timeout;
         let remaining = move || deadline.saturating_duration_since(Instant::now());
         let target;
         {
-            // Linearization point (P0-B): acquire send_gate FIRST, then read
+            // Linearization point: acquire send_gate FIRST, then read
             // the WAL sequence INSIDE the gate; reading it before the gate
             // would let a concurrent enqueue excluded from this flush complete
             // after the target was captured, so the caller would return before
@@ -1071,7 +1070,7 @@ impl PersistenceWorker {
             .map_err(|_| "persistence flush timed out sending control".to_string())?
             .map_err(|_| "persistence worker is closed".to_string())?;
         }
-        // Reply wait uses the REMAINING budget after the send phase (PMP41 P1).
+        // Reply wait uses the REMAINING budget after the send phase.
         tokio::time::timeout(remaining(), rx)
             .await
             .map_err(|_| "persistence flush timed out".to_string())?
@@ -1087,13 +1086,13 @@ impl PersistenceWorker {
     pub async fn shutdown(&self, timeout: Duration) -> Result<(), String> {
         let (reply, rx) = oneshot::channel();
         // A SINGLE absolute deadline covers send_gate acquisition + control
-        // send + worker processing + reply (PMP41 P1), so a contended gate or
+        // send + worker processing + reply, so a contended gate or
         // full channel cannot hold the caller past its timeout.
         let deadline = Instant::now() + timeout;
         let remaining = move || deadline.saturating_duration_since(Instant::now());
         let target;
         {
-            // Same linearization rule as flush (P0-B): acquire send_gate, then
+            // Same linearization rule as flush: acquire send_gate, then
             // read the sequence inside the gate so concurrent admissions are
             // covered by the shutdown target.
             let _send_guard = tokio::time::timeout(remaining(), self.send_gate.lock())
@@ -1116,13 +1115,13 @@ impl PersistenceWorker {
                 }
                 Err(_) => {
                     // The control was never delivered — release the closed
-                    // latch so the caller may retry shutdown (PMP41 P1).
+                    // latch so the caller may retry shutdown.
                     self.closed.store(false, Ordering::Release);
                     return Err("persistence shutdown timed out sending control".to_string());
                 }
             }
         }
-        // Reply wait uses the REMAINING budget after the send phase (PMP41 P1).
+        // Reply wait uses the REMAINING budget after the send phase.
         let result = match tokio::time::timeout(remaining(), rx).await {
             Ok(Ok(result)) => result,
             Ok(Err(_)) => Err("persistence shutdown acknowledgement was dropped".to_string()),

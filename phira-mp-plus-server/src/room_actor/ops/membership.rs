@@ -177,7 +177,7 @@ impl RoomCommandGateway {
 
     // ── SetDegraded ─────────────────────────────────────────────────────────
 
-    /// PMP45 P0-K: 设置房间 degraded 标志。Join 补偿失败后置 true 以阻塞后续
+    /// 设置房间 degraded 标志。Join 补偿失败后置 true 以阻塞后续
     /// Join（Ghost member 清理延后）；操作员 / 未来的 reconcile 可置 false 恢复。
     pub async fn set_degraded(
         &self,
