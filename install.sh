@@ -882,6 +882,10 @@ self_test() {
   if (valid_http_port 70000) 2>/dev/null; then fail 1 "http port 70000 accepted"; fi
   if (valid_id_list '12 3') 2>/dev/null; then fail 1 "merged IDs accepted"; fi
   if (valid_tag '1.2.3') 2>/dev/null; then fail 1 "tag without v accepted"; fi
+  if (valid_tag 'v1.2.3/../evil') 2>/dev/null; then fail 1 "path-like tag accepted"; fi
+  if is_newer_version v1.0.0-rc.1 v1.0.0; then fail 1 "prerelease treated as newer"; fi
+  is_newer_version v1.0.1 v1.0.0 || fail 1 "newer patch not detected"
+  is_newer_version v1.0.0 v1.0.0-rc.1 || fail 1 "release older than rc"
 
   unit=$(render_unit)
   printf '%s' "$unit" | grep -Fq 'TimeoutStopSec=30' || fail 1 "unit stop timeout"
@@ -927,6 +931,10 @@ self_test() {
   run_installer --print-config >/dev/null
   after=$(find "$tmp" -type f | wc -l)
   [ "$before" = "$after" ] || fail 1 "print-config wrote files"
+
+  dry=$(run_installer --dry-run --json 2>/dev/null)
+  printf '%s' "$dry" | python3 -c 'import json,sys; json.loads(sys.stdin.read())' 2>/dev/null ||
+    fail 1 "dry-run --json is not valid JSON"
 
   run_installer install --local-binary "$fake1" --version v1.0.0 >/dev/null
   [ -x "$prefix/phira-mp-plus-server" ] || fail 1 "install did not place the binary"
