@@ -400,8 +400,11 @@ impl RoomActor {
         let should_stop = RoomCommandHandler::should_stop_room_mailbox(&command, &result);
         self.state.room_commands.observe_mailbox_result(&result);
 
+        // A command can mutate state and still return Err (e.g. round open
+        // fails after Ready bookkeeping); refresh the in-memory snapshot either
+        // way, and only persist/broadcast a successful commit.
+        self.refresh_snapshot_from_state();
         if result.is_ok() {
-            self.refresh_snapshot_from_state();
             self.state.room_commands.store_snapshot_if_current(
                 &self.room.id.to_string(),
                 self.room.uuid,

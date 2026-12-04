@@ -226,12 +226,31 @@ async fn health_live() -> Response {
 }
 
 /// GET /health/ready — true readiness check with dependency verification.
-async fn health_ready(Extension(_state): Extension<Arc<HttpAppState>>) -> Response {
+async fn health_ready(Extension(state): Extension<Arc<HttpAppState>>) -> Response {
     let mut issues: Vec<String> = Vec::new();
 
     // Check Supervisor not degraded
     if crate::supervisor_actor::is_degraded() {
         issues.push("supervisor is degraded".to_string());
+    }
+    if state
+        .server_state
+        .shutting_down
+        .load(std::sync::atomic::Ordering::Acquire)
+    {
+        issues.push("server is shutting down".to_string());
+    }
+    // A short PostgreSQL probe: readiness must fail when the authoritative
+    // store is unreachable, not just when the supervisor reports problems.
+    if let crate::db::DbManager::Pg(pool) = &state.server_state.db_manager {
+        let probe = tokio::time::timeout(
+            std::time::Duration::from_millis(750),
+            sqlx::query_scalar::<_, i32>("select 1").fetch_one(pool),
+        )
+        .await;
+        if !matches!(probe, Ok(Ok(_))) {
+            issues.push("postgres is unavailable".to_string());
+        }
     }
 
     if issues.is_empty() {

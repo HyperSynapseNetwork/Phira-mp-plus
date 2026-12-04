@@ -465,6 +465,10 @@ async fn main() -> Result<()> {
             warn!(%error, "plugin event flush failed during shutdown");
         }
     }
+    else {
+        warn!("plugin event flush skipped: shutdown budget exhausted");
+        persistence_ok = false;
+    }
     let budget = remaining();
     if !budget.is_zero() {
         if let Err(error) = server
@@ -475,6 +479,10 @@ async fn main() -> Result<()> {
         {
             warn!(%error, "plugin event dispatcher shutdown failed");
         }
+    }
+    else {
+        warn!("plugin event dispatcher shutdown skipped: shutdown budget exhausted");
+        persistence_ok = false;
     }
 
     let budget = remaining();
@@ -490,9 +498,19 @@ async fn main() -> Result<()> {
     if !budget.is_zero() {
         match tokio::time::timeout(budget, server.state.extensions.persist()).await {
             Ok(Ok(())) => {}
-            Ok(Err(err)) => warn!(?err, "failed to persist extension data"),
-            Err(_) => warn!("extension persistence exceeded the shared shutdown deadline"),
+            Ok(Err(err)) => {
+                warn!(?err, "failed to persist extension data");
+                persistence_ok = false;
+            }
+            Err(_) => {
+                warn!("extension persistence exceeded the shared shutdown deadline");
+                persistence_ok = false;
+            }
         }
+    }
+    else {
+        warn!("extension persistence skipped: shutdown budget exhausted");
+        persistence_ok = false;
     }
 
     // Flush and shutdown the high-frequency writer before the PersistenceWorker
@@ -508,6 +526,10 @@ async fn main() -> Result<()> {
             persistence_ok = false;
         }
     }
+    else {
+        warn!("high frequency writer flush skipped: shutdown budget exhausted");
+        persistence_ok = false;
+    }
     let budget = remaining();
     if !budget.is_zero() {
         if let Err(e) = server
@@ -520,12 +542,21 @@ async fn main() -> Result<()> {
             persistence_ok = false;
         }
     }
+    else {
+        warn!("high frequency writer shutdown skipped: shutdown budget exhausted");
+        persistence_ok = false;
+    }
 
     // Emit a reconciliation of what the high-frequency writer accepted,
     // committed, dropped, and left pending so operators can verify durability
     // at exit (PMP41 P0-H / §25.8).  The worker has stopped, so the sequence
     // tracker is stable and this split is exact.
     let hf_recon = server.state.high_frequency_writer.stats().reconciliation();
+    if hf_recon.dropped > 0 || hf_recon.pending > 0 {
+        // Accepted-but-not-committed or dropped rows are data loss regardless
+        // of whether the process is restarting for an update.
+        persistence_ok = false;
+    }
     info!(
         hf_accepted = hf_recon.accepted,
         hf_committed = hf_recon.committed,
@@ -544,12 +575,20 @@ async fn main() -> Result<()> {
             persistence_ok = false;
         }
     }
+    else {
+        warn!("persistence flush skipped: shutdown budget exhausted");
+        persistence_ok = false;
+    }
     let budget = remaining();
     if !budget.is_zero() {
         if let Err(error) = server.state.persistence_worker.shutdown(budget).await {
             warn!(%error, "persistence shutdown failed");
             persistence_ok = false;
         }
+    }
+    else {
+        warn!("persistence shutdown skipped: shutdown budget exhausted");
+        persistence_ok = false;
     }
 
     // Record the final heartbeat on graceful shutdown so that any playtime
