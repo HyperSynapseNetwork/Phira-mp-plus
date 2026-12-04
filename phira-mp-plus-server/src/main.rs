@@ -459,13 +459,16 @@ async fn main() -> Result<()> {
         }
     }
 
+    // Any persistence step skipped for lack of budget, or any dropped/pending
+    // row, must make the process exit non-zero.
+    let mut persistence_ok = true;
+
     let budget = remaining();
     if !budget.is_zero() {
         if let Err(error) = server.state.plugin_manager.flush_events(budget).await {
             warn!(%error, "plugin event flush failed during shutdown");
         }
-    }
-    else {
+    } else {
         warn!("plugin event flush skipped: shutdown budget exhausted");
         persistence_ok = false;
     }
@@ -479,8 +482,7 @@ async fn main() -> Result<()> {
         {
             warn!(%error, "plugin event dispatcher shutdown failed");
         }
-    }
-    else {
+    } else {
         warn!("plugin event dispatcher shutdown skipped: shutdown budget exhausted");
         persistence_ok = false;
     }
@@ -507,26 +509,20 @@ async fn main() -> Result<()> {
                 persistence_ok = false;
             }
         }
-    }
-    else {
+    } else {
         warn!("extension persistence skipped: shutdown budget exhausted");
         persistence_ok = false;
     }
 
     // Flush and shutdown the high-frequency writer before the PersistenceWorker
     // so pending Touch/Judge batches are committed to PostgreSQL.
-    // A failed HF flush or shutdown now sets the overall persistence result so
-    // an incomplete HF shutdown (DataLoss, timeout, control not delivered)
-    // cannot be reported as a clean exit (PMP41 P0-H).
-    let mut persistence_ok = true;
     let budget = remaining();
     if !budget.is_zero() {
         if let Err(e) = server.state.high_frequency_writer.flush(budget).await {
             warn!(%e, "high frequency writer flush failed during shutdown");
             persistence_ok = false;
         }
-    }
-    else {
+    } else {
         warn!("high frequency writer flush skipped: shutdown budget exhausted");
         persistence_ok = false;
     }
@@ -541,8 +537,7 @@ async fn main() -> Result<()> {
             warn!(%e, "high frequency writer shutdown failed");
             persistence_ok = false;
         }
-    }
-    else {
+    } else {
         warn!("high frequency writer shutdown skipped: shutdown budget exhausted");
         persistence_ok = false;
     }
@@ -574,8 +569,7 @@ async fn main() -> Result<()> {
             warn!(%error, "persistence flush failed during shutdown");
             persistence_ok = false;
         }
-    }
-    else {
+    } else {
         warn!("persistence flush skipped: shutdown budget exhausted");
         persistence_ok = false;
     }
@@ -585,8 +579,7 @@ async fn main() -> Result<()> {
             warn!(%error, "persistence shutdown failed");
             persistence_ok = false;
         }
-    }
-    else {
+    } else {
         warn!("persistence shutdown skipped: shutdown budget exhausted");
         persistence_ok = false;
     }
