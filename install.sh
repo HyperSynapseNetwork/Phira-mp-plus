@@ -50,16 +50,18 @@ NO_SERVICE=0
 BACKEND=""
 ALLOW_UNSIGNED=0
 ALLOW_DOWNGRADE=0
+ALLOW_SCHEMA_MISMATCH=0
 PRINT_CONFIG=0
 HEALTH_TIMEOUT=${PMP_HEALTH_TIMEOUT:-60}
 
 TMP_DIR=""
 UPDATED=0
 INSTALLED_VERSION=""
+NO_FINAL_JSON=0
 
 # ── output ──────────────────────────────────────────────────────────────
 json_escape() {
-  printf '%s' "$1" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g' -e 's/	/\\t/g'
+  printf '%s' "$1" | sed -e ':a' -e 'N' -e '$!ba' -e 's/\\/\\\\/g' -e 's/"/\\"/g' -e 's/	/\\t/g' -e 's/\n/\\n/g'
 }
 
 say() {
@@ -257,10 +259,23 @@ valid_http_port() {
 }
 
 valid_tag() {
-  case $1 in
-    v[0-9]*.[0-9]*.[0-9]*) return 0 ;;
-    *) return 1 ;;
-  esac
+  printf '%s' "$1" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+([-+][0-9A-Za-z.-]+)?$'
+}
+
+# True when $1 is strictly newer than $2 (v-prefixed, optional prerelease).
+is_newer_version() {
+  awk -v a="$1" -v b="$2" 'BEGIN {
+    sub(/^v/, "", a); sub(/^v/, "", b);
+    split(a, A, "[.-]"); split(b, B, "[.-]");
+    for (i = 1; i <= 3; i++) {
+      x = A[i] + 0; y = B[i] + 0;
+      if (x > y) exit 0;
+      if (x < y) exit 1;
+    }
+    pa = (a ~ /-/); pb = (b ~ /-/);
+    if (!pa && pb) exit 0;
+    exit 1;
+  }'
 }
 
 trim() {
@@ -362,8 +377,8 @@ Wants=network-online.target
 Type=simple
 User=${SERVICE_USER}
 Group=${SERVICE_USER}
-WorkingDirectory=${DATA_DIR}
-ExecStart=${PREFIX}/phira-mp-plus-server --config ${ETC_DIR}/server_config.yml --no-cli
+WorkingDirectory="${DATA_DIR}"
+ExecStart="${PREFIX}/phira-mp-plus-server" --config "${ETC_DIR}/server_config.yml" --no-cli
 Restart=on-failure
 RestartSec=5
 KillSignal=SIGTERM
@@ -374,7 +389,7 @@ NoNewPrivileges=true
 ProtectSystem=strict
 ProtectHome=true
 PrivateTmp=true
-ReadWritePaths=${DATA_DIR} ${DATA_DIR}/plugins ${LOG_DIR}
+ReadWritePaths="${DATA_DIR}" "${DATA_DIR}/plugins" "${LOG_DIR}"
 # Wasmtime's Cranelift JIT requires writable+executable pages: do not add
 # MemoryDenyWriteExecute=true here.
 
@@ -475,7 +490,7 @@ cleanup_tmp() {
 read_db_url() {
   if [ -z "$DB_URL" ] && [ -n "$DB_URL_FILE" ]; then
     [ -r "$DB_URL_FILE" ] || fail 5 "cannot read --db-url-file: $DB_URL_FILE"
-    DB_URL=$(trim "$(cat "$DB_URL_FILE")")
+    DB_URL=$(trim "$(head -n 1 "$DB_URL_FILE")")
   fi
   [ -n "$DB_URL" ] || fail 5 "database URL missing: pass --db-url/--db-url-file or set PM_DATABASE_URL"
   case $DB_URL in
@@ -501,6 +516,10 @@ check_database() {
 }
 
 read_schema_version() {
+  if [ "$SKIP_DB_CHECK" -eq 1 ]; then
+    printf 'unknown'
+    return 0
+  fi
   if command -v psql >/dev/null 2>&1; then
     value=$(PGCONNECT_TIMEOUT=10 psql "$DB_URL" -Atqc \
       'select coalesce(max(version),0) from _sqlx_migrations' 2>/dev/null || true)
@@ -527,6 +546,11 @@ ensure_user() {
   if id "$SERVICE_USER" >/dev/null 2>&1; then
     return 0
   fi
+  if [ "$NO_SERVICE" -eq 1 ] && [ "$(id -u)" -ne 0 ]; then
+    SERVICE_USER=$(id -un)
+    warn "service user missing; --no-service without root uses current user ${SERVICE_USER}"
+    return 0
+  fi
   if command -v useradd >/dev/null 2>&1; then
     useradd --system --home-dir "$DATA_DIR" --shell /usr/sbin/nologin "$SERVICE_USER" ||
       fail 3 "failed to create service user $SERVICE_USER"
@@ -541,7 +565,8 @@ ensure_dirs() {
     mkdir -p "$dir" || fail 6 "cannot create $dir"
   done
   mkdir -p "$DATA_DIR/plugins"
-  chown -R "$SERVICE_USER:$SERVICE_USER" "$DATA_DIR" 2>/dev/null || true
+  chown "$SERVICE_USER:$SERVICE_USER" "$DATA_DIR" "$DATA_DIR/plugins" "$LOG_DIR" 2>/dev/null || true
+  chown "$SERVICE_USER:$SERVICE_USER" "$ETC_DIR" 2>/dev/null || true
   chmod 0750 "$DATA_DIR" "$DATA_DIR/plugins" "$LOG_DIR" "$BACKUP_DIR" 2>/dev/null || true
   chmod 0750 "$ETC_DIR" 2>/dev/null || true
 }
@@ -577,8 +602,16 @@ install_binary() {
 
 write_service() {
   unit="/etc/systemd/system/${SERVICE_NAME}.service"
-  render_unit >"${TMP_DIR}/${SERVICE_NAME}.service" || fail 7 "cannot render unit"
-  install -m 0644 "${TMP_DIR}/${SERVICE_NAME}.service" "$unit" || fail 7 "cannot write $unit"
+  tmp_unit=$(mktemp "${TMPDIR:-/tmp}/pmp-unit.XXXXXX") || fail 7 "mktemp for unit failed"
+  if ! render_unit >"$tmp_unit"; then
+    rm -f "$tmp_unit"
+    fail 7 "cannot render unit"
+  fi
+  if ! install -m 0644 "$tmp_unit" "$unit"; then
+    rm -f "$tmp_unit"
+    fail 7 "cannot write $unit"
+  fi
+  rm -f "$tmp_unit"
   systemctl daemon-reload || fail 7 "systemctl daemon-reload failed"
   systemctl enable "$SERVICE_NAME" >/dev/null 2>&1 || warn "could not enable $SERVICE_NAME"
   say "wrote $unit"
@@ -594,14 +627,26 @@ start_service() {
     say "service start skipped (--no-service or no systemd)"
     return 0
   fi
-  systemctl restart "$SERVICE_NAME" || fail 7 "systemctl restart $SERVICE_NAME failed"
+  systemctl restart "$SERVICE_NAME"
 }
 
 health_check() {
+  if [ "$NO_SERVICE" -eq 1 ] || [ "$INIT" != "systemd" ]; then
+    warn "health gate skipped: no service manager (--no-service or non-systemd)"
+    return 0
+  fi
   [ "$SKIP_HEALTH" -eq 1 ] && { warn "health gate skipped (--skip-health)"; return 0; }
-  [ "$HTTP_PORT" -eq 0 ] && fail 8 "http_port=0 disables /health/*; cannot gate install (use --skip-health)"
-  command -v curl >/dev/null 2>&1 || fail 8 "curl is required for health checks"
-  base="http://127.0.0.1:${HTTP_PORT}"
+  if [ "$HTTP_PORT" -eq 0 ]; then
+    warn "http_port=0 disables /health/*; health gate skipped"
+    return 0
+  fi
+  command -v curl >/dev/null 2>&1 || { warn "curl is required for health checks"; return 1; }
+  case $HTTP_BIND in
+    0.0.0.0|::|'') probe_host=127.0.0.1 ;;
+    '[::1]'|::1) probe_host='[::1]' ;;
+    *) probe_host=$HTTP_BIND ;;
+  esac
+  base="http://${probe_host}:${HTTP_PORT}"
   elapsed=0
   while [ "$elapsed" -lt "$HEALTH_TIMEOUT" ]; do
     if curl -fsS "$base/health/live" >/dev/null 2>&1 && curl -fsS "$base/health/ready" >/dev/null 2>&1; then
@@ -617,6 +662,14 @@ health_check() {
 # ── commands ───────────────────────────────────────────────────────────
 cmd_install() {
   need_root
+  if [ ! -x "${PREFIX}/phira-mp-plus-server" ]; then
+    if port_in_use "$PORT"; then
+      fail 3 "TCP port $PORT is already in use"
+    fi
+    if [ "$HTTP_PORT" -gt 0 ] && port_in_use "$HTTP_PORT"; then
+      fail 3 "HTTP port $HTTP_PORT is already in use"
+    fi
+  fi
   check_database
   read_db_url
   if [ -n "$LOCAL_BINARY" ]; then
@@ -638,8 +691,14 @@ cmd_install() {
   elif [ "$NO_SERVICE" -eq 0 ]; then
     warn "systemd not detected; binary installed but no service registered"
   fi
-  start_service
-  health_check || fail 8 "health checks did not pass within ${HEALTH_TIMEOUT}s"
+  if ! start_service; then
+    stop_service
+    fail 7 "systemctl restart ${SERVICE_NAME} failed; installation is not running"
+  fi
+  if ! health_check; then
+    stop_service
+    fail 8 "health checks did not pass within ${HEALTH_TIMEOUT}s; service stopped"
+  fi
   say "installed Phira-mp+ ${VERSION} to ${PREFIX}"
 }
 
@@ -652,10 +711,10 @@ cmd_upgrade() {
     say "already at ${VERSION}; nothing to do"
     return 0
   fi
-  if [ "$ALLOW_DOWNGRADE" -ne 1 ]; then
-    case $(printf '%s\n%s\n' "$VERSION" "v$current" | sort -V | tail -n 1) in
-      "v$current") fail 2 "refusing to downgrade v$current -> $VERSION (use --allow-downgrade)" ;;
-    esac
+  if [ "$ALLOW_DOWNGRADE" -ne 1 ] && [ "$VERSION" != "v$current" ]; then
+    if ! is_newer_version "$VERSION" "v$current"; then
+      fail 2 "refusing to downgrade v$current -> $VERSION (use --allow-downgrade)"
+    fi
   fi
 
   read_db_url
@@ -681,20 +740,38 @@ cmd_upgrade() {
   stop_service
   install_binary "$STAGED_BINARY"
   write_config "${ETC_DIR}/server_config.yml"
-  start_service
+  if ! start_service; then
+    stop_service
+    schema_after=$(read_schema_version)
+    if [ "$schema_before" != "unknown" ] && [ "$schema_after" != "unknown" ] && [ "$schema_before" = "$schema_after" ]; then
+      cp "${PREFIX}/phira-mp-plus-server.bak" "${PREFIX}/phira-mp-plus-server" || true
+      printf '%s\n' "$current" >"${PREFIX}/VERSION"
+      start_service || warn "service restart failed after restoring the previous binary"
+    fi
+    fail 7 "service restart failed after installing ${VERSION}"
+  fi
+  schema_after=$(read_schema_version)
+  schema_guard() {
+    if [ "$schema_before" = "unknown" ] || [ "$schema_after" = "unknown" ]; then
+      stop_service
+      fail 9 "cannot verify database schema (before=${schema_before}, after=${schema_after}); refusing automatic rollback"
+    fi
+    if [ "$schema_before" != "$schema_after" ]; then
+      stop_service
+      fail 9 "health failed after a forward migration (schema ${schema_before} -> ${schema_after}); refusing automatic rollback"
+    fi
+  }
   if health_check; then
     say "upgraded ${current} -> ${VERSION}"
     return 0
   fi
 
-  schema_after=$(read_schema_version)
-  if [ "$schema_before" != "unknown" ] && [ "$schema_after" != "unknown" ] && [ "$schema_before" != "$schema_after" ]; then
-    fail 9 "new version failed health after a forward migration (schema $schema_before -> $schema_after); automatic binary rollback is unsafe — keep the service stopped and restore from $snapshot"
-  fi
+  schema_guard
   warn "health checks failed; rolling back to ${current}"
+  stop_service
   cp "${PREFIX}/phira-mp-plus-server.bak" "${PREFIX}/phira-mp-plus-server" || fail 9 "cannot restore .bak"
   printf '%s\n' "$current" >"${PREFIX}/VERSION"
-  start_service
+  start_service || warn "service restart failed after rollback"
   health_check || warn "rolled back but health checks still fail; inspect the service"
   fail 8 "upgrade to ${VERSION} failed health checks; rolled back to ${current}"
 }
@@ -702,6 +779,17 @@ cmd_upgrade() {
 cmd_rollback() {
   need_root
   [ -x "${PREFIX}/phira-mp-plus-server.bak" ] || fail 9 "no .bak binary to roll back to"
+  if [ "$ALLOW_SCHEMA_MISMATCH" -ne 1 ]; then
+    snapshot=$(ls -1d "${BACKUP_DIR}"/[0-9]* 2>/dev/null | sort | tail -n 1)
+    if [ -n "$snapshot" ] && [ -r "$snapshot/db_schema_version" ]; then
+      snapshot_schema=$(cat "$snapshot/db_schema_version")
+      current_schema=$(read_schema_version)
+      if [ "$snapshot_schema" != "unknown" ] && [ "$current_schema" != "unknown" ] \
+        && [ "$snapshot_schema" != "$current_schema" ]; then
+        fail 9 "database schema ${current_schema} differs from snapshot ${snapshot_schema}; refusing rollback (override with --allow-schema-mismatch)"
+      fi
+    fi
+  fi
   current=$(cat "${PREFIX}/VERSION" 2>/dev/null || echo unknown)
   rolled=$(cat "${PREFIX}/VERSION.bak" 2>/dev/null || echo "$current")
   stop_service
@@ -749,18 +837,23 @@ cmd_doctor() {
     systemctl is-active "$SERVICE_NAME" >/dev/null 2>&1 && say "service: active" || warn "service: not active"
   fi
   if [ -n "$DB_URL" ] || [ -n "$DB_URL_FILE" ]; then
-    check_database || true
+    ( check_database ) || warn "database check failed"
   else
     warn "database URL not provided; skipping connectivity"
   fi
-  health_check >/dev/null 2>&1 && say "health: live+ready ok" || warn "health: not ready"
+  ( health_check >/dev/null 2>&1 ) && say "health: live+ready ok" || warn "health: not ready"
 }
 
 cmd_version() {
-  if [ -r "${PREFIX}/VERSION" ]; then
-    cat "${PREFIX}/VERSION"
-  else
+  if [ ! -r "${PREFIX}/VERSION" ]; then
     fail 3 "no installation in $PREFIX"
+  fi
+  installed=$(cat "${PREFIX}/VERSION")
+  if [ "$JSON" -eq 1 ]; then
+    printf '{"status":"ok","command":"version","version":"%s"}\n' "$(json_escape "$installed")"
+    NO_FINAL_JSON=1
+  else
+    printf '%s\n' "$installed"
   fi
 }
 
@@ -789,10 +882,14 @@ self_test() {
   if (valid_http_port 70000) 2>/dev/null; then fail 1 "http port 70000 accepted"; fi
   if (valid_id_list '12 3') 2>/dev/null; then fail 1 "merged IDs accepted"; fi
   if (valid_tag '1.2.3') 2>/dev/null; then fail 1 "tag without v accepted"; fi
+  if (valid_tag 'v1.2.3/../evil') 2>/dev/null; then fail 1 "path-like tag accepted"; fi
+  if is_newer_version v1.0.0-rc.1 v1.0.0; then fail 1 "prerelease treated as newer"; fi
+  is_newer_version v1.0.1 v1.0.0 || fail 1 "newer patch not detected"
+  is_newer_version v1.0.0 v1.0.0-rc.1 || fail 1 "release older than rc"
 
   unit=$(render_unit)
   printf '%s' "$unit" | grep -Fq 'TimeoutStopSec=30' || fail 1 "unit stop timeout"
-  printf '%s' "$unit" | grep -Fq "ReadWritePaths=${DATA_DIR}" || fail 1 "unit readwrite paths"
+  printf '%s' "$unit" | grep -Fq "ReadWritePaths=\"${DATA_DIR}\"" || fail 1 "unit readwrite paths"
   if printf '%s' "$unit" | grep -Fq '^MemoryDenyWriteExecute='; then fail 1 "unit MDWE"; fi
 
   # Config must never be overwritten silently.
@@ -830,6 +927,15 @@ self_test() {
       --no-service --skip-health --skip-db-check --non-interactive \
       --db-url 'postgres://u:p@127.0.0.1/db'
   }
+  before=$(find "$tmp" -type f | wc -l)
+  run_installer --print-config >/dev/null
+  after=$(find "$tmp" -type f | wc -l)
+  [ "$before" = "$after" ] || fail 1 "print-config wrote files"
+
+  dry=$(run_installer --dry-run --json 2>/dev/null)
+  printf '%s' "$dry" | python3 -c 'import json,sys; json.loads(sys.stdin.read())' 2>/dev/null ||
+    fail 1 "dry-run --json is not valid JSON"
+
   run_installer install --local-binary "$fake1" --version v1.0.0 >/dev/null
   [ -x "$prefix/phira-mp-plus-server" ] || fail 1 "install did not place the binary"
   [ "$(cat "$prefix/VERSION")" = "1.0.0" ] || fail 1 "install version marker"
@@ -897,6 +1003,7 @@ while [ $# -gt 0 ]; do
     --skip-health) SKIP_HEALTH=1; shift ;;
     --skip-db-check) SKIP_DB_CHECK=1; shift ;;
     --allow-downgrade) ALLOW_DOWNGRADE=1; shift ;;
+    --allow-schema-mismatch) ALLOW_SCHEMA_MISMATCH=1; shift ;;
     --purge) PURGE=1; shift ;;
     --self-test) self_test; exit 0 ;;
     -h|--help) usage; exit 0 ;;
@@ -916,17 +1023,21 @@ if [ -z "$DB_URL_FILE" ] && [ -z "$DB_URL" ]; then
 fi
 [ "$NONINTERACTIVE" -eq 0 ] && [ "$JSON" -eq 0 ] && [ ! -t 0 ] && NONINTERACTIVE=1
 
-valid_port "$PORT"
-valid_http_port "$HTTP_PORT"
-if [ -n "${VERSION:-}" ] && [ "$VERSION" != "latest" ]; then
-  valid_tag "$VERSION" || fail 2 "invalid version tag: $VERSION (expected vX.Y.Z)"
-fi
-valid_id_list "$ADMIN_IDS"
-valid_id_list "$MONITORS"
-is_uint "$LOG_RETENTION" || fail 2 "invalid --log-retention"
-is_uint "$SHUTDOWN_TIMEOUT" || fail 2 "invalid --shutdown-timeout"
+validate_inputs() {
+  valid_port "$PORT"
+  valid_http_port "$HTTP_PORT"
+  if [ -n "${VERSION:-}" ] && [ "$VERSION" != "latest" ]; then
+    valid_tag "$VERSION" || fail 2 "invalid version tag: $VERSION (expected vX.Y.Z)"
+  fi
+  valid_id_list "$ADMIN_IDS"
+  valid_id_list "$MONITORS"
+  is_uint "$LOG_RETENTION" || fail 2 "invalid --log-retention"
+  is_uint "$SHUTDOWN_TIMEOUT" || fail 2 "invalid --shutdown-timeout"
+}
 
-if interactive && [ "$PRINT_CONFIG" -eq 0 ] && [ "$COMMAND" = "install" ]; then
+validate_inputs
+
+if interactive && [ "$PRINT_CONFIG" -eq 0 ] && [ "$DRYRUN" -eq 0 ] && [ "$COMMAND" = "install" ]; then
   say "Phira-mp+ 安装器"
   PREFIX=$(ask "安装目录" "$PREFIX")
   ETC_DIR=$(ask "配置目录" "$ETC_DIR")
@@ -946,8 +1057,14 @@ if interactive && [ "$PRINT_CONFIG" -eq 0 ] && [ "$COMMAND" = "install" ]; then
   say "配置整理中，少女祈祷中…"
 fi
 
+validate_inputs
+
 if [ "$PRINT_CONFIG" -eq 1 ]; then
-  render_config
+  if [ "$JSON" -eq 1 ]; then
+    printf '{"status":"ok","command":"print-config","config":"%s"}\n' "$(render_config | sed -e ':a' -e 'N' -e '$!ba' -e 's/\\/\\\\/g' -e 's/"/\\"/g' -e 's/\n/\\n/g')"
+  else
+    render_config
+  fi
   exit 0
 fi
 
@@ -966,7 +1083,7 @@ case $COMMAND in
   *) fail 2 "unknown command: $COMMAND" ;;
 esac
 
-if [ "$JSON" -eq 1 ]; then
+if [ "$JSON" -eq 1 ] && [ "$NO_FINAL_JSON" -eq 0 ]; then
   printf '{"status":"ok","command":"%s","version":"%s"}\n' "$COMMAND" "$(json_escape "${VERSION:-$INSTALLED_VERSION}")"
 else
   say "done: $COMMAND"
