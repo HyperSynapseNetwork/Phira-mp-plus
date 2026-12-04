@@ -31,7 +31,7 @@ WebSocket 实时事件流。与 SSE 相同的事件内容，通过二进制 WebS
 
 插件通过 `sse.register_stream` 注册 SSE 事件流后，宿主自动创建对应路由。
 连接后推送 `ready` 事件，事件通过对应插件的 `on_api("sse:translate", ...)` 翻译后推送。
-插件返回 `null` 的事件会被跳过。`event_types` 为空时接收全部事件，否则宿主会先按事件类型过滤。内置房间事件名为 `create_room`、`update_room`、`join_room`、`leave_room`、`new_round`。插件启用或重载后新增的 SSE 端点即时生效。心跳每 15 秒。
+插件返回 `null` 的事件会被跳过。`event_types` 为空时接收全部事件，否则宿主会先按事件类型过滤。内置房间事件名为 `create_room`、`update_room`、`join_room`、`leave_room`、`start_round`。插件启用或重载后新增的 SSE 端点即时生效。心跳每 15 秒。
 
 示例：HSNPhira 插件注册了 `/api/rooms/listen`。
 
@@ -48,8 +48,7 @@ WASM 插件可在运行时通过 `http.register_route` 动态注册路由。路�
 
 ## 二、插件 API
 
-> 自动生成自 `wit/phira-plugin.wit`。请勿手动编辑。
-> 重新生成: `bash scripts/docgen.sh`（输出到 `docs/api/`）
+> 接口明细由 `scripts/docgen.sh` 生成到 `docs/api/`；本节是手写概览。
 
 ### 接口概览
 
@@ -1028,8 +1027,8 @@ PMP 通过 Unix Domain Socket 暴露全部管理能力给外部工具（PPB、We
 | `room.lock` | `{room_id, locked}` | 锁定/解锁 |
 | `room.cycle` | `{room_id, cycle}` | 轮换开关 |
 | `room.set_host` | `{room_id, host_id}` | 设置房主 |
-| `room.set_tournament` | `{room_id, tournament}` | 赛事模式房间（禁用默认交互，交 PPB 编排） |
-| `room.set_live` | `{room_id, live}` | 设置房间 live 状态（供 Panel/PPB 控制） |
+| `room.set_tournament` | `{room_id, tournament}` | 赛事模式房间（禁用默认交互，供 PPB 等外部编排集成使用） |
+| `room.set_live` | `{room_id, live}` | 设置房间 live 状态（供 Panel/PPB 等外部集成使用） |
 | `room.set_chart` | `{room_id, chart_id, chart_name?}` | 程序化选谱（chart_name 缺省时从 Phira API 拉取） |
 | `room.kick` | `{room_id, user_id, reason?}` | 踢人 |
 | `room.force_move` | `{room_id, user_id, monitor?}` | 强制移入 |

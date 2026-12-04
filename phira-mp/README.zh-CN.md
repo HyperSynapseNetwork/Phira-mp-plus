@@ -1,3 +1,5 @@
+> **历史/过渡说明**：本文件来自 vendored `phira-mp`，其中的 HSNPhira 监控代理配置仅用于旧部署迁移，不是 PMP 通用插件契约。
+
 # phira-mp
 
 `phira-mp` 是一个用 Rust 开发的项目。 以下是部署和运行该项目服务端的步骤。

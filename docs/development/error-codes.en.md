@@ -4,10 +4,11 @@
 
 | Code | Meaning | When |
 |------|---------|------|
-| `0` | Success | Normal exit |
-| `1` | Runtime error | Startup failure, config error |
-| `2` | Database error | PostgreSQL init failure |
-| `3` | Config validation error | Invalid server_config.yml |
+| `0` | Success | Normal shutdown |
+| `1` | Runtime error | Startup failure, PostgreSQL init failure, invalid config, incomplete persistence |
+| `2` | Usage error | Invalid CLI arguments |
+| `10` | Restart requested | Auto-update applied; supervisor should restart the binary |
+| `130` | Forced interrupt | Second SIGINT during shutdown |
 | `101` | Panic | Unrecoverable internal error |
 
 ## CLI Command Reference
@@ -42,8 +43,8 @@
 | `plugin enable <name>` | Enable a disabled plugin |
 | `plugin disable <name>` | Disable a plugin |
 | `plugin reload [name]` | Reload all or specific plugin |
-| `plugin remove <name>` | Unregister plugin (keep files) |
-| `plugin remove <name> -y` | Delete plugin files + extension data |
+| `plugin remove <name>` | Delete plugin files + extension data (prompts on a TTY) |
+| `plugin remove <name> -y` | Same, without prompting (OpenUDS/automation) |
 
 ### Runtime Diagnostics
 

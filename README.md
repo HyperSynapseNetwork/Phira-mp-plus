@@ -194,7 +194,7 @@ cli_enabled: true
 
 ```bash
 # database_url 留空时自动连接本地 PostgreSQL（Unix socket peer auth，无需密码）
-# 数据库不存在时自动创建
+# 需要预先创建数据库（PMP 不会自动建库）
 ./target/x86_64-unknown-linux-musl/release/phira-mp-plus-server
 
 # 指定自定义配置启动
@@ -205,7 +205,7 @@ PM_DATABASE_URL="postgres://user:pass@host:5432/phira_mp_plus" ./phira-mp-plus-s
 ```
 
 > [!NOTE]
-> **PostgreSQL 设置**：首次启动会自动创建 `phira_mp_plus` 数据库和所有表。如果自动建库失败，可以手动创建：
+> **PostgreSQL 设置**：请先创建 `phira_mp_plus` 数据库；PMP 启动后只执行迁移建表。
 >
 > ```bash
 > sudo -u postgres psql -c "CREATE DATABASE phira_mp_plus;"
@@ -275,7 +275,7 @@ Phira-mp-plus/
 │       ├── lib.rs                   #   模块导出
 │       ├── bin/
 │       │   └── pmp-admin.rs         #   独立管理工具 (backup/restore)
-│       ├── server/                  #   Server 模块 (9 子模块)
+│       ├── server/                  #   Server 模块 (11 子模块)
 │       │   ├── mod.rs               #    模块声明 + re-export
 │       │   ├── state.rs             #    PlusServerState/PlusServer 结构
 │       │   ├── init.rs              #    PlusServer::new 初始化
@@ -285,6 +285,8 @@ Phira-mp-plus/
 │       │   ├── query.rs             #    ServerStateQuery dispatch
 │       │   ├── snapshot.rs          #    RoomSnapshot / build_snapshot
 │       │   ├── rooms.rs             #    房间管理方法
+│       │   ├── recovery.rs          #    启动状态恢复
+│       │   ├── proxy_protocol.rs    #    PROXY protocol 支持
 │       │   ├── disconnect.rs        #    disconnect_banned_user
 │       ├── benchmark/               #   Benchmark 模块
 │       │   ├── mod.rs               #    模块入口
@@ -315,7 +317,7 @@ Phira-mp-plus/
 │       ├── room.rs                  #   房间广播接口 (Actor 已独占 members/monitors/live 状态)
 │       ├── backup.rs                #   备份与恢复 (仅 pmp-admin binary)
 │       ├── crypto.rs                #   HMAC 签名 (sha2)
-│       ├── plugin_tcp.rs            #   插件原始 TCP Actor
+│       ├── plugin_tcp/              #   插件原始 TCP Actor
 │       ├── play_history.rs          #   游玩历史
 │       ├── room_actor/              #   Room Actor 命令网关
 │       │   ├── mod.rs               #    RoomCommandGateway
@@ -333,12 +335,11 @@ Phira-mp-plus/
 │       │       ├── session.rs       #      Chat/Create/Join/Leave
 │       │       ├── settings.rs      #      SetHost/SetChart/SetEndpoint
 │       │       └── telemetry.rs     #      AddTouches/AddJudges/SetDisplayName
-│       ├── idle.rs                  #   空载模式
 │       ├── persistence/             #   持久化管道
 │       │   ├── mod.rs               #   模块入口
 │       │   ├── pipeline.rs          #   写入管道分发
-│       │   ├── wal.rs               #   Write-Ahead Log (A 类事件)
-│       │   ├── high_frequency.rs    #   高频写入 (Touch/Judge, 绕过 WAL, PostgreSQL COPY)
+│       │   ├── wal/                 #   Write-Ahead Log (A 类事件)
+│       │   ├── high_frequency/      #   高频写入 (Touch/Judge, 绕过 WAL, PostgreSQL COPY)
 │       │   ├── worker.rs            #   PersistenceWorker 主循环
 │       │   ├── stats.rs             #   写入统计 (含 per-type 细分)
 │       │   ├── message.rs           #   PersistenceEvent 枚举
@@ -364,7 +365,7 @@ Phira-mp-plus/
 │       │   └── websocket.rs         #    WebSocket handler
 │       ├── wasm_host.rs             #   WASM 运行时
 │       ├── wasm_host_helpers.rs     #   capability/config helpers
-│       ├── wit_host.rs              #   WIT host trait 实现
+│       ├── wit_host/                #   WIT host trait 实现
 │       ├── extensions.rs            #   扩展 KV 存储
 │       ├── ban.rs                   #   封禁系统
 │       ├── phira_client.rs          #   Phira HTTP RetryClient
