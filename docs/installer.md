@@ -126,6 +126,25 @@ sudo ./install.sh uninstall --purge --yes
 | INST-17 | 需在真实 systemd/Docker 发行版执行（CI `--self-test` 覆盖离线生命周期，真实 E2E 仍为外部门禁） |
 | INST-18 | 本文档给出安装→体检→升级→回滚→卸载闭环；`docs/deployment.md` 链接至此 |
 
+## 中国大陆网络提示
+
+安装器不内置第三方镜像（避免自动改写下载源、削弱校验信任）。网络受限时可用：
+
+```sh
+# 1) 走系统/终端代理（curl 自动遵循 HTTPS_PROXY）
+export HTTPS_PROXY=http://127.0.0.1:7890
+sudo -E ./install.sh install --version v1.2.3 ...
+
+# 2) 用 --version 跳过 GitHub API，只下载固定版本资产
+sudo ./install.sh install --version v1.2.3
+
+# 3) 完全离线：先自行下载并校验资产，再本地安装
+sudo ./install.sh install --local-binary /path/to/phira-mp-plus-server
+```
+
+若在代理/镜像层缓存了 Release 资产，请保证 `SHA256SUMS` 与二进制来自同一来源；
+安装器仍会做校验，签名/provenance 校验逻辑不因网络路径而放宽。
+
 ## 限制
 
 - 仅支持 Linux x86_64/aarch64；Windows 不提供安装器。
