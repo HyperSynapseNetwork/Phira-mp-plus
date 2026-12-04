@@ -15,6 +15,7 @@ http_port: 12347
 # HTTP/SSE 监听地址。默认 127.0.0.1（仅本机）；需要直接对外时显式改为
 # 0.0.0.0（或具体网卡地址），并配合 proxy_allow_cidr 与防火墙。
 # http_bind_address: "127.0.0.1"
+# cors_allow_origins: ["https://hns.example"]  # 浏览器跨域访问 API 时配置；默认同源
 
 # 可信转发头兼容监听端口。该端口读取 X-Forwarded-For；它不是 HAProxy PROXY protocol v1/v2。
 # 只能放在可信反向代理之后，禁止直接暴露给不可信客户端。设为 0 禁用。

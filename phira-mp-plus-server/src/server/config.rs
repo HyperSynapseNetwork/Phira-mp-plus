@@ -431,6 +431,11 @@ pub struct PlusConfig {
     /// Example: `"10.0.0.0/8,192.168.0.0/16"`
     #[serde(default)]
     pub proxy_allow_cidr: Option<String>,
+    /// Cross-origin origins allowed to call the HTTP API (scheme://host[:port]).
+    /// Empty means no cross-origin access; same-origin and non-browser clients
+    /// are unaffected.
+    #[serde(default)]
+    pub cors_allow_origins: Vec<String>,
     #[serde(default = "default_rate_limit")]
     pub connection_rate_limit: u32,
     #[serde(default = "default_rate_window")]
@@ -525,6 +530,7 @@ impl Default for PlusConfig {
             auto_update: AutoUpdateConfig::default(),
             trusted_forwarded_http_port: 0,
             proxy_allow_cidr: None,
+            cors_allow_origins: Vec::new(),
             ready_countdown_secs: default_ready_countdown_secs(),
             playing_timeout_offset_secs: default_playing_timeout_offset_secs(),
             room_creation_enabled: default_room_creation_enabled(),
@@ -583,6 +589,21 @@ impl PlusConfig {
 
     /// 启动时校验配置合法性。
     pub fn validate(&self) -> Result<(), AppError> {
+        for origin in &self.cors_allow_origins {
+            let parsed = reqwest::Url::parse(origin).map_err(|error| {
+                AppError::ConfigValidation(format!("invalid cors_allow_origins entry '{origin}': {error}"))
+            })?;
+            if !matches!(parsed.scheme(), "http" | "https")
+                || parsed.host_str().is_none()
+                || parsed.query().is_some()
+                || parsed.fragment().is_some()
+                || !matches!(parsed.path(), "" | "/")
+            {
+                return Err(AppError::ConfigValidation(format!(
+                    "cors_allow_origins entries must be origins like https://hns.example (got '{origin}')"
+                )));
+            }
+        }
         if self.port == 0 {
             return Err(AppError::ConfigValidation(format!(
                 "端口 {} 超出范围 (1-65535)",
@@ -1504,6 +1525,32 @@ mod tests {
             );
         }
         assert!(redacted.contains("****"), "secrets should be masked: {redacted}");
+    }
+
+    #[test]
+    fn cors_allow_origins_accept_only_origins() {
+        for good in ["https://hns.example", "http://127.0.0.1:3000"] {
+            let config = PlusConfig {
+                database_url: "postgres://localhost/db".to_string(),
+                cors_allow_origins: vec![good.to_string()],
+                ..Default::default()
+            };
+            assert!(config.validate().is_ok(), "{good} should be accepted");
+        }
+        for bad in [
+            "hns.example",
+            "https://hns.example/path",
+            "https://hns.example?x=1",
+            "*",
+            "file:///etc/passwd",
+        ] {
+            let config = PlusConfig {
+                database_url: "postgres://localhost/db".to_string(),
+                cors_allow_origins: vec![bad.to_string()],
+                ..Default::default()
+            };
+            assert!(config.validate().is_err(), "{bad} should be rejected");
+        }
     }
 
     #[test]
