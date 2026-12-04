@@ -3,7 +3,7 @@
 //! Plugins get handles; host manages raw TCP sockets. No TLS.
 //! (TLS was stripped because it was never production-ready.)
 //!
-//! # Per-connection mailbox (P0-E / P0-F / P0-G)
+//! # Per-connection mailbox
 //!
 //! Event delivery is routed through a **per-connection mailbox** instead of the
 //! old plugin-level high/normal shared queues with peek-lock-pop:
@@ -12,20 +12,20 @@
 //!   FIFO mailbox of its `conn_handle`.  `tcp:accept` carries `conn_handle`;
 //!   all other events carry `handle` — both are read by `extract_handle` so
 //!   accept/connect enter the same connection ordering as receive/error/
-//!   disconnect (P0-E).
+//!   disconnect.
 //! * a worker claims a ready handle, takes its per-connection serialization
 //!   lock and pops the *front* event, so same-connection events are strictly
 //!   ordered while different connections are processed concurrently (bounded
 //!   by `MAX_CONCURRENT_CALLBACKS`).
 //! * the mailbox is removed **only after** the `disconnect` callback
 //!   completes, so no residual receive can run concurrently with a disconnect
-//!   (P0-E).  A `Close` from the plugin also removes the mailbox.
+//!   A `Close` from the plugin also removes the mailbox.
 //! * byte/count accounting is guarded by a single queue-state mutex, making
-//!   budget reservation and rollback atomic (P0-G).
+//!   budget reservation and rollback atomic.
 //! * receive events are the droppable category; lifecycle events are admitted
 //!   by evicting normal receives.  A lifecycle event is never silently dropped
 //!   — when it cannot be admitted the caller gets `PushOutcome::Overflow`
-//!   and must close the connection (or resync the plugin) (P0-F).
+//!   and must close the connection (or resync the plugin).
 
 pub mod actor;
 pub mod quota;
@@ -37,7 +37,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::{Arc, Mutex};
 use tokio::sync::{mpsc, oneshot, Mutex as TokioMutex, Notify};
 
-// ── Resource limits (PMP25 P5) ──────────────────────────────────────
+// ── Resource limits ──────────────────────────────────────
 pub(crate) use quota::{
     MAX_CONNECTIONS_PER_PLUGIN, MAX_LISTENERS_PER_PLUGIN, MAX_PENDING_ACCEPTS_PER_LISTENER,
     MAX_PENDING_EVENTS_PER_PLUGIN,
@@ -154,7 +154,7 @@ fn is_lifecycle(event_type: &str) -> bool {
 /// Extract the connection handle that routes an event to its per-connection
 /// mailbox.  `tcp:accept` carries `conn_handle`; everything else carries
 /// `handle`.  Reading both is what lets accept/connect enter the same ordering
-/// as receive/error/disconnect (P0-E).
+/// as receive/error/disconnect.
 fn extract_handle(payload: &serde_json::Value) -> Option<u64> {
     payload
         .get("conn_handle")
@@ -164,7 +164,7 @@ fn extract_handle(payload: &serde_json::Value) -> Option<u64> {
 
 /// Result of a `PluginEventChannel::push` call.  Lets the actor close a
 /// connection (or resync the plugin) when a lifecycle event cannot be admitted
-/// instead of silently dropping it (P0-F).
+/// instead of silently dropping it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum PushOutcome {
     /// The event was queued (possibly merged into an existing receive).
@@ -185,7 +185,7 @@ pub(crate) struct QueuedEvent {
 /// Per-connection FIFO mailbox.
 pub(crate) struct ConnectionMailbox {
     /// Serializes callback delivery — only one worker may process events for
-    /// this connection at a time (P0-E single consumer).  The lock is
+    /// this connection at a time (single consumer). The lock is
     /// `Arc`-shared so a worker can hold it across the (async) plugin callback
     /// even though the mailbox itself lives inside the channel's queue state.
     pub(crate) lock: Arc<TokioMutex<()>>,
@@ -206,7 +206,7 @@ impl ConnectionMailbox {
 }
 
 /// Queue state guarded by a single mutex.  All byte/count accounting happens
-/// under this lock, making budget reservation and rollback atomic (P0-G).
+/// under this lock, making budget reservation and rollback atomic.
 struct ChannelState {
     /// handle → per-connection mailbox.
     mailboxes: HashMap<u64, ConnectionMailbox>,
@@ -239,7 +239,7 @@ impl ChannelState {
 ///
 /// A single `Mutex<ChannelState>` guards the mailbox map, the ready/active
 /// dispatch sets and the byte/count budgets, so a multi-connection push can
-/// never overshoot a cap (P0-G).  Per-connection callback serialization uses a
+/// never overshoot a cap. Per-connection callback serialization uses a
 /// tokio mutex so a worker can hold it across the (async) plugin callback.
 pub(crate) struct PluginEventChannel {
     state: Mutex<ChannelState>,
@@ -253,7 +253,7 @@ pub(crate) struct PluginEventChannel {
     dropped_receive: std::sync::atomic::AtomicU64,
     /// Bytes dropped because a byte budget was exceeded.
     dropped_bytes: std::sync::atomic::AtomicU64,
-    /// Lifecycle events that could not be admitted at all (P0-F overflow).
+    /// Lifecycle events that could not be admitted at all (overflow).
     lifecycle_overflow: std::sync::atomic::AtomicU64,
 }
 
@@ -288,27 +288,26 @@ impl PluginEventChannel {
 
     /// Push an event into the owning connection's mailbox.
     ///
-    /// Ordering guarantees (P0-E): events are appended to a per-connection
+    /// Ordering guarantees: events are appended to a per-connection
     /// FIFO in arrival order; the worker pops from the front, so
     /// accept/connect → receive chunks → error → disconnect is preserved for
     /// every connection regardless of event type.
     ///
     /// Budget guarantees:
     /// * the plugin-wide byte budget is reserved under the queue-state mutex,
-    ///   so concurrent pushes cannot overshoot it (P0-G);
+    ///   so concurrent pushes cannot overshoot it;
     /// * receive events are the droppable category; a lifecycle event is
     ///   admitted by evicting normal receives, and is never silently dropped —
     ///   if it cannot be admitted the caller receives `PushOutcome::Overflow`
-    ///   (P0-F);
     /// * a receive merge is only performed when the merged event stays within
     ///   the per-event raw-byte bound, the per-connection pending bound and the
-    ///   plugin total bound (P0-G).
+    ///   plugin total bound.
     pub fn push(&self, event_type: String, payload: serde_json::Value) -> PushOutcome {
         let incoming_bytes = event_payload_bytes(&event_type, &payload);
         let is_lifecycle = is_lifecycle(&event_type);
         let handle = extract_handle(&payload).unwrap_or(GLOBAL_HANDLE);
 
-        // P0-G: per-event raw bytes bound.  A single oversized event cannot be
+        // Per-event raw bytes bound. A single oversized event cannot be
         // admitted at all.  Lifecycle oversize means the connection must close.
         if incoming_bytes > crate::plugin_tcp::quota::MAX_EVENT_RAW_BYTES {
             self.bump_dropped(is_lifecycle, incoming_bytes);
@@ -328,7 +327,7 @@ impl PluginEventChannel {
 
         let mut state = self.state.lock().unwrap();
 
-        // P0-G: merge receive chunks into the newest same-connection receive
+        // Merge receive chunks into the newest same-connection receive
         // when the merged event respects every budget.
         if !is_lifecycle {
             if let Some(outcome) = try_merge_receive(&mut state, handle, &payload, incoming_bytes) {
@@ -338,7 +337,7 @@ impl PluginEventChannel {
             }
         }
 
-        // P0-G: merging can legitimately fail (the last event is full, is a
+        // Merging can legitimately fail (the last event is full, is a
         // different connection, ...).  The non-merge path must enforce the
         // same per-connection pending bound, otherwise one connection can
         // hoard the plugin-wide budget with many small receive events.
@@ -360,7 +359,7 @@ impl PluginEventChannel {
         let count_over = state.event_count >= self.max_len;
 
         if (byte_over || count_over) && !is_lifecycle {
-            // Receive events are the droppable category (P0-F).
+            // Receive events are the droppable category.
             drop(state);
             self.bump_dropped(false, incoming_bytes);
             return PushOutcome::Dropped;
@@ -368,7 +367,7 @@ impl PluginEventChannel {
 
         if byte_over || count_over {
             // Lifecycle event: make room by evicting normal receive events
-            // first (P0-F).  A lifecycle event is never silently dropped.
+            // first. A lifecycle event is never silently dropped.
             let need_bytes = state
                 .total_bytes
                 .saturating_add(incoming_bytes)
@@ -395,7 +394,7 @@ impl PluginEventChannel {
             }
         }
 
-        // P0-F: lifecycle events must also fit in the reserved lifecycle slice
+        // Lifecycle events must also fit in the reserved lifecycle slice
         // of the budget.  Breach means the plugin is not draining — overflow so
         // the caller force-closes the connection.
         if is_lifecycle {
@@ -489,7 +488,7 @@ impl PluginEventChannel {
 
     /// Remove a connection's mailbox, dropping any queued events and releasing
     /// its byte/count reservations.  Called AFTER the disconnect callback
-    /// completes (so no residual receive can run concurrently — P0-E) and when
+    /// completes (so no residual receive can run concurrently) and when
     /// the plugin closes the connection.
     pub fn remove_connection(&self, handle: u64) {
         let mut state = self.state.lock().unwrap();
@@ -551,9 +550,9 @@ impl PluginEventChannel {
 /// possible and the caller must push it as a new event.
 ///
 /// A merge is only performed when the merged event stays within:
-/// * `MAX_EVENT_RAW_BYTES` (per-event raw bound, P0-G);
-/// * `MAX_PENDING_EVENT_BYTES_PER_CONNECTION` (per-handle pending bound, P0-G);
-/// * `MAX_PENDING_EVENT_BYTES_PER_PLUGIN` (plugin total bound, P0-G).
+/// * `MAX_EVENT_RAW_BYTES` (per-event raw bound);
+/// * `MAX_PENDING_EVENT_BYTES_PER_CONNECTION` (per-handle pending bound);
+/// * `MAX_PENDING_EVENT_BYTES_PER_PLUGIN` (plugin total bound).
 fn try_merge_receive(
     state: &mut ChannelState,
     handle: u64,
@@ -602,7 +601,7 @@ fn try_merge_receive(
 /// at least `need_bytes` bytes and `need_count` events are freed.  Returns the
 /// amount actually freed.  Mailboxes currently claimed by a worker are skipped
 /// so a live callback is never disturbed.  This is what keeps lifecycle events
-/// admissible under a receive flood (P0-F).
+/// admissible under a receive flood.
 fn evict_receive_events(state: &mut ChannelState, need_bytes: usize, need_count: usize) -> (usize, usize) {
     let mut freed_bytes = 0usize;
     let mut freed_count = 0usize;
@@ -741,7 +740,7 @@ mod tests {
         }
         assert_eq!(ch.pending_count(), 4);
 
-        // A further receive is the droppable category (P0-F).
+        // A further receive is the droppable category.
         let (et, pl) = receive(5, vec![7]);
         assert_eq!(ch.push(et, pl), PushOutcome::Dropped);
         assert_eq!(ch.dropped_receive(), 1);
@@ -775,7 +774,7 @@ mod tests {
     #[test]
     fn concurrent_push_never_overshoots_event_cap() {
         // All budget accounting is guarded by a single queue-state mutex
-        // (P0-G), so concurrent pushes from many threads cannot overshoot.
+        // so concurrent pushes from many threads cannot overshoot.
         let ch = std::sync::Arc::new(PluginEventChannel::new(8));
         let mut handles = Vec::new();
         for t in 0..16u64 {
@@ -802,7 +801,7 @@ mod tests {
 
         // MAX_EVENT_RAW_BYTES/2 + MAX_EVENT_RAW_BYTES/2 + 32 → merging would
         // exceed MAX_EVENT_RAW_BYTES, so the second chunk must become its own
-        // event instead of a merged mega-event (P0-G).
+        // event instead of a merged mega-event.
         let big = vec![0u8; MAX_EVENT_RAW_BYTES / 2 + 16];
         let small = vec![0u8; MAX_EVENT_RAW_BYTES / 2 + 16];
         let (et, pl) = receive(h, big);
@@ -810,7 +809,7 @@ mod tests {
         let (et, pl) = receive(h, small);
         assert_eq!(ch.push(et, pl), PushOutcome::Accepted);
 
-        // Two separate receive events (not one merged mega-event) (P0-G).
+        // Two separate receive events (not one merged mega-event).
         assert_eq!(ch.pending_count(), 2);
         assert!(ch.pending_bytes() <= MAX_PENDING_EVENT_BYTES_PER_PLUGIN);
     }
@@ -823,7 +822,7 @@ mod tests {
         let (et, pl) = receive(1, vec![0u8; 4096]);
         assert_eq!(ch.push(et, pl), PushOutcome::Accepted);
         // Simulate the rest of the plugin's pending data sitting just under the
-        // 4 MiB cap (accounting is guarded by the same queue-state mutex, P0-G).
+        // 4 MiB cap (accounting is guarded by the same queue-state mutex).
         {
             let mut state = ch.state.lock().unwrap();
             state.total_bytes = MAX_PENDING_EVENT_BYTES_PER_PLUGIN - 1;
@@ -835,7 +834,7 @@ mod tests {
         assert_eq!(ch.dropped_receive(), 1);
 
         // A lifecycle event is admitted by evicting the normal receive, never
-        // silently dropped (P0-F).
+        // silently dropped.
         let (et, pl) = lifecycle("tcp:disconnect", 2);
         assert_eq!(ch.push(et, pl), PushOutcome::Accepted);
         assert_eq!(ch.lifecycle_overflow(), 0);

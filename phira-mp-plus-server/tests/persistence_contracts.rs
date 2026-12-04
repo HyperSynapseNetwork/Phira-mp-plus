@@ -84,14 +84,14 @@ fn user_disconnect_event_kind() {
     assert_eq!(event.kind(), "user_disconnect");
     assert!(event.summary().contains("user_id=98"));
     // The payload must carry the session generation identity used by the
-    // disconnect persistence SQL to gate on the current session (PMP41 P1).
+    // disconnect persistence SQL to gate on the current session.
     let payload = event.dead_letter_payload().expect("disconnect has payload");
     assert_eq!(payload.get("session_id").and_then(|v| v.as_str()), Some("sess-1"));
     assert_eq!(payload.get("server_instance_id").and_then(|v| v.as_str()), Some("inst-1"));
     assert_eq!(payload.get("occurred_at").and_then(|v| v.as_i64()), Some(1_000_000));
 }
 
-// ── Real PostgreSQL: JSONB batch shape (T165a) ────────────────────────
+// ── Real PostgreSQL: JSONB batch shape ────────────────────────
 
 #[tokio::test]
 async fn round_batch_jsonb_appends_and_legacy_objects_stay_readable() {

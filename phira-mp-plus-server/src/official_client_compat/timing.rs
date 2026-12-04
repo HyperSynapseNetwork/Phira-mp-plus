@@ -1,4 +1,4 @@
-//! Response timing compatibility with the official Phira client (P0-B/P0-C).
+//! Response timing compatibility with the official Phira client.
 //!
 //! The official client performs `send` before it installs the response
 //! callback, so an unnaturally fast PMP response can race the callback
@@ -50,7 +50,7 @@ impl CompatTiming {
     /// elapsed since `received_at`. No-op when the window already passed or the
     /// compat layer is disabled.
     ///
-    /// Superseded by [`Self::wait_until_minimum_bounded`] (PMP44 P0-D/P0-J);
+    /// Superseded by [`Self::wait_until_minimum_bounded`];
     /// retained for tests and future non-deadline callers.
     #[allow(dead_code)]
     pub(crate) async fn wait_until_minimum(&self, received_at: Instant) {
@@ -60,7 +60,7 @@ impl CompatTiming {
         }
     }
 
-    /// PMP44 P0-D/P0-J: bounded minimum-latency wait. When an absolute deadline
+    /// Bounded minimum-latency wait. When an absolute deadline
     /// is present, the wait is capped so it never extends past the deadline —
     /// the caller's subsequent flush is then bounded by the same deadline.
     /// No-op when the window already passed, the compat layer is disabled, or
@@ -187,7 +187,7 @@ mod tests {
 
     #[tokio::test]
     async fn bounded_wait_never_sleeps_past_deadline() {
-        // PMP44 P0-D: 最低响应时延等待必须被绝对预算截断——绝不睡过 deadline。
+        // 最低响应时延等待必须被绝对预算截断——绝不睡过 deadline。
         let timing = CompatTiming {
             official_phira_client: true,
             minimum_response_latency: Duration::from_millis(200),

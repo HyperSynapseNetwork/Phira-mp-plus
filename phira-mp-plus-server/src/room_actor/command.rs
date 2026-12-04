@@ -6,7 +6,7 @@ use crate::session::User;
 use std::sync::Arc;
 use tokio::sync::oneshot;
 
-/// Origin identity of the Session that issued a room command (PMP44 P0-C).
+/// Origin identity of the Session that issued a room command.
 /// Session-originated commands carry `Some((session_id, generation))`; the
 /// per-room actor re-validates this against the user's current binding at its
 /// commit point, so a reconnect during mailbox wait makes the command stale
@@ -30,12 +30,12 @@ pub(super) enum RoomCommandKind {
     StartRoom,
     CancelStart,
     HostStart,
-    /// PMP48: CLI `room ready`——进入准备阶段（WaitForReady，admin_started=false），
+    /// CLI `room ready`——进入准备阶段（WaitForReady，admin_started=false），
     /// 等待所有玩家 ready（或 ready_countdown 超时）。与 `StartRoom`（admin 强开）
     /// 不同：不跳过玩家准备检查，不立即开赛。
     EnterReadyPhase,
     SetChart,
-    /// PMP48: 写入/清空当前谱面时长（对局超时计算用）。
+    /// 写入/清空当前谱面时长（对局超时计算用）。
     SetChartDuration,
     /// 加入游玩中房间后注册进度通知订阅（每 30 秒推送一次，轮次结束清除）。
     RegisterProgress,
@@ -46,7 +46,7 @@ pub(super) enum RoomCommandKind {
     AddUser,
     RemoveUser,
     SetLive,
-    /// PMP45 P0-K: 设置房间 degraded 标志（Join 补偿失败后阻塞后续 Join，
+    /// 设置房间 degraded 标志（Join 补偿失败后阻塞后续 Join，
     /// 直到操作员 / 未来 reconcile 清空）。
     SetDegraded,
     /// 赛事模式房间（房间级配置）：开启后禁用 PMP 默认交互行为，交 PPB 编排。
@@ -56,9 +56,9 @@ pub(super) enum RoomCommandKind {
     SetDisplayName,
     TelemetryTouches,
     TelemetryJudges,
-    /// PMP45 P0-F: 原子认证快照。认证路径经 room mailbox 获取一致快照。
+    /// 原子认证快照。认证路径经 room mailbox 获取一致快照。
     BindAndSnapshot,
-    /// PMP45 P0-O: 内部响应后检查（`RemoveUser` 触发，fire-and-forget）。
+    /// 内部响应后检查（`RemoveUser` 触发，fire-and-forget）。
     CheckAllReady,
 }
 
@@ -109,10 +109,10 @@ pub(crate) enum RoomActorCommand {
         room_id: String,
         locked: bool,
         actor_user_id: i32,
-        /// Absolute actor deadline (P0-C/P0-G). The handler refuses the state
+        /// Absolute actor deadline. The handler refuses the state
         /// transition when the deadline has already passed.
         deadline: std::time::Instant,
-        /// PMP44 P0-C: origin Session (id + generation) that issued this
+        /// Origin Session (id + generation) that issued this
         /// command; re-validated at the commit point.
         origin: RoomOrigin,
         reply: oneshot::Sender<RoomCommandResult>,
@@ -121,9 +121,9 @@ pub(crate) enum RoomActorCommand {
         room_id: String,
         cycle: bool,
         actor_user_id: i32,
-        /// Absolute actor deadline (P0-C/P0-G).
+        /// Absolute actor deadline.
         deadline: std::time::Instant,
-        /// PMP44 P0-C: origin Session (id + generation).
+        /// Origin Session (id + generation).
         origin: RoomOrigin,
         reply: oneshot::Sender<RoomCommandResult>,
     },
@@ -156,7 +156,7 @@ pub(crate) enum RoomActorCommand {
         room_id: String,
         reply: oneshot::Sender<RoomCommandResult>,
     },
-    /// PMP48: 进入准备阶段（CLI `room ready`，admin_started=false）。非会话
+    /// 进入准备阶段（CLI `room ready`，admin_started=false）。非会话
     /// （CLI/admin）路径，无 deadline/origin——与 `StartRoom` 同类。
     EnterReadyPhase {
         room_id: String,
@@ -169,10 +169,10 @@ pub(crate) enum RoomActorCommand {
     HostStart {
         room_id: String,
         user_id: i32,
-        /// Absolute actor deadline (P0-C/P0-G). The handler refuses the state
+        /// Absolute actor deadline. The handler refuses the state
         /// transition when the deadline has already passed.
         deadline: std::time::Instant,
-        /// PMP44 P0-C: origin Session (id + generation).
+        /// Origin Session (id + generation).
         origin: RoomOrigin,
         reply: oneshot::Sender<RoomCommandResult>,
     },
@@ -181,14 +181,14 @@ pub(crate) enum RoomActorCommand {
         chart_id: i32,
         chart_name: String,
         actor_user_id: i32,
-        /// Absolute actor deadline (P0-C/P0-G). The handler refuses to mutate
+        /// Absolute actor deadline. The handler refuses to mutate
         /// the selected chart when the deadline has already passed.
         deadline: std::time::Instant,
-        /// PMP44 P0-C: origin Session (id + generation).
+        /// Origin Session (id + generation).
         origin: RoomOrigin,
         reply: oneshot::Sender<RoomCommandResult>,
     },
-    /// 写入/清空当前谱面时长（秒），供对局超时计算（PMP48：选谱解析、结算释放）。
+    /// 写入/清空当前谱面时长（秒），供对局超时计算（选谱解析、结算释放）。
     SetChartDuration {
         room_id: String,
         duration: Option<f64>,
@@ -207,19 +207,19 @@ pub(crate) enum RoomActorCommand {
     SetReady {
         room_id: String,
         user_id: i32,
-        /// Absolute actor deadline (P0-C/P0-G). The handler refuses to insert
+        /// Absolute actor deadline. The handler refuses to insert
         /// into `started` when the deadline has already passed.
         deadline: std::time::Instant,
-        /// PMP44 P0-C: origin Session (id + generation).
+        /// Origin Session (id + generation).
         origin: RoomOrigin,
         reply: oneshot::Sender<RoomCommandResult>,
     },
     CancelReady {
         room_id: String,
         user_id: i32,
-        /// Absolute actor deadline (P0-C/P0-G).
+        /// Absolute actor deadline.
         deadline: std::time::Instant,
-        /// PMP44 P0-C: origin Session (id + generation).
+        /// Origin Session (id + generation).
         origin: RoomOrigin,
         reply: oneshot::Sender<RoomCommandResult>,
     },
@@ -238,20 +238,20 @@ pub(crate) enum RoomActorCommand {
         full_combo: bool,
         std: f32,
         std_score: f32,
-        /// Absolute actor deadline (P0-C/P0-G). The handler refuses to insert
+        /// Absolute actor deadline. The handler refuses to insert
         /// into `results` when the deadline has already passed.
         deadline: std::time::Instant,
-        /// PMP44 P0-C: origin Session (id + generation).
+        /// Origin Session (id + generation).
         origin: RoomOrigin,
         reply: oneshot::Sender<RoomCommandResult>,
     },
     AbortRound {
         room_id: String,
         user_id: i32,
-        /// Absolute actor deadline (P0-C/P0-G). The handler refuses to insert
+        /// Absolute actor deadline. The handler refuses to insert
         /// into `aborted` when the deadline has already passed.
         deadline: std::time::Instant,
-        /// PMP44 P0-C: origin Session (id + generation).
+        /// Origin Session (id + generation).
         origin: RoomOrigin,
         reply: oneshot::Sender<RoomCommandResult>,
     },
@@ -280,20 +280,20 @@ pub(crate) enum RoomActorCommand {
         /// internal recovery paths that have no live session.
         connection: Option<Arc<User>>,
         monitor: bool,
-        /// Absolute actor deadline (P0-C/P0-G). The handler refuses to add the
+        /// Absolute actor deadline. The handler refuses to add the
         /// user when the deadline has already passed.
         deadline: std::time::Instant,
-        /// PMP44 P0-C: origin Session (id + generation).
+        /// Origin Session (id + generation).
         origin: RoomOrigin,
         reply: oneshot::Sender<RoomCommandResult>,
     },
     RemoveUser {
         room_id: String,
         user_id: i32,
-        /// Absolute actor deadline (P0-C/P0-G). The handler refuses to remove
+        /// Absolute actor deadline. The handler refuses to remove
         /// the user when the deadline has already passed.
         deadline: std::time::Instant,
-        /// PMP44 P0-C: origin Session (id + generation).
+        /// Origin Session (id + generation).
         origin: RoomOrigin,
         reply: oneshot::Sender<RoomCommandResult>,
     },
@@ -302,7 +302,7 @@ pub(crate) enum RoomActorCommand {
         live: bool,
         reply: oneshot::Sender<RoomCommandResult>,
     },
-    /// PMP45 P0-K: 设置房间 degraded 标志。Join 补偿失败后置 true 阻塞后续
+    /// 设置房间 degraded 标志。Join 补偿失败后置 true 阻塞后续
     /// Join；操作员 / 未来 reconcile 可置 false 恢复。
     SetDegraded {
         room_id: String,
@@ -342,17 +342,17 @@ pub(crate) enum RoomActorCommand {
         persistent_empty: bool,
         reply: oneshot::Sender<RoomCommandResult>,
     },
-    /// PMP45 P0-F: 原子认证快照。Room Actor 在自身的排序点一次性捕获
+    /// 原子认证快照。Room Actor 在自身的排序点一次性捕获
     /// `ClientRoomState`（state / members / display_names 全部来自
     /// `actor_state`），并返回网关 command_seq 作为 cutover token。认证路径
-    /// 用它作为快照切换对齐点（P0-G 之后 cutover 只剔除 `SnapshotCovered`
+    /// 用它作为快照切换对齐点（快照切换后 cutover 只剔除 `SnapshotCovered`
     /// 事件）。
     BindAndSnapshot {
         room_id: String,
         user_id: i32,
         reply: oneshot::Sender<RoomCommandResult>,
     },
-    /// PMP45 P0-O: 内部响应后命令——在 Actor 排序点执行 `check_all_ready`。
+    /// 内部响应后命令——在 Actor 排序点执行 `check_all_ready`。
     /// fire-and-forget：发起方丢弃 reply 接收端，无客户端等待该回复。
     ///
     /// 暂未构造（RemoveUser 当前同步执行 check_all_ready 以避免 E0391 类型

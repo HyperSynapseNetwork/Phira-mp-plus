@@ -67,12 +67,12 @@ pub struct HighFrequencyConfig {
     pub max_batch_size: usize,
     pub flush_interval_ms: u64,
     pub max_retries: u32,
-    // ── Overflow queue (审计 P2) ──────────────────────────────────
+    // ── Overflow queue ──────────────────────────────────
     /// Capacity of the overflow queue (0 = disabled).
     pub overflow_capacity: usize,
     /// Max age of an overflow item in milliseconds before it is dropped.
     pub overflow_max_age_ms: u64,
-    // ── Retry (审计 P1) ──────────────────────────────────────────
+    // ── Retry ──────────────────────────────────────────
     /// Maximum total time in milliseconds to spend retrying a failed batch
     /// before giving up (in addition to the first attempt). 0 = no limit.
     pub retry_max_age_ms: u64,
@@ -299,7 +299,7 @@ pub struct HighFrequencyStats {
     pub retrying: AtomicU64,
     /// Timestamp (unix millis) of the oldest unflushed batch item, or 0 if none pending.
     pub oldest_batch_at: AtomicU64,
-    // ── Point-level metrics (审计 P2) ──────────────────────────────
+    // ── Point-level metrics ──────────────────────────────
     /// Total touch/point count received across all items.
     pub received_points: AtomicU64,
     /// Total touch/point count committed to the database.
@@ -310,7 +310,7 @@ pub struct HighFrequencyStats {
     pub queue_full_count: AtomicU64,
     /// Millisecond timestamp when the database last returned an error, or 0.
     pub last_database_error_at: AtomicU64,
-    // ── Sequence counters (审计 P3) ────────────────────────────────
+    // ── Sequence counters ────────────────────────────────
     /// Monotonic admission sequence number (incremented per accepted item).
     pub admission_sequence: AtomicU64,
     /// Highest admission sequence assigned so far (0 = none assigned yet).
@@ -408,13 +408,13 @@ pub struct HighFrequencyStatsSnapshot {
     pub dropped: u64,
     pub retrying: u64,
     pub oldest_batch_at: u64,
-    // ── Point-level metrics (审计 P2) ──────────────────────────────
+    // ── Point-level metrics ──────────────────────────────
     pub received_points: u64,
     pub committed_points: u64,
     pub dropped_points: u64,
     pub queue_full_count: u64,
     pub last_database_error_at: u64,
-    // ── Sequence counters (审计 P3) ────────────────────────────────
+    // ── Sequence counters ────────────────────────────────
     pub admission_sequence: u64,
     pub last_accepted_sequence: u64,
     pub committed_sequence: u64,

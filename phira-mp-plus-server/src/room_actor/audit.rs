@@ -34,7 +34,7 @@ impl RoomCommandGateway {
             mailbox_registry_miss: self.mailbox_registry_miss.load(Ordering::Relaxed),
             recent_commands,
             phase: if mailbox_enabled { "per_room_mailbox_strict" } else { "mailbox_not_started" }.to_string(),
-            note: "legacy retry/fallback counters removed in PMP25".to_string(),
+            note: "legacy retry/fallback counters removed".to_string(),
         }
     }
 

@@ -14,7 +14,7 @@ sudo ./install.sh rollback        # 升级失败/手动回滚
 sudo ./install.sh uninstall       # 默认保留 data/config
 ```
 
-选项、退出码、INST-01..18 验收对照与安全说明见
+选项、退出码、安装器验收对照与安全说明见
 [installer.md](installer.md)。以下章节描述手工/容器/发行版部署。
 
 ## 一、环境配置

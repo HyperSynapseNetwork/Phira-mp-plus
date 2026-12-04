@@ -80,7 +80,7 @@ database_url: ""
 #       failure_threshold: 8
 #       open_duration_ms: 20000
 
-# ---- 官方客户端兼容（PMP42） ----
+# ---- 官方客户端兼容 ----
 
 # 官方 Phira 客户端为不可变兼容目标。PMP 必须复现官方 phira-mp 的可观察行为。
 compatibility:
@@ -93,7 +93,7 @@ compatibility:
   # 单条普通客户端命令的总业务 deadline（毫秒），覆盖 mailbox 发送与 reply
   # 两个阶段。必须明显小于官方客户端约 7 秒的固定等待。
   session_command_deadline_ms: 4500
-  # PMP45 P0-I: 权威提交后保留的响应/发送/flush 预算（毫秒）。总命令 deadline
+  # 权威提交后保留的响应/发送/flush 预算（毫秒）。总命令 deadline
   # 拆分为 commit budget（= 总预算 - 本值）与 response budget（= 本值）。
   # authoritative 提交必须在 commit deadline 前完成，留下本值时间用于最小响应
   # 时延与 flush——避免「服务端已提交、客户端已超时」。范围 200..=2500ms，
@@ -102,7 +102,7 @@ compatibility:
   # 认证绝对预算（毫秒）。认证流程（Phira API + 重试 + 退避 + WAL admission +
   # 最低响应时延 + 响应 flush）共用该预算，必须早于官方客户端约 7 秒 deadline。
   auth_deadline_ms: 5000
-  # PMP44 P0-G: 出站认证屏障（SessionOutboundGate）缓冲上限。认证握手期间
+  # 出站认证屏障（SessionOutboundGate）缓冲上限。认证握手期间
   # 房间广播进入该缓冲；超过上限丢弃高频事件（或按 drop-oldest 策略处理）。
   gate_max_pending_events: 256
   gate_max_pending_bytes: 1048576

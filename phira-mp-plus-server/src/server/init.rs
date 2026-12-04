@@ -79,7 +79,7 @@ impl PlusServer {
         let _ = crate::internal_hooks::DB.set(db_manager.clone());
         // Register this server instance in mp_server_instances so crash
         // recovery can accrue playtime only up to this instance's last known
-        // alive time (P0-H).
+        // alive time.
         {
             let now = crate::db::now_ms();
             if let Err(e) = db_manager
@@ -143,7 +143,7 @@ impl PlusServer {
             ),
         );
         let room_commands = Arc::new(crate::room_actor::RoomCommandGateway::new());
-        // PMP25: Start PluginTcpActor for plugin TCP capabilities
+        // Start PluginTcpActor for plugin TCP capabilities
         let (plugin_tcp_tx, plugin_tcp_rx) = mpsc::channel::<crate::plugin_tcp::PluginTcpCommand>(256);
         {
             let mut actor = crate::plugin_tcp::PluginTcpActor::new(plugin_tcp_rx);

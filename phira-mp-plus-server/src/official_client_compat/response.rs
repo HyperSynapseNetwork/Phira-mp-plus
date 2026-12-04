@@ -1,4 +1,4 @@
-//! Official response contract mapping (P0-A).
+//! Official response contract mapping.
 //!
 //! The official Phira client installs a single response callback per request
 //! command and waits roughly 7 seconds. PMP must therefore answer every
@@ -199,7 +199,7 @@ mod tests {
         assert!(resp.is_none());
     }
 
-    // ── P1 protocol gate: lock the official enum discriminants ─────────────
+    // ── protocol gate: lock the official enum discriminants ─────────────
     // The BinaryData macro serializes enum discriminants by declaration order.
     // These tests pin that order so an accidental insertion/reorder is caught.
     use std::sync::Arc;

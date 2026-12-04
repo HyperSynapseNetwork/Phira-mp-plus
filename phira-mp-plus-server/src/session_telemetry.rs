@@ -241,7 +241,7 @@ pub(crate) async fn handle_touches(user: Arc<User>, room: Arc<Room>, frames: Arc
     }
 
     if should_broadcast_monitor_telemetry(has_active_monitors) {
-        // 审计 P1-A: use bounded broadcast channel with try_send.
+        // Use bounded broadcast channel with try_send.
         // If the channel is full the oldest telemetry frame is dropped,
         // ensuring slow monitors never block the game hot path.
         if let Some(server) = room.server.upgrade() {
@@ -317,7 +317,7 @@ pub(crate) async fn handle_judges(user: Arc<User>, room: Arc<Room>, judges: Arc<
     }
 
     if should_broadcast_monitor_telemetry(has_active_monitors) {
-        // 审计 P1-A: use bounded broadcast channel with try_send.
+        // Use bounded broadcast channel with try_send.
         if let Some(server) = room.server.upgrade() {
             if let Some(tx) = server.room_commands.monitor_telemetry_sender(&room.id.to_string()) {
                 let _ = tx.send(ServerCommand::Judges {

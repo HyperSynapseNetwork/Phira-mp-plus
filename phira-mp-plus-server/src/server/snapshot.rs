@@ -146,7 +146,7 @@ pub(super) fn build_snapshot(
     let actor_chart = actor_snap.as_ref().and_then(|s| s.chart);
     let actor_chart_name = actor_snap.as_ref().and_then(|s| s.chart_name.clone());
     let actor_round_id = actor_snap.as_ref().and_then(|s| s.round_id.map(|id| id.to_string()));
-    // Use actor snapshot's authoritative fields (P1-B fix): ready_set from
+    // Use actor snapshot's authoritative fields: ready_set from
     // WaitForReady, and results_keys/aborted_users/playing_users from Playing.
     let actor_ready_set = actor_snap.as_ref().and_then(|s| s.ready_set.clone());
     let actor_results_keys = actor_snap.as_ref().map(|s| s.results_keys.clone()).unwrap_or_default();

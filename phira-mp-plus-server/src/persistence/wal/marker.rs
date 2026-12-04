@@ -17,8 +17,7 @@ impl PersistenceWal {
     /// The first-boot marker is written CLEAN (no WAL yet).  It only becomes
     /// active after the first admission (mark_marker_active).  This prevents a
     /// run that never persists any event from leaving an active marker with no
-    /// WAL file — which the next boot would misread as accidental deletion
-    /// (PMP37 P0-A).
+    /// WAL file — which the next boot would misread as accidental deletion.
     pub(crate) async fn write_instance_marker(&self) -> Result<(), String> {
         let marker_path = self.path.with_extension("wal.instance");
         if marker_path.exists() {
@@ -34,7 +33,7 @@ impl PersistenceWal {
     /// `max_sequence` is the highest assigned sequence, persisted so a
     /// subsequent boot can restore the counter to at least this high-water
     /// mark — even when the WAL has been compacted and no longer contains the
-    /// historical high sequences (P1: sequence numbers must not regress across
+    /// historical high sequences (sequence numbers must not regress across
     /// restarts).
     pub(crate) async fn write_marker_inner(
         &self,
@@ -52,7 +51,7 @@ impl PersistenceWal {
             "clean": clean,
             "max_sequence": max_sequence,
         });
-        // Atomic + durable write (P0-E): write to a temp sibling, fsync, then
+        // Atomic + durable write: write to a temp sibling, fsync, then
         // atomically rename over the marker, then fsync the parent directory.
         // A crash mid-write leaves the OLD marker intact (never a torn file).
         use tokio::io::AsyncWriteExt;
@@ -83,7 +82,7 @@ impl PersistenceWal {
             tokio::fs::rename(&tmp_path, marker_path)
                 .await
                 .map_err(|e| format!("rename instance marker {} -> {}: {e}", tmp_path.display(), marker_path.display()))?;
-            // Parent fsync failures are propagated (P1).
+            // Parent fsync failures are propagated.
             if let Some(parent) = marker_path.parent().filter(|p| !p.as_os_str().is_empty()) {
                 let dir = tokio::fs::File::open(parent)
                     .await
@@ -138,7 +137,7 @@ impl PersistenceWal {
     /// Update the marker to active state (WAL intentionally exists).
     /// Called after admission when the marker was previously clean or missing.
     ///
-    /// P0-D: the marker must exist once the WAL holds durable data.  A runtime
+    /// The marker must exist once the WAL holds durable data. A runtime
     /// missing marker (manual deletion, partial directory loss, mount failure)
     /// is abnormal and is recreated ACTIVE with the current high-water
     /// sequence inside the io_gate (the caller `admit` holds it).  Recreation
@@ -146,7 +145,7 @@ impl PersistenceWal {
     ///
     /// An already-ACTIVE marker is verified (parsed) and the MARKER degraded
     /// reason is cleared, self-healing the case where a rename succeeded but
-    /// the parent fsync failed (audit §9 P0-05).
+    /// the parent fsync failed.
     pub(crate) async fn mark_marker_active(&self) -> Result<(), String> {
         let marker_path = self.path.with_extension("wal.instance");
         let marker_exists = tokio::fs::try_exists(&marker_path)
@@ -187,7 +186,7 @@ impl PersistenceWal {
                         let r = self.write_marker_inner(&marker_path, false, old_max).await;
                         if r.is_ok() {
                             // Marker successfully rewritten active — clear the
-                            // marker degraded reason (P1).
+                            // marker degraded reason.
                             self.clear_marker_degraded();
                         }
                         return r;
@@ -241,8 +240,7 @@ impl PersistenceWal {
                 // Compact-to-zero removed the WAL and left the marker clean.
                 // KEEP it clean — the marker only becomes active after the
                 // first new admission succeeds; eagerly rewriting clean→active
-                // would make two idle restarts look like accidental deletion
-                // (PMP36 P0-03).
+                // would make two idle restarts look like accidental deletion.
                 return Ok(());
             }
             // Also accept markers created before the "clean" field existed
@@ -257,7 +255,7 @@ impl PersistenceWal {
             .map_err(|e| format!("stat WAL: {e}"))?;
         if metadata.len() == 0 {
             if is_clean {
-                // P1 (§17/§24): a CLEAN marker + empty WAL is equivalent to
+                // A CLEAN marker + empty WAL is equivalent to
                 // "no WAL".  This can happen when the first admission fails
                 // and rolls back to length 0, leaving an empty file behind
                 // after an unclean exit (no compact ran).  Delete the empty

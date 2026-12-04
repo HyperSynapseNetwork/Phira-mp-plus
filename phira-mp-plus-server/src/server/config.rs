@@ -117,7 +117,7 @@ pub struct RuntimeConfig {
     /// Maximum time to wait for the persistence WAL to replay + drain during
     /// startup recovery.  Must comfortably exceed the persistence pipeline's
     /// own retry budget so a transient DB fault can self-heal instead of
-    /// failing startup (PMP37 P0-C).
+    /// failing startup.
     #[serde(default = "default_startup_recovery_timeout_secs")]
     pub startup_recovery_timeout_secs: u64,
 }
@@ -211,7 +211,7 @@ pub enum ConfigProfile {
     Production,
 }
 
-/// 官方 Phira 客户端兼容参数（PMP42 P0-B/P0-C）。
+/// 官方 Phira 客户端兼容参数。
 ///
 /// 官方 Phira 客户端是不可修改的兼容目标。PMP 必须复现官方 `phira-mp` 的
 /// 可观察响应时序：
@@ -231,12 +231,12 @@ pub struct CompatibilityConfig {
     /// reply 两个阶段。必须明显小于官方客户端约 7 秒的固定等待。
     #[serde(default = "default_session_command_deadline_ms")]
     pub session_command_deadline_ms: u64,
-    /// PMP45 P0-I: 权威提交后保留的响应/发送/flush 预算（毫秒）。总
+    /// 权威提交后保留的响应/发送/flush 预算（毫秒）。总
     /// `session_command_deadline_ms` 拆分为 commit budget（= 总预算 - 本值）
     /// 与 response budget（= 本值）。authoritative 提交（RoomActor 提交 /
     /// user.room 变更 / WAL 写入 / 官方广播）必须在 commit deadline 前完成，
     /// 留下至少本值的时间用于最小响应时延与响应 flush——避免「服务端已提交、
-    /// 客户端已超时」（audit §17/P0-I）。默认 1000ms，范围 200..=2500ms，
+    /// 客户端已超时」。默认 1000ms，范围 200..=2500ms，
     /// 且必须严格小于 `session_command_deadline_ms`。
     #[serde(default = "default_commit_response_reserve_ms")]
     pub commit_response_reserve_ms: u64,
@@ -259,7 +259,7 @@ pub struct CompatibilityConfig {
     /// ProtocolHack 补偿消息延迟（毫秒）。`None` 时回退到
     /// `minimum_response_latency_ms`（默认 0ms）；设为 `Some(0)` 可做差分测试
     /// （与官方/无补偿时序对比）。补偿消息在官方响应 flush 之后调度，
-    /// 不阻塞 Room Actor（PMP42 P1 ProtocolHack）。
+    /// 不阻塞 Room Actor（ProtocolHack）。
     #[serde(default)]
     pub protocol_hack_delay_ms: Option<u64>,
 }
@@ -470,7 +470,7 @@ pub struct PlusConfig {
     /// OpenUDS (Unix Domain Socket) API configuration.
     #[serde(default)]
     pub openuds: OpenUdsConfig,
-    /// 官方 Phira 客户端兼容参数（PMP42 P0-B/P0-C）。
+    /// 官方 Phira 客户端兼容参数。
     #[serde(default)]
     pub compatibility: CompatibilityConfig,
     /// 自动更新配置。
@@ -767,16 +767,16 @@ impl PlusConfig {
                     .into(),
             ));
         }
-        // PMP45 P0-I: 提交后响应预算范围校验。该值把总命令 deadline 拆分为
+        // 提交后响应预算范围校验。该值把总命令 deadline 拆分为
         // commit budget 与 response budget，必须保证权威提交后仍留有足够
-        // 响应/flush 时间（audit §17）。
+        // 响应/flush 时间。
         if !(200..=2500).contains(&self.compatibility.commit_response_reserve_ms) {
             return Err(AppError::ConfigValidation(
                 "compatibility.commit_response_reserve_ms 必须在 200..=2500ms 范围内".into(),
             ));
         }
-        // PMP45 P0-I 跨字段校验：reserve 必须严格小于总命令 deadline。否则
-        // commit deadline 落在接收点之前，命令永远无法提交（P0-I 拆分失效）。
+        // 跨字段校验：reserve 必须严格小于总命令 deadline。否则
+        // commit deadline 落在接收点之前，命令永远无法提交（拆分失效）。
         if self.compatibility.commit_response_reserve_ms
             >= self.compatibility.session_command_deadline_ms
         {
@@ -786,7 +786,7 @@ impl PlusConfig {
             ));
         }
         // 认证绝对预算必须早于官方客户端约 7 秒 deadline，同时给 Phira API
-        // 重试/退避留出合理空间（PMP44 P0-D）。
+        // 重试/退避留出合理空间。
         if !(1000..=6500).contains(&self.compatibility.auth_deadline_ms) {
             return Err(AppError::ConfigValidation(
                 "compatibility.auth_deadline_ms 必须在 1000..=6500ms 范围内（需早于官方客户端约 7 秒 deadline）"
@@ -819,7 +819,7 @@ impl PlusConfig {
         // 官方客户端（phira-mp-client）rcall 在 send 后本地注册回调（微秒级），
         // 远快于网络响应往返，min_latency=0 无回调安装竞态。
 
-        // PMP44 P0-G: 出站认证屏障缓冲与超时上限校验。数量/字节上限用于
+        // 出站认证屏障缓冲与超时上限校验。数量/字节上限用于
         // 防止慢认证连接造成无界内存增长；持续时间上限用于 fail-closed
         // 强制关闭认证。
         if !(64..=4096).contains(&self.compatibility.gate_max_pending_events) {
@@ -1269,15 +1269,15 @@ mod tests {
         assert!(config.compatibility.official_phira_client);
         assert_eq!(config.compatibility.minimum_response_latency_ms, 0);
         assert_eq!(config.compatibility.session_command_deadline_ms, 4500);
-        // PMP45 P0-I: 提交后响应预算默认 1000ms（总 deadline 拆分为 3500ms
+        // 提交后响应预算默认 1000ms（总 deadline 拆分为 3500ms
         // commit budget + 1000ms response budget）。
         assert_eq!(config.compatibility.commit_response_reserve_ms, 1000);
-        // PMP44 P0-D: 认证绝对预算默认 5000ms，必须早于官方客户端约 7 秒 deadline。
+        // 认证绝对预算默认 5000ms，必须早于官方客户端约 7 秒 deadline。
         assert_eq!(config.compatibility.auth_deadline_ms, 5000);
         // ProtocolHack 默认回退到 minimum_response_latency_ms（0ms），
         // 可显式设为 0 做差分测试。
         assert_eq!(config.compatibility.protocol_hack_delay_ms, None);
-        // PMP44 P0-G: 认证屏障默认上限——256 事件 / 1 MiB / 8000ms。
+        // 认证屏障默认上限——256 事件 / 1 MiB / 8000ms。
         assert_eq!(config.compatibility.gate_max_pending_events, 256);
         assert_eq!(config.compatibility.gate_max_pending_bytes, 1_048_576);
         assert_eq!(config.compatibility.gate_max_auth_duration_ms, 8000);
@@ -1328,7 +1328,7 @@ mod tests {
             ..Default::default()
         };
         assert!(config.validate().is_err());
-        // PMP45 P0-I 跨字段：reserve 大于等于总命令 deadline 时 commit deadline
+        // 跨字段：reserve 大于等于总命令 deadline 时 commit deadline
         // 落在接收点之前，命令永远无法提交——必须校验失败。
         let config = PlusConfig {
             compatibility: crate::CompatibilityConfig {
@@ -1420,7 +1420,7 @@ mod tests {
 
     #[test]
     fn official_compat_rejects_zero_min_latency_unless_hack_zero() {
-        // PMP44 P1 §33: 默认配置（补全 database_url 以满足前置校验）必须通过。
+        // 默认配置（补全 database_url 以满足前置校验）必须通过。
         let config = PlusConfig {
             database_url: "postgres://localhost/db".to_string(),
             ..Default::default()

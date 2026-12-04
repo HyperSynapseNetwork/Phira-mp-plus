@@ -30,12 +30,12 @@ use tokio::{
 use tracing::{debug, error, info, warn};
 use uuid::Uuid;
 
-/// Deliver a dispatch response honoring the P0-B minimum-latency window (the
-/// caller waits for that separately) and the P0-E critical flush.  Returns
+/// Deliver a dispatch response honoring the minimum-latency window (the
+/// caller waits for that separately) and the critical flush. Returns
 /// `true` when the packet entered the outbound send queue.  A critical flush
 /// failure closes the transport and enters the existing lost-connection path.
 ///
-/// PMP44 P0-J: when an absolute `deadline` is present, the critical flush is
+/// When an absolute `deadline` is present, the critical flush is
 /// bounded by the remaining budget — a flush that outlives the deadline is
 /// treated as a send failure (mark panicked, close transport).
 async fn send_dispatch_response(
@@ -50,8 +50,8 @@ async fn send_dispatch_response(
 ) -> bool {
     let result = if critical {
         let (flush_tx, flush_rx) = oneshot::channel();
-        // PMP44 P0-I: 临界响应经出站队列送写，与认证帧/缓冲事件/补偿共享
-        // 同一 FIFO；oneshot 回传 flush 结果以保留 P0-E/P0-J 语义。
+        // 临界响应经出站队列送写，与认证帧/缓冲事件/补偿共享
+        // 同一 FIFO；oneshot 回传 flush 结果以保留该语义。
         let send_fut = async {
             outbound_tx
                 .send(OutboundItem::Critical(resp, flush_tx))
@@ -121,7 +121,7 @@ enum AuthenticationOutcome {
     Rejected,
 }
 
-/// PMP44 P0-E: 认证阶段。只有进入 `Active` 后，该 Session 才算正式成为
+/// 认证阶段。只有进入 `Active` 后，该 Session 才算正式成为
 /// User 的当前 Session；之前任何一步失败都必须撤销绑定与注册，不得留下
 /// 半认证 Session。
 ///
@@ -137,7 +137,7 @@ enum AuthPhase {
     Active,
 }
 
-/// PMP44 P0-E: 认证闭包回传的中间状态。`accepted` 为 `None` 表示认证被
+/// 认证闭包回传的中间状态。`accepted` 为 `None` 表示认证被
 /// 主动拒绝（封禁/远端失败/token 无效），Session 从未构造，无需回滚注册。
 struct AuthResolved {
     accepted: Option<AuthAcceptedState>,
@@ -151,10 +151,10 @@ struct AuthAcceptedState {
     /// 守卫移除）。
     newly_created: bool,
     /// reconnect 时被取代的旧 Session；其关闭推迟到新会话达到
-    /// `AuthPhase::Active` 之后（PMP45 P0-D/P0-C 两阶段交接），此前任何一步
+    /// `AuthPhase::Active` 之后（两阶段交接），此前任何一步
     /// 失败旧连接仍完整可回滚。
     previous_session: Option<Arc<Session>>,
-    /// PMP46 Blocker 1: 旧 Session 被取代前的绑定代际（`previous_session`
+    /// 旧 Session 被取代前的绑定代际（`previous_session`
     /// 认证时的 `bound_generation`）。失败重连回滚时用于把 User 绑定精确恢复
     /// 为 (previous_session, previous_generation)，使旧连接的 origin 判定重新
     /// 成立。仅 reconnect 路径为 `Some`，新用户路径为 `None`。
@@ -164,7 +164,7 @@ struct AuthAcceptedState {
     previous_was_dangling: bool,
 }
 
-/// PMP44 P0-E: 认证回滚判定（纯逻辑，供单测）。成功路径为
+/// 认证回滚判定（纯逻辑，供单测）。成功路径为
 /// Authenticating --flush 成功--> ResponseFlushed --gate 成功--> Active。
 /// 在 `phase` 处若下一步失败则必须回滚；只有 `ResponseFlushed` 之后才允许
 /// 不再回滚（Authenticate(Ok) 已到达客户端）。WAL 异步后移后不再依赖
@@ -177,12 +177,12 @@ fn should_rollback_auth(phase: AuthPhase, flush_ok: bool) -> bool {
     }
 }
 
-/// PMP46 Blocker 1: 失败重连回滚是否应恢复旧绑定（纯逻辑，供单测）。
+/// 失败重连回滚是否应恢复旧绑定（纯逻辑，供单测）。
 /// 仅当本次失败认证确实是当前绑定（`clear_session_if_matches` 成功，证明
 /// 无更新的 C 已接管）且存在可恢复的旧绑定（A + previous_generation）时
 /// 才恢复 A；否则让胜出的 C 保持当前绑定，绝不覆盖更年轻的绑定。
 ///
-/// 生产路径已被 PMP47 `replace_binding_if_matches` 的原子语义取代（单一写锁内
+/// 生产路径已被 `replace_binding_if_matches` 的原子语义取代（单一写锁内
 /// 完成检查与替换）；保留此纯函数仅供单测固定「B 是当前且 A 存在才恢复」的
 /// 判定语义。
 #[allow(dead_code)]
@@ -190,22 +190,22 @@ fn should_restore_previous(clear_succeeded: bool, has_previous: bool) -> bool {
     clear_succeeded && has_previous
 }
 
-/// PMP44 P0-E: 认证失败回滚。撤销绑定、移除新注册用户、关闭新传输并拒绝
+/// 认证失败回滚。撤销绑定、移除新注册用户、关闭新传输并拒绝
 /// 客户端。绝不调用 `dangle()` —— 该 Session 从未成为 User 的当前 Session，
 /// 完整断连路径（dangle grace / 离线事件）不适用。
 ///
-/// PMP45 语义扩展：
+/// 回滚语义：
 /// - `bound_identity`：本次认证实际绑定到的 `(session_id, generation)`；
 ///   `Some(..)` 表示已 `set_session`，回滚时只精确清除该代际的绑定
-///   （P0-C），`None` 表示尚未绑定（WAL 前失败，旧绑定保持不变）。
+///   `None` 表示尚未绑定（WAL 前失败，旧绑定保持不变）。
 /// - `durable`：`UserAuthenticated` 是否已入队 WAL（阶段 >= DurableAccepted）。
 ///   为 true 时必须补发 `UserDisconnect` + `UserOffline` 补偿，否则数据库会
-///   永远显示该用户在线（P0-A）。
+///   永远显示该用户在线。
 /// - `send_err`：是否发送 `Authenticate(Err)` 拒绝帧。一旦尝试过
-///   `Authenticate(Ok)` flush，结果即不确定——绝不补发 Err（P0-B），只关闭
+///   `Authenticate(Ok)` flush，结果即不确定——绝不补发 Err，只关闭
 ///   传输。
 ///
-/// PMP46 Blocker 1 语义扩展：
+/// 重连语义：
 /// - `previous`：被本次 reconnect 取代的旧绑定 `(旧 Session, 旧代际)`；
 ///   仅 reconnect 路径为 `Some`。当失败认证确实是当前绑定（clear 成功）时
 ///   把 User 绑定恢复为 (A, previous_generation)，杜绝旧连接"物理存活但
@@ -233,7 +233,7 @@ async fn rollback_failed_auth(
     let user_name = user.map(|u| u.name.clone()).unwrap_or_default();
     let mut rearm_dangle: Option<(Arc<User>, Uuid)> = None;
     if let Some(user) = user {
-        // PMP47 A 原子加固: 单一写锁内「检查并替换」。仅当失败的 B 仍是当前
+        // 单一写锁内「检查并替换」。仅当失败的 B 仍是当前
         // 绑定且存在旧 A 时，一步恢复 A（绝不覆盖更新的 C）；B 曾绑定但无旧 A
         // 可恢复时，仍清除 B 的失效绑定（reconnect 路径在 WAL 失败时尚未
         // set_session，旧绑定保持，旧连接可继续存活）。
@@ -284,7 +284,7 @@ async fn rollback_failed_auth(
             } else {
                 None
             };
-            // PMP45 P0-E: 仅当该 User 未被更新的认证接管时才移除注册——
+            // 仅当该 User 未被更新的认证接管时才移除注册——
             // 判定绑定会话是否仍属于本次失败认证（或已无绑定）。
             let ours = {
                 let binding = user.binding.read().await;
@@ -318,10 +318,10 @@ async fn rollback_failed_auth(
             drop(registration_guard);
         }
     }
-    // PMP45 P0-A: WAL 事实已存在（durable）则补发断连 + 离线补偿，杜绝
+    // WAL 事实已存在（durable）则补发断连 + 离线补偿，杜绝
     // “客户端从未完成认证但 DB 显示在线（visit + playtime）”的幻象。
     if durable {
-        // PMP45 P1: WAL 已入但认证未达 Active——观测计数（正常趋近 0）。
+        // WAL 已入但认证未达 Active——观测计数（正常趋近 0）。
         ProtocolTrace::get()
             .auth_durable_but_not_active
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -355,7 +355,7 @@ async fn rollback_failed_auth(
             warn!(user = user_id, kind = %e.kind(), "UserOffline enqueue failed during auth rollback");
         }
     }
-    // PMP45 P0-B: 一旦尝试过 Authenticate(Ok) flush，结果即不确定，绝不补发
+    // 一旦尝试过 Authenticate(Ok) flush，结果即不确定，绝不补发
     // Err；仅关闭传输交由 lost-connection worker 处理。
     if send_err {
         send_auth_rejection(send_tx, reason).await;
@@ -383,7 +383,7 @@ async fn rollback_failed_auth(
 /// A stable handle to the Session that initiated a command, captured at route
 /// time. Every response, error, transport close and post-response compensation
 /// for that command is bound to this origin — never to the user's *current*
-/// session, which may have been replaced by a reconnect (P0-A).
+/// session, which may have been replaced by a reconnect.
 ///
 /// Two independent checks guard freshness:
 /// - a generation counter snapshot compared against the user's current binding
@@ -424,7 +424,7 @@ impl CommandOrigin {
 
     /// Send a best-effort packet to the origin session. Returns `false` and
     /// drops the packet when the origin is stale — a superseded session must
-    /// never receive a response intended for an old command (P0-A).
+    /// never receive a response intended for an old command.
     pub(crate) async fn try_send(&self, cmd: ServerCommand) -> bool {
         if !self.is_current().await {
             debug!(
@@ -457,7 +457,7 @@ impl CommandOrigin {
 
     /// Close ONLY this origin's transport. A superseded origin is still safe to
     /// close — it is the old connection being torn down — while the user's
-    /// current session is never touched (P0-A / P0-D).
+    /// current session is never touched.
     pub(crate) async fn close_uncertain(&self) {
         let Some(session) = self.session.upgrade() else {
             return;
@@ -473,7 +473,7 @@ impl CommandOrigin {
         let _ = session.user.server.lost_con_tx.try_send(session.id);
     }
 
-    /// PMP44 P0-C: project this origin into the lightweight room-actor token.
+    /// Project this origin into the lightweight room-actor token.
     /// `None` when the origin session is already dropped (the command must not
     /// commit against authoritative room state).
     pub(crate) fn to_room_origin(&self) -> crate::room_actor::command::RoomOrigin {
@@ -486,7 +486,7 @@ impl CommandOrigin {
 /// callback (which holds the `Arc<StreamSender>`).
 pub(crate) trait OutboundSink {
     async fn sink_send(&self, cmd: ServerCommand) -> Result<()>;
-    /// P0-I 后生产路径统一经 per-session 出站通道，`send_and_flush`/`try_send`
+    /// 生产路径统一经 per-session 出站通道，`send_and_flush`/`try_send`
     /// 仅测试与 gate 内部使用。
     #[allow(dead_code)]
     async fn sink_send_and_flush(&self, cmd: ServerCommand) -> Result<()>;
@@ -518,15 +518,15 @@ impl OutboundSink for StreamSender<ServerCommand> {
     }
 }
 
-/// P0-B: per-session outbound activation barrier. Before the initial
+/// Per-session outbound activation barrier. Before the initial
 /// `Authenticate(Ok)` frame is proven flushed, outbound packets (room
 /// broadcasts, extension state, monitor notifications) are buffered here in
 /// FIFO order instead of racing the client's authentication callback. After
 /// activation they pass straight through to the transport.
 ///
-/// PMP44 P0-G: the buffer is bounded — telemetry (Touches/Judges/Pong) is
+/// The buffer is bounded — telemetry (Touches/Judges/Pong) is
 /// coalesced (dropped) when over the limit, control/state events drop the
-/// oldest buffered entry to make room for the newest. PMP44 P0-H: a snapshot
+/// oldest buffered entry to make room for the newest. A snapshot
 /// cutover token marks the boundary between events already reflected in the
 /// upcoming room snapshot (dropped at activation) and the delta that must be
 /// sent.
@@ -539,29 +539,29 @@ pub(crate) struct SessionOutboundGate {
     max_pending_events: usize,
     max_pending_bytes: usize,
     max_auth_duration: Duration,
-    /// PMP45 P0-H: 控制/语义事件溢出标记。当某条非遥测事件即使清空整个缓冲
+    /// 控制/语义事件溢出标记。当某条非遥测事件即使清空整个缓冲
     /// 仍超字节预算时置位；`activate` 检测到它直接返回 `Err`（fail-closed），
     /// 认证路径关闭 Session 让客户端重新 Authenticate，绝不激活一个状态不
-    /// 完整的连接（audit §10）。
+    /// 完整的连接。
     overflowed: AtomicBool,
 }
 
-/// PMP44 P0-G: 认证屏障的待发缓冲。`bytes` 是各条目 `real_size`（wire 编码
-/// 实际字节数，PMP45 P0-H）之和，与 `events.len()` 一起构成双重上限。P0-H
-/// 的序号状态也放在这里，与缓冲内容同受 `pending` 互斥锁保护。
+/// 认证屏障的待发缓冲。`bytes` 是各条目 `real_size`（wire 编码
+/// 实际字节数）之和，与 `events.len()` 一起构成双重上限。
+/// 序号状态也放在这里，与缓冲内容同受 `pending` 互斥锁保护。
 struct GatePending {
     events: VecDeque<GateEntry>,
     bytes: usize,
-    /// P0-H: 单调递增的事件序号（入队时分配）。
+    /// 单调递增的事件序号（入队时分配）。
     next_seq: u64,
-    /// PMP46 Blocker 2: 快照切换序号（Room Actor 权威 `snapshot_seq`，不是
+    /// 快照切换序号（Room Actor 权威 `snapshot_seq`，不是
     /// Gate 自身序号）。`room_seq <= cutover_seq` 的 `SnapshotCovered` 缓冲
     /// 事件在激活时被丢弃（快照已包含），`room_seq > cutover_seq` 的事件正常
     /// 发送。由 `begin_room_cutover` 设置。
     cutover_seq: u64,
 }
 
-/// PMP45 P0-G: 缓冲事件的分类。cutover 剔除只作用于快照完整覆盖的状态类
+/// 缓冲事件的分类。cutover 剔除只作用于快照完整覆盖的状态类
 /// 事件；Chat/语义事件与高频遥测无论序号一律发送（遥测仍受有界剔除约束）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum GateEventClass {
@@ -573,18 +573,18 @@ enum GateEventClass {
     Telemetry,
 }
 
-/// P0-H: 带序号与分类的事件条目，激活时用于快照切换剔除。
+/// 带序号与分类的事件条目，激活时用于快照切换剔除。
 #[derive(Debug)]
 struct GateEntry {
     cmd: ServerCommand,
-    /// P0-H: Gate 自身单调序号（入队时分配）。仅用于观测/调试；快照切换
-    /// 判定改用 `room_seq`（PMP46 Blocker 2）。
+    /// gate 自身单调序号（入队时分配）。仅用于观测/调试；快照切换
+    /// 判定改用 `room_seq`。
     seq: u64,
-    /// PMP45 P0-G: cutover 剔除只作用于 `SnapshotCovered`。
+    /// cutover 剔除只作用于 `SnapshotCovered`。
     class: GateEventClass,
-    /// PMP46 Blocker 2: 产生该状态事件的 Room Actor 权威事件序号。`None` 表示
+    /// 产生该状态事件的 Room Actor 权威事件序号。`None` 表示
     /// 非状态事件（Chat/遥测/系统消息）或镜像不可用——cutover 不适用于它们，
-    /// 一律发送（快照点之后的事件绝不误删，audit §7.5）。
+    /// 一律发送（快照点之后的事件绝不误删）。
     room_seq: Option<u64>,
     /// Keeps the global pending-event/byte gauges balanced on every removal
     /// path (pop, clear, cutover, gate drop) via Drop.
@@ -632,32 +632,32 @@ pub(crate) enum ActivationOutcome {
     Complete,
 }
 
-/// PMP44 P0-I/P0-O: 单 Session 出站队列条目。
+/// 单 Session 出站队列条目。
 ///
 /// 认证 Gate、官方响应与 post-response 补偿全部汇入这一条 `mpsc` 队列，
-/// 由唯一的出站任务按严格 FIFO 送写 socket——绝不允许后一批补偿越过前一批
-/// （audit §19/§20），也不允许缓冲的房间广播在 `Authenticate(Ok)` 之前到达
+/// 由唯一的出站任务按严格 FIFO 送写 socket——绝不允许后一批补偿越过前一批，
+/// 也不允许缓冲的房间广播在 `Authenticate(Ok)` 之前到达
 /// 客户端。
 #[derive(Debug)]
 pub(crate) enum OutboundItem {
     /// 常规包，按到达顺序送写。认证屏障未打开时由出站任务缓冲进
-    /// `SessionOutboundGate`（沿用 P0-G 有界剔除）。
+    /// `SessionOutboundGate`（沿用有界剔除）。
     ///
-    /// `room_seq` 是产生该事件时 Room Actor 的权威 `room_event_seq`（PMP47 B：
+    /// `room_seq` 是产生该事件时 Room Actor 的权威 `room_event_seq`：
     /// 在事件产生时由 Room Actor 绑定，随出站条目携带，而非出站消费时读共享
-    /// 镜像）。`None` 表示非状态事件（Chat/遥测/系统消息）或非房间来源——
+    /// 镜像。`None` 表示非状态事件（Chat/遥测/系统消息）或非房间来源——
     /// cutover 不适用，激活时一律发送。
     Packet {
         cmd: ServerCommand,
         room_seq: Option<u64>,
     },
     /// 需 flush 的临界响应（`Authenticate(Ok)`/`JoinRoom(Ok)`/...）。携带
-    /// oneshot 回传 flush 结果，调用方据此保留 P0-E/P0-J 的发送成功判定。
+    /// oneshot 回传 flush 结果，调用方据此保留发送成功判定。
     Critical(ServerCommand, oneshot::Sender<Result<()>>),
     /// 出站门激活——此前缓冲的包必须全部送达后才放行直通。携带 oneshot
-    /// 回传排空结果（P0-G fail-closed）。
+    /// 回传排空结果（fail-closed）。
     Activate(oneshot::Sender<Result<ActivationOutcome>>),
-    /// P0-O: 一组 post-response 补偿。出站任务按固定 `PostResponseKind` 顺序
+    /// 一组 post-response 补偿。出站任务按固定 `PostResponseKind` 顺序
     /// 串行投递；批次间由队列 FIFO 保证绝不乱序。`delay_ms` 为
     /// `protocol_hack_delay_ms`，在批次投递前于出站任务内等待（顺序保留）。
     PostResponse {
@@ -666,31 +666,31 @@ pub(crate) enum OutboundItem {
     },
 }
 
-/// PMP44 P0-I: 出站通道容量。与 `phira_mp_common::Stream` 内部 send 通道
+/// 出站通道容量。与 `phira_mp_common::Stream` 内部 send 通道
 /// 一致（1024），保证慢消费者只背压本 Session 的队列，绝不阻塞 Room Actor。
 const OUTBOUND_CHANNEL_CAPACITY: usize = 1024;
 
-/// PMP45 P0-M: post-response 补偿批次的延迟上限（ms）。补偿只是修正，不能
-/// 让出站任务无限等待——慢 socket 会拖住后续 Critical 响应（audit §24）。
+/// Post-response 补偿批次的延迟上限（ms）。补偿只是修正，不能
+/// 让出站任务无限等待——慢 socket 会拖住后续 Critical 响应。
 const POST_RESPONSE_MAX_DELAY_MS: u64 = 1000;
 
-/// PMP45 P0-M: 单条补偿投递（critical `send_and_flush`）的预算（ms）。超时
+/// 单条补偿投递（critical `send_and_flush`）的预算（ms）。超时
 /// 即视为连接损坏，关闭 origin Session 让客户端重连。
 const POST_RESPONSE_ITEM_TIMEOUT_MS: u64 = 500;
 
-/// PMP45 P1: 普通出站 Packet 的发送预算。慢消费者（send queue 持续拥塞）在
+/// 普通出站 Packet 的发送预算。慢消费者（send queue 持续拥塞）在
 /// 该时间内未完成发送即判定跟不上，关闭 Session——绝不阻塞后续 Critical 响应。
 const OUTBOUND_PACKET_SEND_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(2000);
 
-/// PMP44 P0-I/P0-O: 单 Session 出站任务。拥有 `StreamSender`，按严格 FIFO
+/// 单 Session 出站任务。拥有 `StreamSender`，按严格 FIFO
 /// 处理出站队列：
-/// - `Packet`：未激活时缓冲进 gate（P0-G 有界/剔除），激活后直通送写；
-/// - `Critical`：`send_and_flush` 并回传结果（P0-E 证明 flush）；
+/// - `Packet`：未激活时缓冲进 gate（有界/剔除），激活后直通送写；
+/// - `Critical`：`send_and_flush` 并回传结果（证明 flush）；
 /// - `Activate`：在 `Authenticate(Ok)` flush 之后排空 gate 缓冲并放行直通；
-/// - `PostResponse`：先等 `protocol_hack_delay_ms`（PMP45 P0-M 有上限），再按
+/// - `PostResponse`：先等 `protocol_hack_delay_ms`（有上限），再按
 ///   固定顺序串行投递，与前后批次保持 FIFO；投递失败/超时关闭 origin Session。
 ///
-/// PMP45 P0-M: `session_weak` 是延迟绑定的 `Weak<Session>`（`Session::new`
+/// `session_weak` 是延迟绑定的 `Weak<Session>`（`Session::new`
 /// 在 Session 构造完成后写入），用于补偿投递失败时关闭 origin Session——
 /// 出站任务自身不持有 Session，避免引用环。
 async fn run_outbound_task(
@@ -704,8 +704,8 @@ async fn run_outbound_task(
         match item {
             OutboundItem::Packet { cmd, room_seq } => {
                 if !active {
-                    // 认证屏障未打开：缓冲进 gate，沿用 P0-G 有界丢弃策略。
-                    // PMP47 B: `room_seq` 在事件产生时由 Room Actor 绑定并随
+                    // 认证屏障未打开：缓冲进 gate，沿用有界丢弃策略。
+                    // `room_seq` 在事件产生时由 Room Actor 绑定并随
                     // `OutboundItem::Packet` 携带——此处直接使用，绝不回读共享
                     // 镜像（避免 N+1 over-stamp）。`None` 表示非状态事件或非
                     // 房间来源，激活时一律发送（安全方向，over-send 不误删）。
@@ -715,9 +715,9 @@ async fn run_outbound_task(
                     let Some(send_tx) = send_tx_ready.get() else {
                         continue;
                     };
-                    // PMP45 P1: 普通 Packet 也有发送预算——慢消费者（send queue 持续
+                    // 普通 Packet 也有发送预算——慢消费者（send queue 持续
                     // 拥塞）不得无限拖住 outbound task，否则后续 Critical 响应
-                    // （JoinRoom(Ok)/CreateRoom(Ok)）被堵在队列后（audit §31）。
+                    // （JoinRoom(Ok)/CreateRoom(Ok)）被堵在队列后。
                     // 超时视为该客户端跟不上，关闭 Session 走 lost-connection 路径。
                     match tokio::time::timeout(OUTBOUND_PACKET_SEND_TIMEOUT, send_tx.send(cmd))
                         .await
@@ -766,9 +766,9 @@ async fn run_outbound_task(
                 let Some(send_tx) = send_tx_ready.get() else {
                     continue;
                 };
-                // PMP45 P0-M: 补偿延迟有上限——慢 socket 不能让出站任务无限
+                // 补偿延迟有上限——慢 socket 不能让出站任务无限
                 // 阻塞，否则后续 Critical 响应（JoinRoom(Ok)/CreateRoom(Ok)）
-                // 被拖住（audit §24）。
+                // 被拖住。
                 let bounded_delay = delay_ms.min(POST_RESPONSE_MAX_DELAY_MS);
                 if bounded_delay > 0 {
                     tokio::time::sleep(std::time::Duration::from_millis(bounded_delay)).await;
@@ -782,7 +782,7 @@ async fn run_outbound_task(
                     move |item| {
                         let session_weak = Arc::clone(&session_weak);
                         async move {
-                            // PMP45 P0-M: 单条补偿有预算（500ms）。超时/失败都
+                            // 单条补偿有预算（500ms）。超时/失败都
                             // 视为连接损坏——关闭 origin Session，客户端重连
                             // Authenticate 恢复权威状态；后续补偿无意义，终止批次。
                             let item_result = tokio::time::timeout(
@@ -831,14 +831,14 @@ fn is_high_frequency_telemetry(cmd: &ServerCommand) -> bool {
     )
 }
 
-/// PMP45 P0-G: 对 `ServerCommand` 分类，决定 cutover 剔除是否适用。
+/// 对 `ServerCommand` 分类，决定 cutover 剔除是否适用。
 ///
 /// `SnapshotCovered`：这些命令改变的状态（lock/cycle/host/chart/state/
 /// membership）全部进入 `ClientRoomState`，激活时若 `seq <= cutover` 可安全
 /// 剔除（快照已包含）。
 /// `NonSnapshot`：Chat 与一切语义/瞬时事件（GameStart/Ready/CancelReady/
 /// Played/Abort/CancelGame/StartPlaying/GameEnd 及各命令响应）——快照不包含
-/// 它们，cutover 绝不丢弃，否则聊天/语义消息会在认证窗口内永久丢失（§11）。
+/// 它们，cutover 绝不丢弃，否则聊天/语义消息会在认证窗口内永久丢失。
 /// `Telemetry`：高频遥测，仅受有界剔除约束。
 fn classify_command(cmd: &ServerCommand) -> GateEventClass {
     if is_high_frequency_telemetry(cmd) {
@@ -864,7 +864,7 @@ fn classify_command(cmd: &ServerCommand) -> GateEventClass {
     }
 }
 
-/// PMP45 P0-H: 测量 `ServerCommand` 的真实 wire 编码字节数（§29/P1，取代旧的
+/// 测量 `ServerCommand` 的真实 wire 编码字节数（取代旧的
 /// 固定 +128/+1024 粗估）。`ServerCommand` 实现 `BinaryData`，`encode_packet`
 /// 为公开 API；编码失败（类型层几乎不可能）时保守回退为枚举本体大小。
 fn real_size(cmd: &ServerCommand) -> usize {
@@ -900,11 +900,11 @@ impl SessionOutboundGate {
     /// 入队（未激活时）。受 `max_pending_events` / `max_pending_bytes` 约束：
     /// - 高频遥测（Touches/Judges/Pong）：超限时直接丢弃（coalesce）；
     /// - 控制/语义/聊天事件：**循环**丢弃最旧缓冲条目（FIFO）腾出空间再入队，
-    ///   保留最新控制状态（P0-H：旧逻辑只弹一个，新事件较大时仍会超预算）。
+    ///   保留最新控制状态（旧逻辑只弹一个，新事件较大时仍会超预算）。
     /// - 若清空缓冲后新事件仍超字节预算：控制事件溢出 → 置 `overflowed`
     ///   （fail-closed），`activate` 将拒绝激活，认证路径关闭 Session。
     ///
-    /// `room_seq` 是产生该事件时 Room Actor 的权威状态事件序号（PMP47 B：在
+    /// `room_seq` 是产生该事件时 Room Actor 的权威状态事件序号（在
     /// 事件产生时由 Room Actor 绑定，随 `OutboundItem::Packet` 携带）。只对
     /// `SnapshotCovered` 打戳；`None` 表示非状态事件或非房间来源——cutover
     /// 不适用，激活时一律发送（绝不误删快照点之后的事件）。
@@ -976,7 +976,7 @@ impl SessionOutboundGate {
     /// Queue (pre-activation) or forward (post-activation). Returns `Err` only
     /// when the forwarding send itself fails.
     ///
-    /// P0-I 后生产路径统一经 per-session 出站通道，此方法仅测试与 gate 直驱
+    /// 生产路径统一经 per-session 出站通道，此方法仅测试与 gate 直驱
     /// 使用。
     #[allow(dead_code)]
     pub(crate) async fn send(&self, sink: &impl OutboundSink, cmd: ServerCommand) -> Result<()> {
@@ -995,7 +995,7 @@ impl SessionOutboundGate {
     /// slow-consumer failure behavior. Returns `true` when the packet was
     /// accepted (buffered or enqueued).
     ///
-    /// P0-I 后生产路径统一经 per-session 出站通道，此方法仅测试使用。
+    /// 生产路径统一经 per-session 出站通道，此方法仅测试使用。
     #[allow(dead_code)]
     pub(crate) async fn try_send(&self, sink: &impl OutboundSink, cmd: ServerCommand) -> bool {
         let mut pending = self.pending.lock().await;
@@ -1008,7 +1008,7 @@ impl SessionOutboundGate {
         }
     }
 
-    /// P0-I 后生产路径统一经 per-session 出站通道，此方法仅测试使用。
+    /// 生产路径统一经 per-session 出站通道，此方法仅测试使用。
     #[allow(dead_code)]
     pub(crate) async fn send_and_flush(
         &self,
@@ -1029,29 +1029,29 @@ impl SessionOutboundGate {
     /// Open the barrier and drain buffered packets in FIFO order. Must be called
     /// only after the `Authenticate(Ok)` frame has been flushed to the socket.
     ///
-    /// PMP44 P0-H + PMP46 Blocker 2: 排空时剔除
+    /// 排空时剔除
     /// `room_seq <= cutover_seq` 的 `SnapshotCovered` 事件——快照在
     /// `begin_room_cutover` 之前由 Room Actor 在自身排序点捕获，凡是被快照
     /// 反映的状态变更必然有 `room_seq <= snapshot_seq`（cutover），不得重复
     /// 下发；`room_seq > cutover`（快照点之后到达）的事件才是客户端需要的
-    /// 增量，绝不能用 Gate 自身 `seq` 判定（audit §7 的 T1-T6 窗口）。
+    /// 增量，绝不能用 Gate 自身 `seq` 判定（T1-T6 窗口）。
     ///
-    /// PMP45 P0-G: cutover 剔除只作用于 `SnapshotCovered` 事件——Chat/语义/
-    /// 遥测事件无论序号一律发送（修复 §11 的认证窗口聊天丢失）；遥测仍可被
+    /// cutover 剔除只作用于 `SnapshotCovered` 事件——Chat/语义/
+    /// 遥测事件无论序号一律发送（修复认证窗口聊天丢失）；遥测仍可被
     /// 有界剔除丢弃，但绝不由 cutover 丢弃。`room_seq = None` 的
     /// `SnapshotCovered`（镜像不可用）同样一律发送（安全方向，over-send）。
     ///
-    /// PMP45 P0-H: 控制事件溢出（`overflowed`）时直接返回 `Err`（fail-closed）
+    /// 控制事件溢出（`overflowed`）时直接返回 `Err`（fail-closed）
     /// ——不激活状态不完整的连接，认证路径关闭 Session，客户端重新
-    /// Authenticate 获取完整快照（audit §10）。
+    /// Authenticate 获取完整快照。
     ///
-    /// PMP44 P0-G: 若任一 `sink_send` 失败，立即 fail-closed——重置为未激活、
+    /// 若任一 `sink_send` 失败，立即 fail-closed——重置为未激活、
     /// 清空剩余缓冲并返回 `Err`，由调用方关闭传输走 lost-connection 路径，
     /// 绝不留下“已激活但丢了一半事件”的中间态。
     pub(crate) async fn activate(&self, sink: &impl OutboundSink) -> Result<ActivationOutcome> {
         let mut pending = self.pending.lock().await;
-        // PMP45 P0-H: 控制事件溢出 → fail-closed。Authenticate(Ok) 可能已
-        // flush（P0-B 下绝不补发 Err），但绝不打开一个缺失关键状态的连接。
+        // 控制事件溢出 → fail-closed。Authenticate(Ok) 可能已
+        // flush（此时绝不补发 Err），但绝不打开一个缺失关键状态的连接。
         if self.overflowed.load(Ordering::SeqCst) {
             tracing::warn!("outbound gate control overflow; refusing activation (fail-closed)");
             self.activated.store(false, Ordering::SeqCst);
@@ -1061,16 +1061,16 @@ impl SessionOutboundGate {
         }
         self.activated.store(true, Ordering::SeqCst);
         let cutover = pending.cutover_seq;
-        // PMP45 P1: flush fence——激活排空缓冲时，快照覆盖的关键恢复状态包
+        // flush fence——激活排空缓冲时，快照覆盖的关键恢复状态包
         //（ChangeState/ChangeHost/成员变化）直接 `send_and_flush`，确认真正写入
-        // socket 而非仅进入发送队列（audit §23）。缺这一步时，Activate 报告成功
+        // socket 而非仅进入发送队列。缺这一步时，Activate 报告成功
         // 后客户端可能只收到 Authenticate(Ok)，恢复状态仍在队列中。
         while let Some(entry) = pending.events.pop_front() {
-            // PMP45 P0-G / PMP46 Blocker 2: 只对快照覆盖的状态类事件做 cutover
+            // 只对快照覆盖的状态类事件做 cutover
             // 剔除，且必须携带 Room Actor 的权威 `room_seq`：`room_seq <=
             // snapshot_seq`（cutover）才视为快照已包含。绝不以 Gate 自身 `seq`
             // 判定——Gate seq 与 Room Actor seq 是两个无关数字，快照点之后进入
-            // Gate 的事件若用 Gate seq 判定会被误删（audit §7 的 T1-T6 窗口）。
+            // gate 的事件若用 Gate seq 判定会被误删（T1-T6 窗口）。
             // `room_seq = None`（非状态事件 / 镜像不可用）一律发送。
             if entry.class == GateEventClass::SnapshotCovered
                 && entry.room_seq.is_some_and(|r| r <= cutover)
@@ -1085,16 +1085,16 @@ impl SessionOutboundGate {
                 );
                 let trace = ProtocolTrace::get();
                 trace.gate_dropped.fetch_add(1, Ordering::Relaxed);
-                // PMP44 P1 §33: cutover 剔除专用计数——与 `gate_dropped`（有界
+                // cutover 剔除专用计数——与 `gate_dropped`（有界
                 // 丢弃策略）度量不同，此处专指快照切换屏障剔除的快照内事件。
                 trace
                     .snapshot_duplicate_event
                     .fetch_add(1, Ordering::Relaxed);
                 continue;
             }
-            // PMP45 P1 flush fence: 关键恢复状态包（快照覆盖的 ChangeState/
+            // flush fence: 关键恢复状态包（快照覆盖的 ChangeState/
             // ChangeHost/成员变化）直接 flush 到 socket，确认真正落线而非仅入队
-            //（audit §23）。其余（Chat/遥测等）用非阻塞 send 即可。
+            // 其余（Chat/遥测等）用非阻塞 send 即可。
             let send_result = if entry.class == GateEventClass::SnapshotCovered {
                 sink.sink_send_and_flush(entry.cmd).await
             } else {
@@ -1108,18 +1108,18 @@ impl SessionOutboundGate {
                 self.activated.store(false, Ordering::SeqCst);
                 pending.events.clear();
                 pending.bytes = 0;
-                // PMP44 P1 §33: fail-closed 后缓冲已清空，更新 gauge。
+                // fail-closed 后缓冲已清空，更新 gauge。
                     return Err(anyhow!("outbound gate drain failed; fail-closed"));
             }
         }
         // 排空完成，缓冲为空；发送路径未逐条扣减 `bytes`，这里归零避免 gauge
         // 报出陈旧字节数。
         pending.bytes = 0;
-        // PMP44 P1 §33: 排空后缓冲为空，更新 gauge（0 / 0）。
+        // 排空后缓冲为空，更新 gauge（0 / 0）。
         Ok(ActivationOutcome::Complete)
     }
 
-    /// PMP46 Blocker 2: 以 Room Actor 的权威 `snapshot_seq` 开始一次快照切换。
+    /// 以 Room Actor 的权威 `snapshot_seq` 开始一次快照切换。
     /// `snapshot_seq` 来自 `BindAndSnapshotData.snapshot_seq`——Room Actor 在
     /// 自身排序点构建快照时的 `room_event_seq`。激活时只剔除
     /// `room_seq <= snapshot_seq` 的 `SnapshotCovered` 缓冲事件（快照已包含），
@@ -1127,14 +1127,14 @@ impl SessionOutboundGate {
     ///
     /// 注意：绝不使用 Gate 自身 `next_seq`——Gate seq 是每个 Session 自己的
     /// 入队计数，与 Room Actor 序号无关；用它对齐快照会造成 T1-T6 的确定性
-    /// 丢失窗口（audit §7）。
+    /// 丢失窗口。
     pub(crate) async fn begin_room_cutover(&self, snapshot_seq: u64) -> u64 {
         let mut pending = self.pending.lock().await;
         pending.cutover_seq = snapshot_seq;
         pending.cutover_seq
     }
 
-    /// PMP44 P0-G: 认证屏障持续时间是否超过上限。超时未激活即判定认证
+    /// 认证屏障持续时间是否超过上限。超时未激活即判定认证
     /// 失败（fail-closed），防止慢认证连接无界占住缓冲。
     pub(crate) fn auth_duration_exceeded(&self) -> bool {
         self.created_at.elapsed() > self.max_auth_duration
@@ -1155,7 +1155,7 @@ pub struct Session {
     pub category: SessionCategory,
 
     /// The generation this Session was bound to its user with, set exactly once
-    /// during authentication (P0-A). Network commands captured against this
+    /// during authentication. Network commands captured against this
     /// Session use this generation — never the user's current generation, which
     /// advances past this Session after a reconnect.
     pub bound_generation: std::sync::OnceLock<u64>,
@@ -1170,28 +1170,28 @@ pub struct Session {
     /// reconnect started. Failure paths re-arm the grace explicitly.
     pub(crate) previous_was_dangling: std::sync::OnceLock<bool>,
 
-    /// P0-B outbound activation barrier. Created before the Stream so the auth
+    /// Outbound activation barrier. Created before the Stream so the auth
     /// callback can open it the moment `Authenticate(Ok)` is proven flushed.
     /// 构造后仅保留引用（出站任务持有同一 Arc）；`Session` 自身不再经此字段
     /// 读取 gate。
     #[allow(dead_code)]
     pub(crate) gate: Arc<SessionOutboundGate>,
 
-    /// PMP45 P0-D: 认证是否已推进到 Active（Authenticate(Ok) 已 flush 且
+    /// 认证是否已推进到 Active（Authenticate(Ok) 已 flush 且
     /// outbound gate 已激活）。`server::accept` 只有看到该标记才会把 Session
-    /// 发布进全局 `state.sessions`——半认证 Session 绝不进入全局表（审计 §9）。
+    /// 发布进全局 `state.sessions`——半认证 Session 绝不进入全局表。
     pub(crate) active: OnceLock<()>,
     pub(crate) activation_state: std::sync::atomic::AtomicU8,
-    /// PMP45 P0-D: 认证激活通知。`server::accept` 在发布前等待它（带超时）；
+    /// 认证激活通知。`server::accept` 在发布前等待它（带超时）；
     /// `mark_active` 用 `notify_one`（存储一个 permit），杜绝检查与等待之间的
     /// 丢失唤醒。
     pub(crate) active_notify: Arc<Notify>,
 
-    /// PMP44 P0-I/P0-O: 单 Session 出站队列的发送端。认证 Gate、官方响应与
+    /// 单 Session 出站队列的发送端。认证 Gate、官方响应与
     /// post-response 补偿都汇入这一条 `mpsc` 队列，由唯一的出站任务按严格
     /// FIFO 送写 socket。
     pub(crate) outbound_tx: mpsc::Sender<OutboundItem>,
-    /// PMP44 P0-I: 出站任务句柄，Session 销毁时 abort。
+    /// 出站任务句柄，Session 销毁时 abort。
     outbound_task_handle: JoinHandle<()>,
 
     /// Per-session actor mailbox sender. Set after authentication.
@@ -1215,9 +1215,9 @@ impl Session {
         let (tx, rx) = tokio::sync::oneshot::channel::<AuthenticationOutcome>();
         let last_recv: Arc<Mutex<Instant>> = Arc::new(Mutex::new(Instant::now()));
         let server_clone = Arc::clone(&server);
-        // P0-B: outbound activation barrier. Cloned into the Stream callback so
+        // Outbound activation barrier. Cloned into the Stream callback so
         // the auth path can open it the moment Authenticate(Ok) is flushed.
-        // PMP44 P0-G: 缓冲数量/字节/持续时间上限取自 config.compatibility，
+        // 缓冲数量/字节/持续时间上限取自 config.compatibility，
         // 防止慢认证连接造成无界内存增长。
         let compat = &server.config.compatibility;
         let gate = Arc::new(SessionOutboundGate::new(
@@ -1226,17 +1226,17 @@ impl Session {
             Duration::from_millis(compat.gate_max_auth_duration_ms),
         ));
 
-        // PMP45 P0-D: 认证激活通知。`server::accept` 等待它把 Session 发布进
+        // 认证激活通知。`server::accept` 等待它把 Session 发布进
         // 全局 sessions 表；`mark_active` 在认证回调推进到 Active 时调用。
         let active_notify = Arc::new(Notify::new());
 
-        // PMP44 P0-I/P0-O: 单 Session 出站队列。发送端保存在 Session 上并克隆进
+        // 单 Session 出站队列。发送端保存在 Session 上并克隆进
         // Stream 回调；接收端交给唯一的出站任务，后者在首个命令到达时拿到
         // `send_tx`（经 OnceCell 注入）。
         let (outbound_tx, outbound_rx) = mpsc::channel::<OutboundItem>(OUTBOUND_CHANNEL_CAPACITY);
         let outbound_sender_ready =
             Arc::new(tokio::sync::OnceCell::<Arc<StreamSender<ServerCommand>>>::new());
-        // PMP45 P0-M: 延迟绑定的 `Weak<Session>`——Session 在下方构造完成后
+        // 延迟绑定的 `Weak<Session>`——Session 在下方构造完成后
         // 写入。出站任务只经它关闭 origin Session，不持有强引用（避免引用环）。
         let outbound_session_weak = Arc::new(std::sync::OnceLock::<Weak<Session>>::new());
         let outbound_task_handle = tokio::spawn(run_outbound_task(
@@ -1279,7 +1279,7 @@ impl Session {
                     let waiting_for_authenticate = Arc::clone(&waiting_for_authenticate);
                     let panicked = Arc::clone(&panicked);
                     let gate = Arc::clone(&gate);
-                    // P0-I: 出站任务需要 `send_tx` 才能写 socket；首个命令（通常为
+                    // 出站任务需要 `send_tx` 才能写 socket；首个命令（通常为
                     // Authenticate）到达时注入，之后不再变化。
                     let _ = outbound_sender_ready.set(Arc::clone(&send_tx));
                     let outbound_tx = outbound_tx.clone();
@@ -1321,11 +1321,11 @@ impl Session {
                             }
                             if let ClientCommand::Authenticate { token } = &cmd {
                                 let Some(tx) = tx else { return };
-                                // P0-B: record the Authenticate receive time at the dispatch
+                                // Record the Authenticate receive time at the dispatch
                                 // boundary so the success response obeys the same minimum
-                                // response latency as every other request-type command (§5).
+                                // response latency as every other request-type command.
                                 let auth_received_at = Instant::now();
-                                // PMP44 P0-D: 认证绝对预算从网络接收点开始计时，覆盖
+                                // 认证绝对预算从网络接收点开始计时，覆盖
                                 // Phira API + 重试 + 退避 + WAL admission + 最低响应时延
                                 // + 响应 flush。必须早于官方客户端约 7 秒 deadline。
                                 let auth_deadline = auth_received_at
@@ -1334,7 +1334,7 @@ impl Session {
                                     );
                                 let mut auth_tx = Some(tx);
                                 let retry_send_tx = Arc::clone(&send_tx);
-                                // PMP44 P0-E: 认证阶段机——跟踪认证推进到哪一步，
+                                // 认证阶段机——跟踪认证推进到哪一步，
                                 // 任何一步失败都必须回滚（撤销 set_session / 移除
                                 // 新注册用户 / 关闭传输 / 拒绝客户端）。
                                 let mut auth_phase = AuthPhase::Authenticating;
@@ -1396,7 +1396,7 @@ impl Session {
                                                     None,
                                                     "/me",
                                                     Some(&token),
-                                                    // PMP44 P0-F: 认证握手窗口内只记录重试
+                                                    // 认证握手窗口内只记录重试
                                                     // 日志，绝不向官方客户端发送 PMP 扩展
                                                     // Chat 包。
                                                     PhiraRetryNoticeTarget::StreamLogOnly,
@@ -1537,10 +1537,10 @@ impl Session {
                                                 .await
                                                 .take()
                                                 .is_some();
-                                            // PMP44 P0-E: 捕获被取代的旧 Session；其关闭推迟到
-                                            // 新会话达到 AuthPhase::Active 之后（PMP45 P0-D/P0-C
-                                            // 两阶段交接）。若中途失败，旧连接仍完整可回滚。
-                                            // PMP46 Blocker 1: 同时捕获旧绑定代际——B 认证失败
+                                            // 捕获被取代的旧 Session；其关闭推迟到
+                                            // 新会话达到 AuthPhase::Active 之后（两阶段交接）。
+                                            // 若中途失败，旧连接仍完整可回滚。
+                                            // 同时捕获旧绑定代际——B 认证失败
                                             // 时需把 User 绑定精确恢复为 (A, previous_generation)。
                                             // 必须在 set_session 覆盖之前读取（此时代际仍是 A 的）。
                                             let (previous_session, previous_generation) = {
@@ -1656,7 +1656,7 @@ impl Session {
                                     panicked.store(true, Ordering::SeqCst);
                                     return;
                                 };
-                                // PMP46 Blocker 1: 回滚所需的旧绑定恢复信息（仅 reconnect
+                                // 回滚所需的旧绑定恢复信息（仅 reconnect
                                 // 路径二者均为 Some）。非 reconnect（console/monitor/新用户）
                                 // 路径为 None，回滚不做恢复。
                                 let previous_restore =
@@ -1708,15 +1708,15 @@ impl Session {
                                 };
                                 let room_state = match room {
                                     Some(room) => {
-                                        // PMP45 P0-F / PMP46 Blocker 2: 优先经 Room Actor
+                                        // 优先经 Room Actor
                                         // 原子快照（`BindAndSnapshot`）。Room Actor 在自身
                                         // 排序点一次性捕获 state/members/display_names，返回
                                         // 一致快照与权威 `snapshot_seq`（room_event_seq）；
                                         // 收到快照后调用 `gate.begin_room_cutover(snapshot_seq)`
                                         // 对齐快照点，激活时只剔除快照已包含的
-                                        // `SnapshotCovered` 事件（P0-G），Chat/语义事件绝不
-                                        // 丢失（§11）。快照点之后进入 Gate 的状态事件以更高的
-                                        // `room_seq` 打戳，绝不误删（audit §7.5）。
+                                        // `SnapshotCovered` 事件，Chat/语义事件绝不
+                                        // 丢失。快照点之后进入 Gate 的状态事件以更高的
+                                        // `room_seq` 打戳，绝不误删。
                                         match user
                                             .server
                                             .room_commands
@@ -1745,13 +1745,13 @@ impl Session {
                                                     user = user.id,
                                                     room = %room.id,
                                                     %err,
-                                                    "BindAndSnapshot failed for existing room; failing auth closed (audit §7.5)"
+                                                    "BindAndSnapshot failed for existing room; failing auth closed"
                                                 );
-                                                // PMP46 Blocker 2: 已有房间的重连认证，
+                                                // 已有房间的重连认证，
                                                 // BindAndSnapshot 失败即 fail-closed——绝不回退
                                                 // 到非原子的 `build_client_room_state` 进入 Active
-                                                //（非原子多读与认证窗口内的后续事件可能分叉，
-                                                // audit §7.4/§7.5）。此处 WAL 尚未 admission
+                                                //（非原子多读与认证窗口内的后续事件可能分叉）。
+                                                // 此处 WAL 尚未 admission
                                                 //（durable=false）且 Authenticate(Ok) 从未 flush
                                                 //（send_err=true），可安全发送 Authenticate(Err)
                                                 // 并关闭传输，让客户端重试。
@@ -1814,21 +1814,21 @@ impl Session {
                                 // 关键路径不再执行 WAL 写 + fsync。现在把新 Session 绑定为
                                 // User 的当前 Session（set_session + bound_generation）。
                                 // 被取代的旧 Session 不在此时关闭——推迟到新会话达到
-                                // AuthPhase::Active 之后（P0-D/P0-C 两阶段交接）。
+                                // AuthPhase::Active 之后（两阶段交接）。
                                 let gen = user
                                     .set_session(Arc::downgrade(this.get().unwrap()))
                                     .await;
                                 if let Some(session) = this.get() {
                                     let _ = session.bound_generation.set(gen);
                                 }
-                                // PMP45 P0-C: 本次认证的精确绑定身份，供后续任意失败回滚
+                                // 本次认证的精确绑定身份，供后续任意失败回滚
                                 // 只清除该代际，绝不误清新会话。
                                 let bound_identity = Some((this.get().unwrap().id, gen));
                                 debug!("sending auth OK to user {}", user.id);
-                                // P0-B: the initial Authenticate response must not arrive
+                                // The initial Authenticate response must not arrive
                                 // before the minimum response latency window (the official
                                 // client installs its Authenticate callback after send).
-                                // PMP44 P0-D: 最低响应时延等待不睡过 auth_deadline。
+                                // 最低响应时延等待不睡过 auth_deadline。
                                 crate::official_client_compat::timing::CompatTiming::from_config(
                                     &server.config,
                                 )
@@ -1840,7 +1840,7 @@ impl Session {
                                     ),
                                 )
                                 .await;
-                                // PMP44 P0-D: flush 前检查——绝不发送 Authenticate(Ok)
+                                // flush 前检查——绝不发送 Authenticate(Ok)
                                 // 于预算之外。
                                 if crate::official_client_compat::timing::deadline_expired(
                                     auth_deadline,
@@ -1867,7 +1867,7 @@ impl Session {
                                     panicked.store(true, Ordering::SeqCst);
                                     return;
                                 }
-                                // PMP44 P0-G: 认证屏障超时未激活 → fail-closed，
+                                // 认证屏障超时未激活 → fail-closed，
                                 // 视为认证失败并回滚。
                                 if gate.auth_duration_exceeded() {
                                     warn!(
@@ -1894,9 +1894,9 @@ impl Session {
                                 }
                                 let flush_remaining = auth_deadline
                                     .saturating_duration_since(Instant::now());
-                                // PMP44 P0-I: `Authenticate(Ok)` 经出站队列送写——与
+                                // `Authenticate(Ok)` 经出站队列送写——与
                                 // 缓冲事件/官方响应/补偿共享同一 FIFO，且 oneshot 回传
-                                // flush 结果以保留 P0-E 回滚语义（P0-D 预算不变）。
+                                // flush 结果以保留回滚语义（预算不变）。
                                 let flush_result: Result<()> =
                                     match tokio::time::timeout(
                                         flush_remaining,
@@ -1929,7 +1929,7 @@ impl Session {
                                 if let Err(err) = flush_result {
                                     warn!(user = user.id, ?err, "failed to flush auth response");
                                     if should_rollback_auth(auth_phase, false) {
-                                        // PMP45 P0-B: Ok 已尝试 flush，结果不确定——绝不补发 Err。
+                                        // Ok 已尝试 flush，结果不确定——绝不补发 Err。
                                         rollback_failed_auth(
                                             &server,
                                             &send_tx,
@@ -1953,7 +1953,7 @@ impl Session {
                                 // 回调后 drain。
                                 auth_phase = AuthPhase::ResponseFlushed;
                                 debug!(user = user.id, ?auth_phase, "auth frame flushed; pending gate activation");
-                                // PMP44 P0-D: 预算耗尽则不再激活 gate。
+                                // 预算耗尽则不再激活 gate。
                                 if crate::official_client_compat::timing::deadline_expired(
                                     auth_deadline,
                                 ) {
@@ -1962,14 +1962,14 @@ impl Session {
                                         "auth deadline elapsed after flush; skipping gate activation"
                                     );
                                     // Authenticate(Ok) 已到达客户端，客户端已进入认证后
-                                    // 状态——P0-B：绝不补发 Err。WAL 异步后移下
+                                    // 状态——绝不补发 Err。WAL 异步后移下
                                     // UserAuthenticated 尚未入队（异步 spawn 在 Active 后），
-                                    // 且 P0-D 之后 accept 尚未把 Session 发布进
+                                    // 且此时 accept 尚未把 Session 发布进
                                     // state.sessions，lost-connection worker 找不到它、不会跑
                                     // dangle——因此必须由这里做内存清理并关闭传输；持久化
                                     // 记录缺失由客户端重连重新认证补齐。rollback_failed_auth
-                                    // 以 durable=false + send_err=false 执行：清绑定（P0-C）、
-                                    // 移除新用户（P0-E）、关闭传输。
+                                    // 以 durable=false + send_err=false 执行：清绑定、
+                                    // 移除新用户、关闭传输。
                                     rollback_failed_auth(
                                         &server,
                                         &send_tx,
@@ -1986,9 +1986,9 @@ impl Session {
                                     panicked.store(true, Ordering::SeqCst);
                                     return;
                                 }
-                                // PMP44 P0-I: 激活屏障同样经出站队列——出站任务在
+                                // 激活屏障同样经出站队列——出站任务在
                                 // `Authenticate(Ok)` flush 之后才排空缓冲，绝不与认证帧
-                                // 交错。oneshot 回传排空结果（P0-G fail-closed）。
+                                // 交错。oneshot 回传排空结果（fail-closed）。
                                 let activate_remaining = auth_deadline
                                     .saturating_duration_since(Instant::now());
                                 let activate_result: Result<()> =
@@ -2019,13 +2019,13 @@ impl Session {
                                 match activate_result {
                                     Ok(()) => {}
                                     Err(err) => {
-                                        // PMP44 P1 §33: 认证屏障排空失败观测计数。
+                                        // 认证屏障排空失败观测计数。
                                         ProtocolTrace::get()
                                             .activation_drain_failure
                                             .fetch_add(1, Ordering::Relaxed);
-                                        // PMP44 P0-G: 认证屏障排空失败 → fail-closed：
-                                        // 不进入 Active。P0-B：Ok 已 flush——绝不补发 Err；
-                                        // WAL 异步后移下 UserAuthenticated 尚未入队，且 P0-D
+                                        // 认证屏障排空失败 → fail-closed：
+                                        // 不进入 Active。Ok 已 flush——绝不补发 Err；
+                                        // WAL 异步后移下 UserAuthenticated 尚未入队，且
                                         // 下 accept 不会发布该 Session，lost-connection worker
                                         // 不跑 dangle——由这里做内存清理并关闭传输，记录缺失
                                         // 由客户端重连重新认证补齐。
@@ -2053,7 +2053,7 @@ impl Session {
                                 }
                                 auth_phase = AuthPhase::Active;
                                 debug!(user = user.id, ?auth_phase, "outbound gate activated; session is live");
-                                // PMP45 P0-D/P0-C: 两阶段交接——只有新会话达到 Active 才
+                                // 两阶段交接——只有新会话达到 Active 才
                                 // 关闭被取代的旧会话（reconnect）；此前任何一步失败旧连接
                                 // 保持完整可回滚。
                                 if let Some(previous) = previous_session {
@@ -2062,7 +2062,7 @@ impl Session {
                                         let _ = server.lost_con_tx.try_send(previous.id);
                                     }
                                 }
-                                // PMP45 P0-D: 标记认证完成，`server::accept` 据此把
+                                // 标记认证完成，`server::accept` 据此把
                                 // Session 发布进全局 sessions 表。
                                 if let Some(session) = this.get() {
                                     session.mark_active();
@@ -2169,7 +2169,7 @@ impl Session {
                                 match authenticate_remote_with_notice(
                                     &server,
                                     token,
-                                    // PMP44 P0-F: 认证握手窗口内只记录重试日志，绝不向
+                                    // 认证握手窗口内只记录重试日志，绝不向
                                     // 官方客户端发送 PMP 扩展 Chat 包。
                                     PhiraRetryNoticeTarget::StreamLogOnly,
                                     Some(auth_deadline),
@@ -2211,7 +2211,7 @@ impl Session {
                                         if let Some(session) = this.get() {
                                             let _ = session.bound_generation.set(gen);
                                         }
-                                        // PMP45 P0-C: 本次认证的精确绑定身份（console 不做
+                                        // 本次认证的精确绑定身份（console 不做
                                         // WAL，durable=false，无需持久化补偿）。
                                         let bound_identity = Some((this.get().unwrap().id, gen));
                                         // Initialize per-session mailbox for command routing
@@ -2219,8 +2219,8 @@ impl Session {
                                             let tx = crate::session_actor::init_session_mailbox(session);
                                             let _ = session.actor_tx.set(tx);
                                         }
-                                        // PMP44 P0-D: flush 前检查绝对预算——绝不发送
-                                        // Authenticate(Ok) 于预算之外。PMP44 P0-E:
+                                        // flush 前检查绝对预算——绝不发送
+                                        // Authenticate(Ok) 于预算之外。
                                         // console 会话不做 WAL，flush 失败同样回滚。
                                         if crate::official_client_compat::timing::deadline_expired(
                                             auth_deadline,
@@ -2253,7 +2253,7 @@ impl Session {
                                             Some(auth_deadline),
                                         )
                                         .await;
-                                        // PMP44 P0-G: 认证屏障超时未激活 → fail-closed。
+                                        // 认证屏障超时未激活 → fail-closed。
                                         if gate.auth_duration_exceeded() {
                                             warn!(
                                                 user = user.id,
@@ -2277,7 +2277,7 @@ impl Session {
                                         }
                                         let flush_remaining = auth_deadline
                                             .saturating_duration_since(Instant::now());
-                                        // PMP44 P0-I: Authenticate(Ok) 经出站队列送写。
+                                        // Authenticate(Ok) 经出站队列送写。
                                         let flush_result: Result<()> =
                                             match tokio::time::timeout(
                                                 flush_remaining,
@@ -2313,7 +2313,7 @@ impl Session {
                                             };
                                         if let Err(err) = flush_result {
                                             warn!(user = user.id, ?err, "failed to flush console auth response");
-                                            // PMP45 P0-B: Ok 已尝试 flush——绝不补发 Err。
+                                            // Ok 已尝试 flush——绝不补发 Err。
                                             rollback_failed_auth(
                                                 &server,
                                                 &send_tx,
@@ -2330,7 +2330,7 @@ impl Session {
                                             panicked.store(true, Ordering::SeqCst);
                                             return;
                                         }
-                                        // PMP44 P0-I: 激活屏障经出站队列，oneshot 回传排空结果。
+                                        // 激活屏障经出站队列，oneshot 回传排空结果。
                                         let activate_remaining = auth_deadline
                                             .saturating_duration_since(Instant::now());
                                         let activate_result: Result<()> =
@@ -2364,12 +2364,12 @@ impl Session {
                                         match activate_result {
                                             Ok(()) => {}
                                             Err(err) => {
-                                                // PMP44 P1 §33: 认证屏障排空失败观测计数。
+                                                // 认证屏障排空失败观测计数。
                                                 ProtocolTrace::get()
                                                     .activation_drain_failure
                                                     .fetch_add(1, Ordering::Relaxed);
-                                                // PMP44 P0-G: 认证屏障排空失败 → fail-closed。
-                                                // PMP45 P0-B: Ok 已 flush——绝不补发 Err；P0-D 下
+                                                // 认证屏障排空失败 → fail-closed。
+                                                // Ok 已 flush——绝不补发 Err；此时
                                                 // accept 不发布该 Session，需由这里做内存清理
                                                 //（console 无 WAL，durable=false，无需补偿）。
                                                 warn!(
@@ -2396,7 +2396,7 @@ impl Session {
                                                 return;
                                             }
                                         }
-                                        // PMP45 P0-D: console 会话达到 Active——通知 accept 发布。
+                                        // console 会话达到 Active——通知 accept 发布。
                                         if let Some(session) = this.get() {
                                             session.mark_active();
                                         }
@@ -2461,7 +2461,7 @@ impl Session {
                                         if let Some(session) = this.get() {
                                             let _ = session.bound_generation.set(gen);
                                         }
-                                        // PMP45 P0-C: 本次认证的精确绑定身份（monitor 不做
+                                        // 本次认证的精确绑定身份（monitor 不做
                                         // WAL，durable=false）。
                                         let bound_identity = Some((this.get().unwrap().id, gen));
                                         if let Some(session) = this.get() {
@@ -2470,8 +2470,8 @@ impl Session {
                                         }
                                         *server.room_monitor.write().await =
                                             Some(Arc::downgrade(this.get().unwrap()));
-                                        // PMP44 P0-D: flush 前检查绝对预算——绝不发送
-                                        // Authenticate(Ok) 于预算之外。PMP44 P0-E:
+                                        // flush 前检查绝对预算——绝不发送
+                                        // Authenticate(Ok) 于预算之外。
                                         // monitor 不做 WAL，flush 失败同样回滚。
                                         if crate::official_client_compat::timing::deadline_expired(
                                             auth_deadline,
@@ -2506,7 +2506,7 @@ impl Session {
                                             Some(auth_deadline),
                                         )
                                         .await;
-                                        // PMP44 P0-G: 认证屏障超时未激活 → fail-closed。
+                                        // 认证屏障超时未激活 → fail-closed。
                                         if gate.auth_duration_exceeded() {
                                             warn!(
                                                 user = user.id,
@@ -2532,7 +2532,7 @@ impl Session {
                                         }
                                         let flush_remaining = auth_deadline
                                             .saturating_duration_since(Instant::now());
-                                        // PMP44 P0-I: Authenticate(Ok) 经出站队列送写。
+                                        // Authenticate(Ok) 经出站队列送写。
                                         let flush_result: Result<()> =
                                             match tokio::time::timeout(
                                                 flush_remaining,
@@ -2569,7 +2569,7 @@ impl Session {
                                         if let Err(err) = flush_result {
                                             warn!(user = user.id, ?err, "failed to flush room monitor auth response");
                                             *server.room_monitor.write().await = None;
-                                            // PMP45 P0-B: Ok 已尝试 flush——绝不补发 Err。
+                                            // Ok 已尝试 flush——绝不补发 Err。
                                             rollback_failed_auth(
                                                 &server,
                                                 &send_tx,
@@ -2588,7 +2588,7 @@ impl Session {
                                             panicked.store(true, Ordering::SeqCst);
                                             return;
                                         }
-                                        // PMP44 P0-I: 激活屏障经出站队列，oneshot 回传排空结果。
+                                        // 激活屏障经出站队列，oneshot 回传排空结果。
                                         let activate_remaining = auth_deadline
                                             .saturating_duration_since(Instant::now());
                                         let activate_result: Result<()> =
@@ -2622,12 +2622,12 @@ impl Session {
                                         match activate_result {
                                             Ok(()) => {}
                                             Err(err) => {
-                                                // PMP44 P1 §33: 认证屏障排空失败观测计数。
+                                                // 认证屏障排空失败观测计数。
                                                 ProtocolTrace::get()
                                                     .activation_drain_failure
                                                     .fetch_add(1, Ordering::Relaxed);
-                                                // PMP44 P0-G: 认证屏障排空失败 → fail-closed。
-                                                // PMP45 P0-B: Ok 已 flush——绝不补发 Err；P0-D 下
+                                                // 认证屏障排空失败 → fail-closed。
+                                                // Ok 已 flush——绝不补发 Err；此时
                                                 // accept 不发布该 Session，需由这里做内存清理。
                                                 warn!(
                                                     user = user.id,
@@ -2655,7 +2655,7 @@ impl Session {
                                                 return;
                                             }
                                         }
-                                        // PMP45 P0-D: room monitor 达到 Active——通知 accept 发布。
+                                        // room monitor 达到 Active——通知 accept 发布。
                                         if let Some(session) = this.get() {
                                             session.mark_active();
                                         }
@@ -2683,7 +2683,7 @@ impl Session {
                                 match authenticate_remote_with_notice(
                                     &server,
                                     token,
-                                    // PMP44 P0-F: 认证握手窗口内只记录重试日志，绝不向
+                                    // 认证握手窗口内只记录重试日志，绝不向
                                     // 官方客户端发送 PMP 扩展 Chat 包。
                                     PhiraRetryNoticeTarget::StreamLogOnly,
                                     Some(auth_deadline),
@@ -2726,7 +2726,7 @@ impl Session {
                                         if let Some(session) = this.get() {
                                             let _ = session.bound_generation.set(gen);
                                         }
-                                        // PMP45 P0-C: 本次认证的精确绑定身份（monitor 不做
+                                        // 本次认证的精确绑定身份（monitor 不做
                                         // WAL，durable=false）。
                                         let bound_identity = Some((this.get().unwrap().id, gen));
                                         // Initialize per-session mailbox for command routing
@@ -2745,8 +2745,8 @@ impl Session {
                                                 Arc::downgrade(this.get().unwrap()),
                                             )
                                             .await;
-                                        // PMP44 P0-D: flush 前检查绝对预算——绝不发送
-                                        // Authenticate(Ok) 于预算之外。PMP44 P0-E:
+                                        // flush 前检查绝对预算——绝不发送
+                                        // Authenticate(Ok) 于预算之外。
                                         // monitor 不做 WAL，flush 失败同样回滚。
                                         if crate::official_client_compat::timing::deadline_expired(
                                             auth_deadline,
@@ -2781,7 +2781,7 @@ impl Session {
                                             Some(auth_deadline),
                                         )
                                         .await;
-                                        // PMP44 P0-G: 认证屏障超时未激活 → fail-closed。
+                                        // 认证屏障超时未激活 → fail-closed。
                                         if gate.auth_duration_exceeded() {
                                             warn!(
                                                 user = user.id,
@@ -2807,7 +2807,7 @@ impl Session {
                                         }
                                         let flush_remaining = auth_deadline
                                             .saturating_duration_since(Instant::now());
-                                        // PMP44 P0-I: Authenticate(Ok) 经出站队列送写。
+                                        // Authenticate(Ok) 经出站队列送写。
                                         let flush_result: Result<()> =
                                             match tokio::time::timeout(
                                                 flush_remaining,
@@ -2844,7 +2844,7 @@ impl Session {
                                         if let Err(err) = flush_result {
                                             warn!(user = user.id, ?err, "failed to flush game monitor auth response");
                                             server.game_monitors.write().await.remove(&monitor_id);
-                                            // PMP45 P0-B: Ok 已尝试 flush——绝不补发 Err。
+                                            // Ok 已尝试 flush——绝不补发 Err。
                                             rollback_failed_auth(
                                                 &server,
                                                 &send_tx,
@@ -2861,7 +2861,7 @@ impl Session {
                                             panicked.store(true, Ordering::SeqCst);
                                             return;
                                         }
-                                        // PMP44 P0-I: 激活屏障经出站队列，oneshot 回传排空结果。
+                                        // 激活屏障经出站队列，oneshot 回传排空结果。
                                         let activate_remaining = auth_deadline
                                             .saturating_duration_since(Instant::now());
                                         let activate_result: Result<()> =
@@ -2895,20 +2895,20 @@ impl Session {
                                         match activate_result {
                                             Ok(()) => {}
                                             Err(err) => {
-                                                // PMP44 P1 §33: 认证屏障排空失败观测计数。
+                                                // 认证屏障排空失败观测计数。
                                                 ProtocolTrace::get()
                                                     .activation_drain_failure
                                                     .fetch_add(1, Ordering::Relaxed);
-                                                // PMP44 P0-G: 认证屏障排空失败 → fail-closed。
+                                                // 认证屏障排空失败 → fail-closed。
                                                 warn!(
                                                     user = user.id,
                                                     ?err,
                                                     "game monitor outbound gate activation failed; closing session"
                                                 );
                                                 server.game_monitors.write().await.remove(&monitor_id);
-                                                // PMP45 P0-B: Ok 已 flush——绝不补发 Err；P0-D 下
+                                                // Ok 已 flush——绝不补发 Err；此时
                                                 // accept 不发布该 Session，需由这里做内存清理并
-                                                // 移除新注册的 monitor（P0-E）。
+                                                // 移除新注册的 monitor。
                                                 panicked.store(true, Ordering::SeqCst);
                                                 rollback_failed_auth(
                                                     &server,
@@ -2928,7 +2928,7 @@ impl Session {
                                                 return;
                                             }
                                         }
-                                        // PMP45 P0-D: game monitor 达到 Active——通知 accept 发布。
+                                        // game monitor 达到 Active——通知 accept 发布。
                                         if let Some(session) = this.get() {
                                             session.mark_active();
                                         }
@@ -2953,7 +2953,7 @@ impl Session {
                         }
                         let user = this.get().map(|it| Arc::clone(&it.user)).unwrap();
 
-                        // P0-B: record the command receive time. Responses must
+                        // Record the command receive time. Responses must
                         // never arrive earlier than received_at + minimum latency
                         // (the official client installs its callback after send).
                         let received_at = Instant::now();
@@ -2961,9 +2961,9 @@ impl Session {
                             .request_received
                             .fetch_add(1, Ordering::Relaxed);
 
-                        // P0-A: capture the ACTUAL session that received this
+                        // Capture the ACTUAL session that received this
                         // command as its origin, and derive the absolute deadline
-                        // from the network receive point (P0-J). After a reconnect
+                        // from the network receive point. After a reconnect
                         // the user's binding points at a NEW session; routing
                         // against this captured origin keeps responses, error
                         // closes and compensations bound to THIS session — never
@@ -2983,13 +2983,13 @@ impl Session {
                             + std::time::Duration::from_millis(
                                 user.server.config.compatibility.session_command_deadline_ms,
                             );
-                        // PMP45 P0-I: 在唯一网络接收点拆分 commit 与 response
+                        // 在唯一网络接收点拆分 commit 与 response
                         // deadline（绝不在此处之外重复减去 reserve）。`absolute_deadline`
                         // 仍是 response deadline——`send_dispatch_response` /
                         // `wait_until_minimum_bounded` / flush 全部继续使用它。
                         // `commit_deadline` 提前 reserve 毫秒，authoritative 提交
                         // 必须在它之前完成，留下 response budget 供最小响应时延与
-                        // flush（audit §17：actor 在 deadline-1ms 提交后无时间 flush →
+                        // flush（actor 在 deadline-1ms 提交后无时间 flush →
                         // 「服务端已提交、客户端已超时」）。`checked_sub` 防御性
                         // 兜底：配置已校验 reserve < 总 deadline，但极端配置下
                         // 回退到接收点（立即拒绝，安全侧）。
@@ -3000,8 +3000,7 @@ impl Session {
                             .unwrap_or(received_at);
 
                         // 命令速率限制 — on failure return the matching official
-                        // error response instead of silently dropping the request
-                        // (P0-A).
+                        // error response instead of silently dropping the request.
                         let needs_limiting = matches!(
                             &cmd,
                             ClientCommand::Chat { .. }
@@ -3078,10 +3077,10 @@ impl Session {
                         // JoinRoom(Ok) is delivered internally by join_room; a
                         // None result for JoinRoom is legitimate, not a silent drop.
                         let is_join_room = matches!(cmd, ClientCommand::JoinRoom { .. });
-                        // P0-E/P0-G: every request-type response must be proven
+                        // Every request-type response must be proven
                         // flushed to the socket (bounded send_and_flush), not
                         // merely queued — the official client waits for all of
-                        // these (audit §12).
+                        // these.
                         let critical = matches!(
                             &cmd,
                             ClientCommand::Authenticate { .. }
@@ -3122,17 +3121,17 @@ impl Session {
                         if let Some(resp) = result {
                             let created_room = creating_player.is_some()
                                 && matches!(resp, ServerCommand::CreateRoom(Ok(())));
-                            // P0-B: never respond before the minimum latency window.
-                            // PMP44 P0-J: 等待被绝对预算截断——flush 的超时随后
+                            // Never respond before the minimum latency window.
+                            // 等待被绝对预算截断——flush 的超时随后
                             // 强制同一 deadline。
                             compat
                                 .wait_until_minimum_bounded(received_at, Some(absolute_deadline))
                                 .await;
-                            // PMP45 P0-N: 官方顺序——`Message::CreateRoom` 先于
-                            // `CreateRoom(Ok)` 到达客户端。经 P0-I 出站队列 FIFO：
+                            // 官方顺序——`Message::CreateRoom` 先于
+                            // `CreateRoom(Ok)` 到达客户端。经出站队列 FIFO：
                             // 先入队 `Packet(Message::CreateRoom)`，再 flush
                             // `CreateRoom(Ok)`，Message 必然先被写出（官方 phira-mp
-                            // 同样是 CreateRoom 消息先行，PMP44 曾把 post-create
+                            // 同样是 CreateRoom 消息先行；此前的实现曾把 post-create
                             // 事件放到响应之后——违反该顺序，客户端可能错过房间
                             // 创建通知）。
                             if created_room {
@@ -3176,7 +3175,7 @@ impl Session {
                             // A None result that is neither NoResponseExpected nor
                             // JoinRoom's internally-delivered response is a silent
                             // drop — count it so CI/observability can assert the
-                            // counter stays at zero (P1).
+                            // counter stays at zero.
                             ProtocolTrace::get()
                                 .silent_response_paths
                                 .fetch_add(1, Ordering::Relaxed);
@@ -3243,7 +3242,7 @@ impl Session {
             _session_permit: session_permit,
         });
         let _ = this.set(Arc::clone(&res));
-        // PMP45 P0-M: Session 构造完成，向出站任务注入 Weak（P0-M 补偿投递
+        // Session 构造完成，向出站任务注入 Weak（补偿投递
         // 失败时据此关闭 origin Session）。
         let _ = outbound_session_weak.set(Arc::downgrade(&res));
         this_inited.notify_one();
@@ -3255,7 +3254,7 @@ impl Session {
         self.stream.version()
     }
 
-    /// PMP45 P0-D: 标记认证完成（Active）。认证回调在 `AuthPhase::Active`
+    /// 标记认证完成（Active）。认证回调在 `AuthPhase::Active`
     /// 时调用；`server::accept` 等待 `active_notify` 才把 Session 发布进全局
     /// sessions 表。使用 `notify_one`（存储一个 permit），避免 accept 检查
     /// `active` 与等待之间的丢失唤醒。
@@ -3271,14 +3270,14 @@ impl Session {
         &self.user.name
     }
 
-    /// `room_seq` 是产生该事件时 Room Actor 的权威状态事件序号（PMP47 B：事件
+    /// `room_seq` 是产生该事件时 Room Actor 的权威状态事件序号（事件
     /// 产生时绑定，随出站条目携带，而非出站消费时读共享镜像）。非房间来源或
     /// 非状态事件（命令响应/Chat/遥测）传 `None`。
     #[allow(clippy::unused_async)]
     pub async fn try_send(&self, cmd: ServerCommand, room_seq: Option<u64>) {
-        // PMP44 P0-I: 统一经出站队列。未激活时由出站任务缓冲进 gate（沿用
-        // P0-G 有界剔除）；激活后直通送写。通道满说明该客户端跟不上（慢
-        // 消费者），断开连接而非拖累 Room Actor 广播（P0-I §13.4）。
+        // 统一经出站队列。未激活时由出站任务缓冲进 gate（沿用有界剔除）；
+        // 激活后直通送写。通道满说明该客户端跟不上（慢
+        // 消费者），断开连接而非拖累 Room Actor 广播。
         if self
             .outbound_tx
             .try_send(OutboundItem::Packet { cmd, room_seq })
@@ -3304,12 +3303,12 @@ impl Session {
             })
     }
 
-    /// Send a command and block until the packet has been flushed to the socket
-    /// (P0-E/P0-F). Every request-type response — Authenticate, CreateRoom,
+    /// Send a command and block until the packet has been flushed to the socket.
+    /// Every request-type response — Authenticate, CreateRoom,
     /// JoinRoom, RequestStart, Ready, CancelReady, LeaveRoom, Chat, LockRoom,
     /// CycleRoom, SelectChart, Played, Abort — must be proven written to the
-    /// wire, not merely queued (P0-G). The flush runs inside the single
-    /// per-session outbound task (P0-I), so it is ordered against buffered
+    /// wire, not merely queued. The flush runs inside the single
+    /// per-session outbound task, so it is ordered against buffered
     /// events and post-response compensations. A flush failure closes the
     /// transport and enters the existing lost-connection path.
     pub async fn send_and_flush(&self, cmd: ServerCommand) -> Result<()> {
@@ -3378,7 +3377,7 @@ mod tests {
 
     #[test]
     fn restore_previous_requires_clear_succeeded_and_previous_binding() {
-        // PMP46 Blocker 1: 旧绑定恢复守卫——只有本次失败认证确实是当前绑定
+        // 旧绑定恢复守卫——只有本次失败认证确实是当前绑定
         //（`clear_session_if_matches` 成功，证明无更新的 C 接管）且存在可
         // 恢复的旧绑定（A + previous_generation）时才恢复 A。
         // clear 失败（更新的 C 已接管）→ 让 C 胜出，不恢复 A。
@@ -3403,7 +3402,7 @@ mod tests {
 
     #[test]
     fn to_room_origin_of_dropped_session_is_none() {
-        // PMP44 P0-C: an origin whose session is already dropped projects to
+        // An origin whose session is already dropped projects to
         // `None`, so the room actor treats it as a non-session token.
         let origin = CommandOrigin {
             session: Weak::new(),
@@ -3412,7 +3411,7 @@ mod tests {
         assert!(origin.to_room_origin().is_none());
     }
 
-    /// PMP44 P0-G: 测试用默认上限的 gate（数量 8 / 字节 64KiB / 时长 8000ms）。
+    /// 测试用默认上限的 gate（数量 8 / 字节 64KiB / 时长 8000ms）。
     fn test_gate() -> SessionOutboundGate {
         SessionOutboundGate::new(8, 64 * 1024, Duration::from_millis(8000))
     }
@@ -3485,7 +3484,7 @@ mod tests {
         let _ = gate.send_and_flush(&sink, ServerCommand::Pong).await;
     }
 
-    /// PMP44 P0-G: 缓冲超过数量上限时，控制事件丢弃最旧（保留最新），
+    /// 缓冲超过数量上限时，控制事件丢弃最旧（保留最新），
     /// 高频遥测直接 coalesce。
     #[tokio::test]
     async fn outbound_gate_bounded_control_keeps_latest_telemetry_dropped() {
@@ -3527,7 +3526,7 @@ mod tests {
         );
     }
 
-    /// PMP44 P0-G: 排空期间发送失败 → activate 返回 Err，屏障保持未激活，
+    /// 排空期间发送失败 → activate 返回 Err，屏障保持未激活，
     /// 剩余缓冲被清空（fail-closed）。
     #[tokio::test]
     async fn outbound_gate_activation_failure_fail_closed() {
@@ -3547,10 +3546,10 @@ mod tests {
         assert!(sink2.sent.lock().unwrap().is_empty());
     }
 
-    /// PMP44 P0-H / PMP45 P0-G / PMP46 Blocker 2: 快照切换屏障——`room_seq <=
+    /// 快照切换屏障——`room_seq <=
     /// cutover`（snapshot_seq）的 **SnapshotCovered** 缓冲事件（快照已包含）
     /// 在激活时被剔除；`room_seq > cutover`（快照点之后到达）的事件正常发送。
-    /// Chat 是 `NonSnapshot`，无论序号一律发送（修复 §11 的认证窗口聊天丢失）。
+    /// Chat 是 `NonSnapshot`，无论序号一律发送（修复认证窗口聊天丢失）。
     #[tokio::test]
     async fn outbound_gate_cutover_drops_snapshot_events_sends_delta() {
         let gate = test_gate();
@@ -3566,7 +3565,7 @@ mod tests {
                 None,
             );
         }
-        // cutover = BindAndSnapshot 返回的 snapshot_seq（Room Actor 序号，audit §7.5）。
+        // cutover = BindAndSnapshot 返回的 snapshot_seq（Room Actor 序号）。
         let _cutover = gate.begin_room_cutover(5).await;
         // 快照构建期间到达的事件（快照未包含，必须发送）。
         {
@@ -3578,7 +3577,7 @@ mod tests {
 
         let sent = sink.sent.lock().unwrap();
         // ChangeHost(true) 是 SnapshotCovered 且 room_seq 5 <= cutover 5 → 剔除；
-        // Chat(Ok) 与 Message::GameStart 是 NonSnapshot → 必须发送（P0-G）；
+        // Chat(Ok) 与 Message::GameStart 是 NonSnapshot → 必须发送；
         // Pong 是 Telemetry → 发送；ChangeHost(false) 是快照点后增量（room_seq 6）→ 发送。
         assert_eq!(sent.len(), 4, "only snapshot-covered events are cut over");
         assert!(matches!(sent[0], ServerCommand::Chat(Ok(()))));
@@ -3590,11 +3589,11 @@ mod tests {
         assert!(matches!(sent[3], ServerCommand::ChangeHost(false)));
     }
 
-    /// PMP47 B / PMP45 P0-G: 慢消费者（阻塞的出站队列）——缓冲接近上限，控制
+    /// 慢消费者（阻塞的出站队列）——缓冲接近上限，控制
     /// 事件 drop-oldest 剔除与快照切换剔除共存。cutover 只剔除
     /// `room_seq <= snapshot_seq` 的 SnapshotCovered（快照已包含）；快照点后
     /// 的增量（`room_seq > snapshot_seq`）与 Chat（`room_seq = None`）在出站
-    /// 队列被压满（drop-oldest 逐出最旧）时仍绝不丢失（audit §7.5 / §11）。
+    /// 队列被压满（drop-oldest 逐出最旧）时仍绝不丢失。
     #[tokio::test]
     async fn outbound_gate_cutover_blocked_queue_drops_covered_keeps_delta_and_chat() {
         let gate = SessionOutboundGate::new(3, 64 * 1024, Duration::from_millis(8000));
@@ -3608,7 +3607,7 @@ mod tests {
             gate.push_bounded(&mut pending, ServerCommand::LockRoom(Ok(())), Some(2));
             gate.push_bounded(&mut pending, ServerCommand::ChangeHost(true), Some(3));
         }
-        // cutover = BindAndSnapshot 返回的 snapshot_seq（Room Actor 序号，audit §7.5）。
+        // cutover = BindAndSnapshot 返回的 snapshot_seq（Room Actor 序号）。
         let _cutover = gate.begin_room_cutover(3).await;
 
         // 快照构建期间（出站队列阻塞）Room Actor 继续广播：一条 Chat（cutover
@@ -3641,7 +3640,7 @@ mod tests {
         assert!(matches!(sent[1], ServerCommand::ChangeHost(false)));
     }
 
-    /// PMP45 P0-G: `classify_command` 分类——快照覆盖/非快照/遥测。
+    /// `classify_command` 分类——快照覆盖/非快照/遥测。
     #[test]
     fn gate_classify_command_splits_snapshot_vs_semantic_vs_telemetry() {
         assert_eq!(
@@ -3701,7 +3700,7 @@ mod tests {
         );
     }
 
-    /// PMP45 P0-H: 控制事件溢出 → fail-closed。单条非遥测事件单独超过字节
+    /// 控制事件溢出 → fail-closed。单条非遥测事件单独超过字节
     /// 预算时，`push_bounded` 置 `overflowed`，`activate` 返回 `Err`。
     #[tokio::test]
     async fn outbound_gate_control_overflow_fail_closed() {
@@ -3740,7 +3739,7 @@ mod tests {
         assert!(!gate.is_activated());
     }
 
-    /// PMP44 P0-G: 认证屏障超时未激活 → auth_duration_exceeded。
+    /// 认证屏障超时未激活 → auth_duration_exceeded。
     #[tokio::test]
     async fn outbound_gate_auth_duration_exceeded_reports() {
         // 零时长屏障：短暂等待后必然超时（避免 Instant 分辨率导致的抖动）。
@@ -3752,7 +3751,7 @@ mod tests {
         assert!(!fresh.auth_duration_exceeded());
     }
 
-    /// PMP44 P0-E: 认证阶段按
+    /// 认证阶段按
     /// Authenticating → ResponseFlushed → Active 单向推进；
     /// flush 失败必须回滚，只有进入 Active 后才不再回滚。
     /// WAL 异步后移：不再有 DurableAccepted 阶段，回滚判定不依赖 WAL。
@@ -3774,7 +3773,7 @@ mod tests {
         assert!(!should_rollback_auth(AuthPhase::Active, false));
     }
 
-    /// PMP47 B / force-move 回归: `JoinRoom(Ok)` 响应是 NonSnapshot（命令响应，
+    /// Force-move 回归: `JoinRoom(Ok)` 响应是 NonSnapshot（命令响应，
     /// room_seq=None），即使快照切换 cutover 已设置也绝不剔除——被强制转移的
     /// 用户即使处于认证窗口（gate 未激活、响应被缓冲），激活时也会收到
     /// 「加入新房间」响应，而不是被 gate 误删后卡住直到重连。

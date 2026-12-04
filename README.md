@@ -85,7 +85,7 @@ sudo ./install.sh rollback
 sudo ./install.sh uninstall
 ```
 
-完整选项与 INST-01..18 对照见 [docs/installer.md](docs/installer.md)。
+完整选项与安装器验收对照见 [docs/installer.md](docs/installer.md)。
 
 ## 快速开始
 

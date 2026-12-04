@@ -7,16 +7,16 @@ use serde_json::Value;
 use std::time::Instant;
 
 impl RoomCommandGateway {
-    // ── BindAndSnapshot (PMP45 P0-F) ────────────────────────────────────────
+    // ── BindAndSnapshot ────────────────────────────────────────
 
-    /// PMP45 P0-F: 原子认证快照。把 `BindAndSnapshot` 路由进房间 mailbox，让
+    /// 原子认证快照。把 `BindAndSnapshot` 路由进房间 mailbox，让
     /// Room Actor 在自身的排序点一次性捕获 `ClientRoomState`（state / members
     /// / display_names 全部来自 actor_state），并返回快照数据与权威
-    /// `snapshot_seq`（room_event_seq，PMP46 Blocker 2）。
+    /// `snapshot_seq`（room_event_seq）。
     ///
     /// `deadline` 为绝对 actor 截止（认证绝对预算）；`None` 时回退到 mailbox
     /// 内部 30s 超时。失败（mailbox 不可用/超时/拒绝）返回 `Err`，认证路径
-    /// fail-closed（audit §7.5）——绝不回退到非原子的
+    /// fail-closed——绝不回退到非原子的
     /// `session_room::build_client_room_state` 进入 Active。
     pub async fn bind_and_snapshot(
         &self,
@@ -58,7 +58,7 @@ impl RoomCommandGateway {
     /// commands; non-session callers (CLI/admin/force-move) pass `None` and the
     /// gateway falls back to the internal 30s room-mailbox timeout.
     /// `origin` is the issuing Session (id + generation) for session-originated
-    /// commands; non-session callers pass `None` (PMP44 P0-C).
+    /// commands; non-session callers pass `None`.
     pub async fn set_chart(
         &self,
         state: &PlusServerState,

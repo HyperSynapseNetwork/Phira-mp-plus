@@ -149,7 +149,7 @@ async fn main() -> Result<()> {
         });
     }
 
-    // PMP44 P1 §33: 启动时序可观测性 —— 打印生效的官方客户端兼容时序参数，
+    // 启动时序可观测性 —— 打印生效的官方客户端兼容时序参数，
     // 便于运维在启动时一眼核对兼容时间线（最低响应时延 / 命令 deadline /
     // 认证 deadline / ProtocolHack 补偿延迟）。
     info!(
@@ -552,7 +552,7 @@ async fn main() -> Result<()> {
 
     // Emit a reconciliation of what the high-frequency writer accepted,
     // committed, dropped, and left pending so operators can verify durability
-    // at exit (PMP41 P0-H / §25.8).  The worker has stopped, so the sequence
+    // at exit. The worker has stopped, so the sequence
     // tracker is stable and this split is exact.
     let hf_recon = server.state.high_frequency_writer.stats().reconciliation();
     if hf_recon.dropped > 0 || hf_recon.pending > 0 {
@@ -594,8 +594,8 @@ async fn main() -> Result<()> {
 
     // Record the final heartbeat on graceful shutdown so that any playtime
     // sessions left open (e.g. if the client never sent UserOffline) accrue
-    // playtime only up to this instant, not up to the next startup (P0-H).
-    // Respect the shared remaining shutdown budget (P1).
+    // playtime only up to this instant, not up to the next startup.
+    // Respect the shared remaining shutdown budget.
     let budget = remaining();
     if !budget.is_zero() {
         let instance_id = phira_mp_plus_server::server_instance::current();
@@ -660,7 +660,7 @@ async fn main() -> Result<()> {
     } else {
         // Persistence flush or shutdown did not complete within the graceful
         // shutdown timeout — this now includes the high-frequency writer
-        // (PMP41 P0-H).  Return a non-zero exit code so systemd, Docker, and
+        // Return a non-zero exit code so systemd, Docker, and
         // container orchestrators can distinguish an incomplete shutdown from
         // a clean one.  The server binary still exits; the operator may
         // configure a higher graceful_shutdown_timeout_secs if this is a
