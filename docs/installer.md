@@ -128,7 +128,7 @@ sudo ./install.sh uninstall --purge --yes
 
 ## 中国大陆网络提示
 
-安装器不内置第三方镜像（避免自动改写下载源、削弱校验信任）。网络受限时可用：
+安装器使用官方 GitHub 下载源。网络受限时可：
 
 ```sh
 # 1) 走系统/终端代理（curl 自动遵循 HTTPS_PROXY）
@@ -141,9 +141,6 @@ sudo ./install.sh install --version v1.2.3
 # 3) 完全离线：先自行下载并校验资产，再本地安装
 sudo ./install.sh install --local-binary /path/to/phira-mp-plus-server
 ```
-
-若在代理/镜像层缓存了 Release 资产，请保证 `SHA256SUMS` 与二进制来自同一来源；
-安装器仍会做校验，签名/provenance 校验逻辑不因网络路径而放宽。
 
 ## 限制
 
