@@ -2,7 +2,7 @@
 # Phira-mp+ one-click installer / lifecycle manager (POSIX sh).
 #
 # Commands: install (default), upgrade, rollback, uninstall, doctor, version
-# Covers the INST-01..INST-18 acceptance matrix: environment detection, secure
+# Covers the installer acceptance matrix: environment detection, secure
 # download with checksum + provenance/signature verification, database checks,
 # config/service generation, health gating, version pinning, upgrade/rollback,
 # idempotent re-runs, safe uninstall, JSON/non-interactive mode and docs.
@@ -78,7 +78,7 @@ warn() {
   fi
 }
 
-# Fail with a stable exit code (INST-15): 2 usage, 3 environment,
+# Fail with a stable exit code: 2 usage, 3 environment,
 # 4 download/verification, 5 database, 6 config, 7 service, 8 health,
 # 9 rollback refused (irreversible migration).
 fail() {
@@ -142,7 +142,7 @@ usage() {
   version       打印已安装版本。
 
 版本与来源:
-  --version vX.Y.Z        精确版本（INST-09）；默认取 GitHub 最新 Release。
+  --version vX.Y.Z        精确版本；默认取 GitHub 最新 Release。
   --base-url URL          Release 下载基址（默认官方 GitHub Releases）。
   --local-binary PATH     离线安装/升级（跳过下载）。
   --pubkey PATH           SHA256SUMS.sig（minisign）公钥。
@@ -158,7 +158,7 @@ usage() {
   --service-name NAME     systemd unit 名称（默认 phira-mp-plus）。
   --no-service            不写/不启动 systemd（容器或测试环境）。
 
-配置（INST-04/05/06）:
+配置:
   --port N                游戏 TCP 端口（默认 12346）。
   --http-port N           HTTP 端口，0 表示关闭（默认 12347）。
   --http-bind ADDR        HTTP 绑定地址（默认 127.0.0.1）。
@@ -189,7 +189,7 @@ usage() {
         7 服务, 8 健康检查, 9 前向迁移后拒绝回滚。
 USAGE
 }
-# ── environment detection (INST-01) ────────────────────────────────────
+# ── environment detection ──────────────────────────────────────────────
 detect_os() {
   case $(uname -s) in
     Linux) printf 'linux' ;;
@@ -309,7 +309,7 @@ yaml_quote() {
   printf '"%s"' "$(printf '%s' "$value" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g')"
 }
 
-# ── config rendering (INST-05) ─────────────────────────────────────────
+# ── config rendering ──────────────────────────────────────────────────
 render_config() {
   ids=$(normalize_ids "$ADMIN_IDS")
   monitors=$(normalize_ids "$MONITORS")
@@ -393,7 +393,7 @@ print_plan() {
   fi
 }
 
-# ── secure download (INST-03) ──────────────────────────────────────────
+# ── secure download ───────────────────────────────────────────────────
 resolve_version() {
   if [ -n "$VERSION" ] && [ "$VERSION" != "latest" ]; then
     valid_tag "$VERSION" || fail 2 "invalid version tag: $VERSION (expected vX.Y.Z)"
@@ -471,7 +471,7 @@ cleanup_tmp() {
   fi
 }
 
-# ── database (INST-04) ─────────────────────────────────────────────────
+# ── database ──────────────────────────────────────────────────────────
 read_db_url() {
   if [ -z "$DB_URL" ] && [ -n "$DB_URL_FILE" ]; then
     [ -r "$DB_URL_FILE" ] || fail 5 "cannot read --db-url-file: $DB_URL_FILE"
@@ -513,7 +513,7 @@ read_schema_version() {
   fi
 }
 
-# ── filesystem / identity (INST-06) ────────────────────────────────────
+# ── filesystem / identity ─────────────────────────────────────────────
 need_root() {
   # --no-service explicitly opts out of system integration (containers, CI,
   # user-owned prefixes); those callers only need write access to their paths.
@@ -626,7 +626,7 @@ cmd_install() {
   else
     resolve_version
     # Download/verify before touching users or directories: a failed network
-    # or checksum step must leave the host unchanged (INST-12).
+    # or checksum step must leave the host unchanged.
     download_release
   fi
   ensure_user
@@ -812,7 +812,7 @@ self_test() {
   after=$(find "$tmp" -type f | wc -l)
   [ "$before" = "$after" ] || fail 1 "print-config wrote files"
 
-  # Offline lifecycle sandbox (INST-10..14): install -> upgrade -> rollback ->
+  # Offline lifecycle sandbox: install -> upgrade -> rollback ->
   # uninstall, using a fake binary and no systemd/PG. Runs the real CLI paths.
   sandbox="$tmp/sandbox"
   prefix="$sandbox/opt"
@@ -835,7 +835,7 @@ self_test() {
   [ "$(cat "$prefix/VERSION")" = "1.0.0" ] || fail 1 "install version marker"
   [ -f "$etc/server_config.yml" ] || fail 1 "install did not write config"
 
-  # Re-running install must not destroy the config (INST-13).
+  # Re-running install must not destroy the config.
   printf 'sentinel: true
 ' >"$etc/server_config.yml"
   run_installer install --local-binary "$fake1" --version v1.0.0 >/dev/null

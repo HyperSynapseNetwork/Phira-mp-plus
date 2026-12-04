@@ -416,7 +416,7 @@ impl DbManager {
     ///
     /// Returns `Err` on database failure so callers can fail-closed — folding
     /// SQL errors into `false` would let crash recovery abort a genuinely
-    /// completed round on a transient DB error (P0-11).
+    /// completed round on a transient DB error.
     pub async fn has_round_completion_event(
         &self,
         round_uuid: &str,

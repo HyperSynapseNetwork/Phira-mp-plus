@@ -114,7 +114,7 @@ jobs:
       - name: Check (Windows)
         run: cargo check --locked --workspace --all-targets --all-features --target x86_64-pc-windows-msvc
 
-  # Real PostgreSQL tests (T165a): JSONB batch shape, retention, migration
+  # Real PostgreSQL tests: JSONB batch shape, retention, migration
   # upgrades. The regular check job skips the PG-gated tests because it has no
   # database service.
   db-tests:

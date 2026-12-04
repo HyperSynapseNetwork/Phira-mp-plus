@@ -186,7 +186,7 @@ pub(crate) async fn run_admin_kick_user(
     };
     // Capture the session id BEFORE clearing the user's session ref below, so
     // the kick's offline/disconnect events can strictly target this session
-    // (P0-E: strict session generation).
+    // (strict session generation).
     let disconnected_session_id = target_session
         .as_ref()
         .map(|s| s.id.to_string())

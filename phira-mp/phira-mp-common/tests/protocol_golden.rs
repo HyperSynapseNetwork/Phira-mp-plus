@@ -1,14 +1,14 @@
 //! Golden packet wire-format tests for the official Phira MP protocol.
 //!
-//! STABILITY WARNING (PMP44 §27 / §33):
+//! STABILITY WARNING:
 //! These tests PIN the exact byte layout of every packet on the wire. They are
 //! the compatibility contract with the official Phira protocol. Any change to
 //! an enum discriminant, field order, or primitive encoding (uleb vs fixed,
 //! LE vs BE, bool width, string framing) will break these tests — that is
 //! intentional. Do NOT "fix" a failing golden test by editing the expected
 //! bytes; if the layout truly must change, run a full protocol-compat audit
-//! against the official Phira client/server first (PMP44 §27) and update the
-//! pins here with an explicit record of the compat decision (PMP44 §33).
+//! against the official Phira client/server first and update the
+//! pins here with an explicit record of the compat decision.
 //!
 //! Discriminant rule: the `BinaryData` derive macro in phira-mp-macros assigns
 //! enum discriminants as the VARIANT INDEX AS u8 (0,1,2,... in declaration
@@ -107,7 +107,7 @@ fn round_trip_ok<T: BinaryData + std::fmt::Debug>(val: &T) {
 }
 
 // ── 1. discriminant golden values ──────────────────────────────────────────────
-// Official-protocol wire-format pins (PMP44 §27/§33). These MUST NOT change
+// Official-protocol wire-format pins. These MUST NOT change
 // without a protocol-compat audit.
 
 #[test]
@@ -480,7 +480,7 @@ fn rejects_overflowing_uleb_lengths() {
 }
 
 // ── 3. field layout golden (exact byte arrays) ─────────────────────────────────
-// Official-protocol wire-format pins (PMP44 §27/§33). Each byte is load-bearing.
+// Official-protocol wire-format pins. Each byte is load-bearing.
 
 #[test]
 fn golden_simple_packets() {

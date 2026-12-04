@@ -251,7 +251,7 @@ async fn try_copy_write_inner(
 pub(crate) fn batch_uuid(min_seq: u64, max_seq: u64, instance_id: &str) -> String {
     // Include the server instance ID so the batch key is unique across boots:
     // the HF admission sequence restarts at 1 each boot, so a bare hf-{min}-{max}
-    // key would collide with a pre-restart batch and be deduplicated wrongly (P1).
+    // key would collide with a pre-restart batch and be deduplicated wrongly.
     format!("hf-{instance_id}-{min_seq}-{max_seq}")
 }
 

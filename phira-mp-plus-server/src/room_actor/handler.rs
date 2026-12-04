@@ -127,10 +127,10 @@ fn ok(payload: RoomCommandPayload) -> RoomCommandResult {
     RoomCommandResult::ok(payload, RoomCommandDelivery::PerRoomMailbox)
 }
 
-/// PMP47 B: 该房间当前权威状态事件序号。Room 广播总线上每次 `bump_room_seq`
+/// 该房间当前权威状态事件序号。Room 广播总线上每次 `bump_room_seq`
 /// 都会把新序号写入 `Room::last_room_seq`；Handler 的直发（`try_send`）在
 /// **事件产生时**读取它给 `SnapshotCovered` 事件打戳（`room_seq`），随出站
-/// 条目携带，而非出站消费时读共享镜像——避免 N+1 over-stamp（audit §7.5）。
+/// 条目携带，而非出站消费时读共享镜像——避免 N+1 over-stamp。
 fn room_seq(lc: &dyn RoomLifecycle) -> Option<u64> {
     Some(
         lc.room()
@@ -139,12 +139,12 @@ fn room_seq(lc: &dyn RoomLifecycle) -> Option<u64> {
     )
 }
 
-/// PMP46 Blocker 2 / PMP47 B: 权威状态事件序号递增 + 写入 Room 广播总线的
+/// 权威状态事件序号递增 + 写入 Room 广播总线的
 /// `last_room_seq` 镜像。每次权威状态变更前调用：`room_event_seq` 递增后立即
 /// 把新值写入 `Room::last_room_seq`（emit-time binding）。此后该命令发出的
 /// 广播/直发事件，其 Gate 条目都会以本事件真实序号打戳——认证激活时
 /// `room_seq <= snapshot_seq` 才剔除（快照已包含），快照点之后的事件绝不误删
-/// （audit §7.5）。`BindAndSnapshot` 不调用（只读）。
+/// `BindAndSnapshot` 不调用（只读）。
 async fn bump_room_seq(
     lc: &dyn RoomLifecycle,
     state: &mut crate::room_actor::actor::RoomState,
@@ -156,7 +156,7 @@ async fn bump_room_seq(
     seq
 }
 
-/// Refuse a room command whose absolute actor deadline has passed (P0-C/P0-G).
+/// Refuse a room command whose absolute actor deadline has passed.
 ///
 /// Counts the refusal as a blocked late commit and returns the matching error
 /// result so the caller answers the client with the corresponding `Err`
@@ -175,7 +175,7 @@ fn deadline_refused(deadline: std::time::Instant) -> RoomCommandResult {
 /// Pure staleness decision for an origin token vs a user's current binding
 /// snapshot. A `None` origin (non-session caller — CLI/admin/recovery) is never
 /// stale. A session origin is stale when the binding generation moved OR the
-/// bound session id no longer matches the origin session id (PMP44 P0-C).
+/// bound session id no longer matches the origin session id.
 fn origin_token_stale(
     origin: &RoomOrigin,
     binding_generation: u64,
@@ -189,7 +189,7 @@ fn origin_token_stale(
     binding_generation != *generation || bound_session_id != Some(*session_id)
 }
 
-/// PMP44 P0-C: re-validate the originating Session's generation against the
+/// Re-validate the originating Session's generation against the
 /// user's CURRENT binding at the room-actor commit point. A reconnect while the
 /// command waited in the room mailbox bumps the generation, so a stale origin
 /// (old session + old generation) must never mutate authoritative room state.
@@ -216,7 +216,7 @@ async fn origin_stale(lc: &dyn RoomLifecycle, origin: &RoomOrigin, user_id: i32)
 }
 
 /// Refuse a room command whose originating Session was superseded while the
-/// command waited in the room mailbox (PMP44 P0-C). Counts the refusal so CI
+/// command waited in the room mailbox. Counts the refusal so tests
 /// can assert it stays 0 under normal operation.
 fn refuse_stale_origin() -> RoomCommandResult {
     ProtocolTrace::get()
@@ -404,24 +404,24 @@ async fn save_round_history(
     Some(round)
 }
 
-/// PMP44 P0-N: Ready 检查结果——区分等待、成功开始、开始失败。
+/// Ready 检查结果——区分等待、成功开始、开始失败。
 enum ReadyCheckOutcome {
     /// 尚未全员 Ready（或不在 WaitForReady），没有新的开赛尝试。
     Waiting,
     /// 全员 Ready（或 admin 强开）且持久化 open_round 成功，房间已进入 Playing。
     Started,
     /// 全员 Ready 但持久化 open_round 失败——房间退回 WaitingForReady，此前
-    /// 已 Ready 的客户端必须收到 CancelReady 以收敛本地 Ready 状态（audit §18）。
+    /// 已 Ready 的客户端必须收到 CancelReady 以收敛本地 Ready 状态。
     StartFailed,
 }
 
 /// Check if all users are ready (transition to Playing) or all have finished (transition to SelectChart).
 ///
 /// `deadline` is the absolute actor deadline of the command that triggered the
-/// check (P0-F). The durable round-open write is bounded by the remaining
+/// check. The durable round-open write is bounded by the remaining
 /// budget so a stalled database cannot wedge the room actor forever.
 ///
-/// PMP44 P0-N: 返回 [`ReadyCheckOutcome`] 供调用方区分等待/成功/失败——round
+/// 返回 [`ReadyCheckOutcome`] 供调用方区分等待/成功/失败——round
 /// open 失败时此前已 Ready 的用户会收到 CancelReady，避免客户端与服务器
 /// Ready 状态发散。
 async fn check_all_ready(
@@ -472,7 +472,7 @@ async fn check_all_ready(
                 let round_id = uuid::Uuid::new_v4();
                 as_.state.round.round_id = Some(round_id);
 
-                // --- FIX P0-D(1): open_round FIRST (durable admission) ---
+                // --- open_round first (durable admission) ---
                 // If open_round fails, revert state and return to WaitForReady
                 // instead of transitioning to Playing without a persisted round.
                 if let Some(rs) = &lc.room().round_store {
@@ -491,7 +491,7 @@ async fn check_all_ready(
                             .unwrap_or(0),
                         finished_at: None,
                     };
-                    // P0-F: bound the durable DB write by the remaining deadline
+                    // Bound the durable DB write by the remaining deadline
                     // so a stalled database cannot wedge the room actor forever.
                     let remaining = deadline.saturating_duration_since(std::time::Instant::now());
                     let open_outcome = if remaining.is_zero() {
@@ -508,7 +508,7 @@ async fn check_all_ready(
                             room = %lc.room().id, round = %round_id,
                             "round store: failed to open round, aborting game start: {e}"
                         );
-                        // PMP44 P0-N: 记录本次开赛尝试前已 Ready 的用户——round
+                        // 记录本次开赛尝试前已 Ready 的用户——round
                         // open 失败后这些用户的服务端 Ready 状态将被清除，必须向
                         // 客户端发送 CancelReady 收敛本地状态。
                         let ready_before: Vec<i32> = {
@@ -520,7 +520,7 @@ async fn check_all_ready(
                                 Vec::new()
                             }
                         };
-                        // P0-F: clear the ready set so the room returns to an
+                        // Clear the ready set so the room returns to an
                         // explicitly retryable WaitingForReady instead of a
                         // full-ready dead state where no further start can occur.
                         if let InternalRoomState::WaitForReady {
@@ -542,7 +542,7 @@ async fn check_all_ready(
                             .send_system_msg_simple("game-start-failed-retry")
                             .await;
                         broadcast_state_change(lc, &as_.state.lifecycle, as_.state.chart).await;
-                        // PMP44 P0-N: 向此前所有已 Ready 的用户发送官方 CancelReady，
+                        // 向此前所有已 Ready 的用户发送官方 CancelReady，
                         // 使客户端本地 Ready 状态与服务器收敛（服务器 started 已清空）。
                         for uid in ready_before {
                             if let Some(u) = lc.users().await.into_iter().find(|u| u.id == uid) {
@@ -770,7 +770,7 @@ async fn check_all_ready(
 /// Transition to Playing — unready players are marked aborted.
 /// Used by the ready countdown timer and can be reused for other auto-start paths.
 ///
-/// `deadline` bounds the durable round-open write (P0-F) so a stalled database
+/// `deadline` bounds the durable round-open write so a stalled database
 /// cannot wedge the room actor. Non-session callers (e.g. the ready-countdown
 /// tick in the mailbox) pass `Instant::now() + 30s`.
 pub(super) async fn force_start_playing(
@@ -781,8 +781,8 @@ pub(super) async fn force_start_playing(
     if !matches!(state.lifecycle, InternalRoomState::WaitForReady { .. }) {
         return;
     }
-    // PMP46 Blocker 2: 强制开赛推进 lifecycle，递增序号保证其广播的 ChangeState
-    // 不会被认证 cutover 误删（audit §7.5）。
+    // 强制开赛推进 lifecycle，递增序号保证其广播的 ChangeState
+    // 不会被认证 cutover 误删。
     let _seq = bump_room_seq(lc, &mut *state).await;
     state.ready_countdown_started_at = None;
 
@@ -824,7 +824,7 @@ pub(super) async fn force_start_playing(
     state.round.round_id = Some(round_id);
     info!(room = lc.room().id.to_string(), round = %round_id, "game start (ready timeout)");
 
-    // --- FIX P0-D(1): open_round FIRST (durable admission) ---
+    // --- open_round first (durable admission) ---
     // If open_round fails, revert state and return instead of
     // transitioning to Playing without a persisted round.
     if let Some(rs) = &lc.room().round_store {
@@ -843,7 +843,7 @@ pub(super) async fn force_start_playing(
                 .unwrap_or(0),
             finished_at: None,
         };
-        // P0-F: bound the durable DB write by the remaining deadline.
+        // Bound the durable DB write by the remaining deadline.
         let remaining = deadline.saturating_duration_since(std::time::Instant::now());
         let open_outcome = if remaining.is_zero() {
             Err("round open deadline elapsed".to_string())
@@ -859,7 +859,7 @@ pub(super) async fn force_start_playing(
                 room = %lc.room().id, round = %round_id,
                 "round store: failed to open round, aborting force start: {e}"
             );
-            // PMP44 P0-N: 记录强制开赛尝试前已 Ready 的用户——round open 失败后
+            // 记录强制开赛尝试前已 Ready 的用户——round open 失败后
             // 这些用户的服务端 Ready 状态将被清除，必须向客户端发送 CancelReady 收敛。
             let ready_before: Vec<i32> = {
                 if let InternalRoomState::WaitForReady { started, .. } = &state.lifecycle {
@@ -868,7 +868,7 @@ pub(super) async fn force_start_playing(
                     Vec::new()
                 }
             };
-            // P0-F: clear the ready set so the room returns to an explicitly
+            // Clear the ready set so the room returns to an explicitly
             // retryable WaitingForReady instead of a full-ready dead state.
             if let InternalRoomState::WaitForReady {
                 started,
@@ -884,7 +884,7 @@ pub(super) async fn force_start_playing(
                 .send_system_msg_simple("game-start-failed-retry")
                 .await;
             broadcast_state_change(lc, &state.lifecycle, state.chart).await;
-            // PMP44 P0-N: 向此前已 Ready 的用户发送官方 CancelReady，收敛客户端状态。
+            // 向此前已 Ready 的用户发送官方 CancelReady，收敛客户端状态。
             for uid in ready_before {
                 if let Some(u) = lc.users().await.into_iter().find(|u| u.id == uid) {
                     u.try_send(
@@ -965,8 +965,8 @@ pub(super) async fn force_end_playing(
     if !matches!(state.lifecycle, InternalRoomState::Playing { .. }) {
         return;
     }
-    // PMP46 Blocker 2: 强制结算推进 lifecycle，递增序号保证其广播的 ChangeState
-    // 不会被认证 cutover 误删（audit §7.5）。
+    // 强制结算推进 lifecycle，递增序号保证其广播的 ChangeState
+    // 不会被认证 cutover 误删。
     let _seq = bump_room_seq(lc, &mut *state).await;
     // Remove unfinished and un-aborted players by adding them to aborted
     if let InternalRoomState::Playing {
@@ -1106,16 +1106,16 @@ impl RoomCommandHandler {
                 ..
             } => {
                 let as_ = ctx.expect_actor_state();
-                // P0-C/P0-G: never mutate lock state after the absolute actor deadline.
+                // Never mutate lock state after the absolute actor deadline.
                 if crate::official_client_compat::timing::deadline_expired(*deadline) {
                     return deadline_refused(*deadline);
                 }
-                // PMP44 P0-C: the originating session was superseded while the
+                // The originating session was superseded while the
                 // command was queued — refuse the commit.
                 if origin_stale(lc, origin, *actor_user_id).await {
                     return refuse_stale_origin();
                 }
-                // PMP46 Blocker 2: 权威状态变更前递增序号（audit §7.5）。
+                // 权威状态变更前递增序号。
                 let _seq = bump_room_seq(lc, &mut as_.state).await;
                 as_.state.set_locked(*locked);
                 lc.publish_update(PartialRoomData {
@@ -1127,7 +1127,7 @@ impl RoomCommandHandler {
                     room_id: room_id.clone().try_into().unwrap(),
                     locked: *locked,
                 });
-                // PMP44 P0-M: 插件事件是 response-after——权威状态提交 + 官方消息
+                // 插件事件是 response-after——权威状态提交 + 官方消息
                 // 同步返回后，插件回调绝不阻塞 Actor reply。
                 let srv = lc.server_state_arc();
                 let plugin_room_id = room_id.to_string();
@@ -1159,16 +1159,16 @@ impl RoomCommandHandler {
                 ..
             } => {
                 let as_ = ctx.expect_actor_state();
-                // P0-C/P0-G: never mutate cycle state after the absolute actor deadline.
+                // Never mutate cycle state after the absolute actor deadline.
                 if crate::official_client_compat::timing::deadline_expired(*deadline) {
                     return deadline_refused(*deadline);
                 }
-                // PMP44 P0-C: the originating session was superseded while the
+                // The originating session was superseded while the
                 // command was queued — refuse the commit.
                 if origin_stale(lc, origin, *actor_user_id).await {
                     return refuse_stale_origin();
                 }
-                // PMP46 Blocker 2: 权威状态变更前递增序号（audit §7.5）。
+                // 权威状态变更前递增序号。
                 let _seq = bump_room_seq(lc, &mut as_.state).await;
                 as_.state.set_cycle(*cycle);
                 lc.publish_update(PartialRoomData {
@@ -1180,7 +1180,7 @@ impl RoomCommandHandler {
                     room_id: room_id.clone().try_into().unwrap(),
                     cycle: *cycle,
                 });
-                // PMP44 P0-M: 插件事件是 response-after——绝不阻塞 Actor reply。
+                // 插件事件是 response-after——绝不阻塞 Actor reply。
                 let srv = lc.server_state_arc();
                 let plugin_room_id = room_id.to_string();
                 let plugin_user_id = *actor_user_id;
@@ -1206,7 +1206,7 @@ impl RoomCommandHandler {
                 room_id, hidden, ..
             } => {
                 let as_ = ctx.expect_actor_state();
-                // PMP46 Blocker 2: 权威状态变更前递增序号（audit §7.5）。
+                // 权威状态变更前递增序号。
                 let _seq = bump_room_seq(lc, &mut as_.state).await;
                 as_.state.set_hidden(*hidden);
                 let srv = lc.server_state_arc();
@@ -1337,7 +1337,7 @@ impl RoomCommandHandler {
                 room_id, endpoint, ..
             } => {
                 let as_ = ctx.expect_actor_state();
-                // PMP46 Blocker 2: 权威状态变更前递增序号（audit §7.5）。
+                // 权威状态变更前递增序号。
                 let _seq = bump_room_seq(lc, &mut as_.state).await;
                 let endpoint = endpoint.clone();
                 as_.state.control.phira_api_endpoint = endpoint.clone();
@@ -1350,7 +1350,7 @@ impl RoomCommandHandler {
             }
 
             RoomActorCommand::CloseRoom { room_id: _, .. } => {
-                // PMP46 Blocker 2: 权威状态变更前递增序号（audit §7.5）。
+                // 权威状态变更前递增序号。
                 {
                     let as_ = ctx.expect_actor_state();
                     let _seq = bump_room_seq(lc, &mut as_.state).await;
@@ -1420,7 +1420,7 @@ impl RoomCommandHandler {
                         crate::l10n::translate_system(lang, "user-kicked-from-room", &a)
                     })
                     .await;
-                // PMP46 Blocker 2: 权威成员移除前递增序号（audit §7.5）。
+                // 权威成员移除前递增序号。
                 {
                     let as_ = ctx.expect_actor_state();
                     let _seq = bump_room_seq(lc, &mut as_.state).await;
@@ -1521,7 +1521,7 @@ impl RoomCommandHandler {
                     return err("no chart selected");
                 }
 
-                // PMP46 Blocker 2: 权威状态变更前递增序号（audit §7.5）。
+                // 权威状态变更前递增序号。
                 let _seq = bump_room_seq(lc, &mut as_.state).await;
                 as_.state.control.admin_start_pending = true;
                 broadcast_state_change(lc, &as_.state.lifecycle, as_.state.chart).await;
@@ -1575,9 +1575,9 @@ impl RoomCommandHandler {
                 if as_.state.chart.is_none() {
                     return err("no chart selected");
                 }
-                // PMP46 Blocker 2: 权威状态变更前递增序号（audit §7.5）。
+                // 权威状态变更前递增序号。
                 let _seq = bump_room_seq(lc, &mut as_.state).await;
-                // 官方 RequestStart 核心序列（P0-D）：reset_game_time →
+                // 官方 RequestStart 核心序列：reset_game_time →
                 // Message::GameStart → WaitForReady → on_state_change。PMP
                 // 扩展（ready_countdown）紧随其后；不调用 check_all_ready——
                 // 单人/空房不应在无玩家 ready 时立即开赛，由 SetReady / 倒计时
@@ -1603,7 +1603,7 @@ impl RoomCommandHandler {
                 };
                 as_.state.ready_countdown_started_at = Some(now_ms());
                 broadcast_state_change(lc, &as_.state.lifecycle, as_.state.chart).await;
-                // PMP44 P0-M: GameStart 插件事件是 response-after——绝不阻塞 Actor reply。
+                // GameStart 插件事件是 response-after——绝不阻塞 Actor reply。
                 let srv = lc.server_state_arc();
                 let plugin_room_id = room_id.to_string();
                 crate::supervisor_actor::spawn_named(
@@ -1626,7 +1626,7 @@ impl RoomCommandHandler {
                 let canceled =
                     matches!(as_.state.lifecycle, InternalRoomState::WaitForReady { .. });
                 if canceled {
-                    // PMP46 Blocker 2: 权威状态变更前递增序号（audit §7.5）。
+                    // 权威状态变更前递增序号。
                     let _seq = bump_room_seq(lc, &mut as_.state).await;
                     // Restore host privileges if admin_started
                     if let InternalRoomState::WaitForReady { admin_started, .. } =
@@ -1669,17 +1669,17 @@ impl RoomCommandHandler {
                 if !matches!(as_.state.lifecycle, InternalRoomState::SelectChart) {
                     return err("cannot set chart outside SelectChart state");
                 }
-                // P0-C/P0-G: never mutate the selected chart after the absolute
+                // Never mutate the selected chart after the absolute
                 // actor deadline.
                 if crate::official_client_compat::timing::deadline_expired(*deadline) {
                     return deadline_refused(*deadline);
                 }
-                // PMP44 P0-C: the originating session was superseded while the
+                // The originating session was superseded while the
                 // command was queued — refuse the commit.
                 if origin_stale(lc, origin, *actor_user_id).await {
                     return refuse_stale_origin();
                 }
-                // PMP46 Blocker 2: 权威状态变更前递增序号（audit §7.5）。
+                // 权威状态变更前递增序号。
                 let _seq = bump_room_seq(lc, &mut as_.state).await;
                 as_.state.chart = Some(*chart_id);
                 as_.state.chart_name = Some(chart_name.clone());
@@ -1741,16 +1741,16 @@ impl RoomCommandHandler {
                 ..
             } => {
                 let as_ = ctx.expect_actor_state();
-                // P0-G: never write Ready after the absolute actor deadline.
+                // Never write Ready after the absolute actor deadline.
                 if crate::official_client_compat::timing::deadline_expired(*deadline) {
                     return deadline_refused(*deadline);
                 }
-                // PMP44 P0-C: the originating session was superseded while the
+                // The originating session was superseded while the
                 // command was queued — refuse the commit.
                 if origin_stale(lc, origin, *user_id).await {
                     return refuse_stale_origin();
                 }
-                // PMP46 Blocker 2: 权威状态变更前递增序号（audit §7.5）。
+                // 权威状态变更前递增序号。
                 let _seq = bump_room_seq(lc, &mut as_.state).await;
                 match &mut as_.state.lifecycle {
                     InternalRoomState::WaitForReady {
@@ -1773,15 +1773,15 @@ impl RoomCommandHandler {
                                 })
                             }
                             ReadyCheckOutcome::StartFailed => {
-                                // PMP45 P0-L: round open 失败——服务器已清空 started，
+                                // Round open 失败——服务器已清空 started，
                                 // 触发用户不得收到 Ready(Ok)（否则官方客户端本地
-                                // is_ready=true 与服务器分叉，audit §20）。返回错误，
+                                // is_ready=true 与服务器分叉）。返回错误，
                                 // 客户端据此撤销本地 Ready 状态。
                                 err("round start failed")
                             }
                         }
                     }
-                    // P0-D: official phira-mp returns Ok (silent no-op) for Ready
+                    // Official phira-mp returns Ok (silent no-op) for Ready
                     // outside WaitForReady — NOT an error. Replicate the official
                     // server's observable behavior.
                     _ => ok(RoomCommandPayload::UserReady {
@@ -1799,16 +1799,16 @@ impl RoomCommandHandler {
                 ..
             } => {
                 let as_ = ctx.expect_actor_state();
-                // P0-G: never mutate CancelReady state after the absolute deadline.
+                // Never mutate CancelReady state after the absolute deadline.
                 if crate::official_client_compat::timing::deadline_expired(*deadline) {
                     return deadline_refused(*deadline);
                 }
-                // PMP44 P0-C: the originating session was superseded while the
+                // The originating session was superseded while the
                 // command was queued — refuse the commit.
                 if origin_stale(lc, origin, *user_id).await {
                     return refuse_stale_origin();
                 }
-                // PMP46 Blocker 2: 权威状态变更前递增序号（audit §7.5）。
+                // 权威状态变更前递增序号。
                 let _seq = bump_room_seq(lc, &mut as_.state).await;
                 let was_host = as_.state.control.host_id == Some(*user_id);
                 match &mut as_.state.lifecycle {
@@ -1833,7 +1833,7 @@ impl RoomCommandHandler {
                             lc.send_msg(Message::CancelGame { user: *user_id }).await;
                             as_.state.lifecycle = InternalRoomState::SelectChart;
                             broadcast_state_change(lc, &as_.state.lifecycle, as_.state.chart).await;
-                            // P0-D: PMP extension — restore host privileges AFTER
+                            // PMP extension — restore host privileges AFTER
                             // the official core sequence, never interleaved.
                             if admin_started {
                                 if let Some(host) = lc
@@ -1859,7 +1859,7 @@ impl RoomCommandHandler {
                             user_id: *user_id,
                         })
                     }
-                    // P0-D: official phira-mp returns Ok (silent no-op) for
+                    // Official phira-mp returns Ok (silent no-op) for
                     // CancelReady outside WaitForReady — NOT an error.
                     _ => ok(RoomCommandPayload::UserNotReady {
                         room_id: room_id.clone().to_string(),
@@ -1886,7 +1886,7 @@ impl RoomCommandHandler {
                 origin,
                 ..
             } => {
-                // P0-C/P0-G: never insert a result after the absolute actor deadline.
+                // Never insert a result after the absolute actor deadline.
                 if crate::official_client_compat::timing::deadline_expired(*deadline) {
                     // 迟到的成绩被拒绝（返回 deadline 错误给客户端），但绝不能因此
                     // 卡死房间：result 缺失会让 check_all_ready 的 `all(已提交||aborted)`
@@ -1913,12 +1913,12 @@ impl RoomCommandHandler {
                     return deadline_refused(*deadline);
                 }
                 let as_ = ctx.expect_actor_state();
-                // PMP44 P0-C: the originating session was superseded while the
+                // The originating session was superseded while the
                 // command was queued — refuse the commit.
                 if origin_stale(lc, origin, *user_id).await {
                     return refuse_stale_origin();
                 }
-                // PMP46 Blocker 2: 权威状态变更前递增序号（audit §7.5）。
+                // 权威状态变更前递增序号。
                 let _seq = bump_room_seq(lc, &mut as_.state).await;
                 let record = crate::server::Record {
                     id: *record_id,
@@ -1997,8 +1997,8 @@ impl RoomCommandHandler {
                 })
                 .await;
                 let _ = check_all_ready(lc, as_, *deadline).await;
-                // PMP45 P0-O: GameEnd 插件事件是 response-after——插件回调（WASM）
-                // 绝不阻塞 Actor reply（audit §26）。权威提交（results 插入 +
+                // GameEnd 插件事件是 response-after——插件回调（WASM）
+                // 绝不阻塞 Actor reply。权威提交（results 插入 +
                 // Played 消息 + check_all_ready）保持同步。
                 let srv = lc.server_state_arc();
                 let plugin_room_id = room_id.to_string();
@@ -2045,16 +2045,16 @@ impl RoomCommandHandler {
                 ..
             } => {
                 let as_ = ctx.expect_actor_state();
-                // P0-C/P0-G: never insert an abort after the absolute actor deadline.
+                // Never insert an abort after the absolute actor deadline.
                 if crate::official_client_compat::timing::deadline_expired(*deadline) {
                     return deadline_refused(*deadline);
                 }
-                // PMP44 P0-C: the originating session was superseded while the
+                // The originating session was superseded while the
                 // command was queued — refuse the commit.
                 if origin_stale(lc, origin, *user_id).await {
                     return refuse_stale_origin();
                 }
-                // PMP46 Blocker 2: 权威状态变更前递增序号（audit §7.5）。
+                // 权威状态变更前递增序号。
                 let _seq = bump_room_seq(lc, &mut as_.state).await;
                 match &mut as_.state.lifecycle {
                     InternalRoomState::Playing { results, aborted } => {
@@ -2092,19 +2092,19 @@ impl RoomCommandHandler {
                 if as_.state.chart.is_none() {
                     return err("no chart selected");
                 }
-                // P0-G: never transition to WaitForReady after the absolute
+                // Never transition to WaitForReady after the absolute
                 // actor deadline.
                 if crate::official_client_compat::timing::deadline_expired(*deadline) {
                     return deadline_refused(*deadline);
                 }
-                // PMP44 P0-C: the originating session was superseded while the
+                // The originating session was superseded while the
                 // command was queued — refuse the commit.
                 if origin_stale(lc, origin, *user_id).await {
                     return refuse_stale_origin();
                 }
-                // PMP46 Blocker 2: 权威状态变更前递增序号（audit §7.5）。
+                // 权威状态变更前递增序号。
                 let _seq = bump_room_seq(lc, &mut as_.state).await;
-                // Official RequestStart core sequence (P0-D): reset_game_time →
+                // Official RequestStart core sequence: reset_game_time →
                 // Message::GameStart → WaitForReady → on_state_change →
                 // check_all_ready. PMP extensions (ready_countdown_started_at,
                 // plugin event) follow the official core.
@@ -2117,9 +2117,9 @@ impl RoomCommandHandler {
                 as_.state.ready_countdown_started_at = Some(now_ms());
                 broadcast_state_change(lc, &as_.state.lifecycle, as_.state.chart).await;
                 let start_outcome = check_all_ready(lc, as_, *deadline).await;
-                // PMP45 P0-L: round open 失败时返回 Err——发起者不得收到
+                // Round open 失败时返回 Err——发起者不得收到
                 // HostStarted(Ok)（否则客户端认为开赛成功而服务器已退回
-                // WaitForReady 并清空 started，Ready 状态分叉，audit §21）。
+                // WaitForReady 并清空 started，Ready 状态分叉）。
                 if matches!(&start_outcome, ReadyCheckOutcome::StartFailed) {
                     return err("round start failed");
                 }
@@ -2129,7 +2129,7 @@ impl RoomCommandHandler {
                     // Waiting is expected while other room members prepare.
                     tracing::debug!("HostStart: waiting for other players");
                 }
-                // PMP44 P0-M: GameStart 插件事件是 response-after——绝不阻塞 Actor reply。
+                // GameStart 插件事件是 response-after——绝不阻塞 Actor reply。
                 let srv = lc.server_state_arc();
                 let plugin_room_id = room_id.to_string();
                 let plugin_user_id = *user_id;
@@ -2159,19 +2159,19 @@ impl RoomCommandHandler {
                 ..
             } => {
                 let as_ = ctx.expect_actor_state();
-                // PMP45 P0-K: 房间处于 degraded（Join 补偿失败遗留 Ghost member，
+                // 房间处于 degraded（Join 补偿失败遗留 Ghost member，
                 // 成员状态不确定）——在操作员 / 未来 reconcile 清空之前拒绝新的
                 // AddUser（Join），避免在未知成员集合上继续提交。
                 if as_.state.degraded {
                     return err("room join reconciliation pending");
                 }
-                // P0-F/P0-G: never commit a late Join after the absolute actor
+                // Never commit a late Join after the absolute actor
                 // deadline — the client may already have timed out and retried,
                 // and a second Join would then observe "already in room".
                 if crate::official_client_compat::timing::deadline_expired(*deadline) {
                     return deadline_refused(*deadline);
                 }
-                // PMP44 P0-C: the originating session was superseded while the
+                // The originating session was superseded while the
                 // command was queued — a stale Join must never add a member.
                 if origin_stale(lc, origin, *user_id).await {
                     return refuse_stale_origin();
@@ -2218,7 +2218,7 @@ impl RoomCommandHandler {
                         return err("failed to register user connection");
                     }
                 }
-                // PMP46 Blocker 2: 权威状态变更前递增序号（audit §7.5）。
+                // 权威状态变更前递增序号。
                 let _seq = bump_room_seq(lc, &mut as_.state).await;
                 if !as_.state.live {
                     as_.state.live = true;
@@ -2236,7 +2236,7 @@ impl RoomCommandHandler {
                     // must never silently take over a system-hosted room, and
                     // joining an empty room must not make the joiner host.
                 }
-                // PMP44 P0-M: 插件事件是 response-after——成员变更（join）是权威
+                // 插件事件是 response-after——成员变更（join）是权威
                 // 状态提交，插件回调绝不阻塞 Actor reply。
                 let srv = lc.server_state_arc();
                 let plugin_room_id = room_id.to_string();
@@ -2268,11 +2268,11 @@ impl RoomCommandHandler {
                 origin,
                 ..
             } => {
-                // P0-C/P0-G: never mutate membership after the absolute actor deadline.
+                // Never mutate membership after the absolute actor deadline.
                 if crate::official_client_compat::timing::deadline_expired(*deadline) {
                     return deadline_refused(*deadline);
                 }
-                // PMP44 P0-C: the originating session was superseded while the
+                // The originating session was superseded while the
                 // command was queued — refuse the commit.
                 if origin_stale(lc, origin, *user_id).await {
                     return refuse_stale_origin();
@@ -2286,7 +2286,7 @@ impl RoomCommandHandler {
                         .cloned()
                         .or_else(|| monitors.iter().find(|u| u.id == *user_id).cloned())
                 };
-                // PMP46 Blocker 2: 权威成员移除前递增序号（audit §7.5）。
+                // 权威成员移除前递增序号。
                 {
                     let as_ = ctx.expect_actor_state();
                     let _seq = bump_room_seq(lc, &mut as_.state).await;
@@ -2385,7 +2385,7 @@ impl RoomCommandHandler {
                                 .await;
                             }
                         }
-                        // PMP45 P0-O: 插件回调是 response-after（spawn，不经过 room
+                        // 插件回调是 response-after（spawn，不经过 room
                         // mailbox），权威成员移除、on_user_leave、LeaveRoom 广播与
                         // check_all_ready 保持同步（官方可见效果）。
                         //
@@ -2393,7 +2393,7 @@ impl RoomCommandHandler {
                         // 重入——`execute_with_actor` 的 opaque future 通过
                         // `room_mailbox_sender` 的 worker 闭包间接引用自身，形成 E0391
                         // 类型循环。check_all_ready 本身就是 Actor 排序点内的调用，
-                        // 同步执行即满足串行性（audit §26 的阻塞点是 DB 轮次持久化，
+                        // 同步执行即满足串行性（阻塞点是 DB 轮次持久化，
                         // 其由 round_store 的 remaining-timeout 限制，不会无限阻塞）。
                         let _ = check_all_ready(lc, as_, *deadline).await;
                         let srv = lc.server_state_arc();
@@ -2418,7 +2418,7 @@ impl RoomCommandHandler {
                         })
                     }
                     None => {
-                        // PMP44 P0-L: 连接注册表找不到该用户，但 Actor 成员可能已由
+                        // 连接注册表找不到该用户，但 Actor 成员可能已由
                         // AddUser 提交（连接注册表拒绝的 Ghost member，例如并发加入
                         // 恰好把房间撑满）。此时仍要清理 Actor 成员，撤销半提交的
                         // AddUser，使 join_room 的补偿 remove_user 成功（结果确定，
@@ -2446,7 +2446,7 @@ impl RoomCommandHandler {
 
             RoomActorCommand::SetLive { room_id, live, .. } => {
                 let as_ = ctx.expect_actor_state();
-                // PMP46 Blocker 2: 权威状态变更前递增序号（audit §7.5）。
+                // 权威状态变更前递增序号。
                 let _seq = bump_room_seq(lc, &mut as_.state).await;
                 let changed = as_.state.live != *live;
                 as_.state.live = *live;
@@ -2463,10 +2463,10 @@ impl RoomCommandHandler {
                 room_id, degraded, ..
             } => {
                 let as_ = ctx.expect_actor_state();
-                // PMP45 P0-K: 设置房间 degraded 标志——Join 补偿失败时置 true
+                // 设置房间 degraded 标志——Join 补偿失败时置 true
                 //（AddUser 将拒绝新的 Join，直到操作员 / 未来的 reconcile 清空），
                 // 也可由操作员显式置回 false 恢复 Join。
-                // PMP46 Blocker 2: 权威状态变更前递增序号（audit §7.5）。
+                // 权威状态变更前递增序号。
                 let _seq = bump_room_seq(lc, &mut as_.state).await;
                 let changed = as_.state.degraded != *degraded;
                 as_.state.degraded = *degraded;
@@ -2487,7 +2487,7 @@ impl RoomCommandHandler {
             } => {
                 let as_ = ctx.expect_actor_state();
                 // 赛事模式房间（房间级配置）：置位后禁用 PMP 默认交互行为，
-                // 交 PPB 编排。权威状态变更前递增序号（audit §7.5）。
+                // 交 PPB 编排。权威状态变更前递增序号。
                 let _seq = bump_room_seq(lc, &mut as_.state).await;
                 as_.state.control.tournament = *tournament;
                 info!(
@@ -2505,7 +2505,7 @@ impl RoomCommandHandler {
                 ..
             } => {
                 let as_ = ctx.expect_actor_state();
-                // PMP46 Blocker 2: 权威状态变更前递增序号（audit §7.5）。
+                // 权威状态变更前递增序号。
                 let _seq = bump_room_seq(lc, &mut as_.state).await;
                 as_.display_names.insert(*user_id, name.clone());
                 ok(RoomCommandPayload::DisplayNameSet {
@@ -2521,7 +2521,7 @@ impl RoomCommandHandler {
                 ..
             } => {
                 let as_ = ctx.expect_actor_state();
-                // PMP46 Blocker 2: 权威状态变更前递增序号（audit §7.5）。
+                // 权威状态变更前递增序号。
                 let _seq = bump_room_seq(lc, &mut as_.state).await;
                 as_.state.control.persistent_empty = *persistent_empty;
                 ok(RoomCommandPayload::PersistentEmptyChanged {
@@ -2534,9 +2534,9 @@ impl RoomCommandHandler {
                 room_id, user_id, ..
             } => {
                 let as_ = ctx.expect_actor_state();
-                // PMP45 P0-F: 原子快照——state/lock/cycle/host/chart/live/ready
+                // 原子快照——state/lock/cycle/host/chart/live/ready
                 // 全部从 actor 权威状态在同一排序点派生，绝不跨多次独立读取混用
-                // 不同时间点（P0-09）。成员列表以 `actor_state.members` 为主，
+                // 不同时间点。成员列表以 `actor_state.members` 为主，
                 // 再并入 room 连接注册表（`lc.users()`/`lc.monitors()`）以覆盖
                 // 未走 AddUser 的创建者（`Room::new` 直接加入注册表、从不进
                 // actor members 的 pre-existing 差异）。两者都在本命令执行点
@@ -2632,8 +2632,8 @@ impl RoomCommandHandler {
                 // cutover token：网关 command_seq。快照反映所有
                 // `command_id <= token` 命令提交后的权威状态。
                 let token = lc.server_state().room_commands.command_seq();
-                // PMP46 Blocker 2: 快照时刻的权威状态事件序号——认证路径以它
-                // 对齐 Gate cutover，绝不使用 Gate 自身序号（两者无关，audit §7.5）。
+                // 快照时刻的权威状态事件序号——认证路径以它
+                // 对齐 Gate cutover，绝不使用 Gate 自身序号（两者无关）。
                 let snapshot_seq = as_.state.room_event_seq;
                 ok(RoomCommandPayload::BindAndSnapshot(BindAndSnapshotData {
                     room_id: room_id.to_string(),
@@ -2657,7 +2657,7 @@ impl RoomCommandHandler {
                     snapshot_seq,
                 }))
             }
-            // 审计 P0: Telemetry fire-and-forget variants are handled by
+            // Telemetry fire-and-forget variants are handled by
             // execute_telemetry on the fast path; they should not arrive here.
             RoomActorCommand::TelemetryTouches { .. }
             | RoomActorCommand::TelemetryJudges { .. } => ok(RoomCommandPayload::TouchesCached {
@@ -2672,12 +2672,12 @@ impl RoomCommandHandler {
                     user_id: 0,
                 })
             }
-            // PMP45 P0-O: 内部响应后检查（RemoveUser 触发，fire-and-forget）。
+            // 内部响应后检查（RemoveUser 触发，fire-and-forget）。
             // 在 Actor 排序点执行 check_all_ready，与其它命令串行；发起方丢弃
             // reply 接收端，无客户端等待。
             RoomActorCommand::CheckAllReady { deadline, .. } => {
                 let as_ = ctx.expect_actor_state();
-                // PMP46 Blocker 2: check_all_ready 可能推进 lifecycle（开赛/结算），
+                // check_all_ready 可能推进 lifecycle（开赛/结算），
                 // 递增序号保证其广播的 ChangeState 不会被认证 cutover 误删。
                 let _seq = bump_room_seq(lc, &mut as_.state).await;
                 let _outcome = check_all_ready(lc, as_, *deadline).await;
@@ -2742,7 +2742,7 @@ mod tests {
     #[test]
     fn deadline_refused_never_commits() {
         // A future deadline is NOT refused; a past deadline IS refused. This
-        // pins the P0-G precondition used at the SetReady/HostStart commit
+        // pins the precondition used at the SetReady/HostStart commit
         // points.
         let future = crate::official_client_compat::timing::deadline_expired(
             std::time::Instant::now() + std::time::Duration::from_secs(1),

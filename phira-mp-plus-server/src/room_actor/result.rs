@@ -141,11 +141,11 @@ pub enum RoomCommandPayload {
         room_id: String,
         persistent_empty: bool,
     },
-    /// PMP45 P0-F: 原子认证快照（`BindAndSnapshot` 命令的 payload）。
+    /// 原子认证快照（`BindAndSnapshot` 命令的 payload）。
     BindAndSnapshot(BindAndSnapshotData),
 }
 
-/// PMP45 P0-F: `BindAndSnapshot` 原子快照的可序列化负载。与
+/// `BindAndSnapshot` 原子快照的可序列化负载。与
 /// `phira_mp_common::ClientRoomState` 同构（`ClientRoomState` 本身不实现
 /// serde，因此以本结构体经 room mailbox 的 JSON 桥回传，认证路径再重建为
 /// `ClientRoomState`）。
@@ -164,10 +164,10 @@ pub struct BindAndSnapshotData {
     /// Room Actor 构建快照时的网关 command_seq（actor 排序点）。供认证路径
     /// 观测与 cutover 对齐参考。
     pub token: u64,
-    /// PMP46 Blocker 2: 快照时刻的 Room Actor 权威状态事件序号。认证路径以它
+    /// 快照时刻的 Room Actor 权威状态事件序号。认证路径以它
     /// 调用 `gate.begin_room_cutover(snapshot_seq)`，激活时只剔除
     /// `room_seq <= snapshot_seq` 的缓冲事件——Room Actor 序号与 Gate 自身
-    /// 序号是两个无关数字，绝不能用 Gate 序号对齐快照（audit §7.5）。
+    /// 序号是两个无关数字，绝不能用 Gate 序号对齐快照。
     pub snapshot_seq: u64,
 }
 
@@ -326,7 +326,7 @@ impl RoomCommandPayload {
     }
 }
 
-/// PMP45 P0-J: 房间命令结果的终态分类（terminal classification，audit §16）。
+/// 房间命令结果的终态分类（terminal classification）。
 ///
 /// 权威提交是不可逆的——即使后续响应 flush 失败，已提交状态也成立。调用方
 /// 必须依据该分类决定：
@@ -396,7 +396,7 @@ impl RoomCommandResult {
         matches!(self, Self::Ok { .. })
     }
 
-    /// PMP45 P0-J: 把结果分类为终态。`Ok` → `Committed`；`Err` 的
+    /// 把结果分类为终态。`Ok` → `Committed`；`Err` 的
     /// `stale session origin`（`refuse_stale_origin` 返回的错误串）→ `Stale`；
     /// 其余 `Err`（deadline 拒绝 `command deadline elapsed` / 校验失败 /
     /// mailbox 错误）→ `Rejected`。错误串是本 crate 内部稳定的契约
@@ -457,7 +457,7 @@ mod tests {
 
     #[test]
     fn terminal_classification_pins_p0j_semantics() {
-        // PMP45 P0-J: Ok → Committed（权威状态已提交，即使响应失败状态也成立）。
+        // Ok → Committed（权威状态已提交，即使响应失败状态也成立）。
         let committed = RoomCommandResult::from_untyped(
             Ok(serde_json::json!({"ok": true})),
             RoomCommandDelivery::PerRoomMailbox,
@@ -501,7 +501,7 @@ mod tests {
         );
 
         assert!(!result.is_ok());
-        // FallbackInline removed in PMP25
+        // FallbackInline was removed.
         assert_eq!(result.error_message().as_deref(), Some("room not found"));
         assert_eq!(result.into_untyped().unwrap_err(), "room not found");
     }

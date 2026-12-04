@@ -14,7 +14,7 @@ use uuid::Uuid;
 
 /// The current transport binding for a [`User`]: the generation counter and the
 /// weak session ref live in ONE lock so a reader can never observe a session
-/// and a generation from different binds (P0-B torn read). Bumped on every bind
+/// and a generation from different binds (torn read). Bumped on every bind
 /// and on clear; in-flight `CommandOrigin`s captured against an older generation
 /// are immediately stale.
 #[derive(Default)]
@@ -33,7 +33,7 @@ pub struct User {
     pub server: Arc<PlusServerState>,
     pub auth_token: RwLock<Option<String>>,
     /// Atomically-bound current transport. Generation + weak ref share one lock
-    /// so no reader can observe a torn (old session, new generation) pair (P0-B).
+    /// so no reader can observe a torn (old session, new generation) pair.
     pub(crate) binding: RwLock<SessionBinding>,
     pub room: RwLock<Option<Arc<super::room::Room>>>,
 
@@ -127,7 +127,7 @@ impl User {
 
     /// Atomically bind `session` as the current transport. Bumps the generation
     /// in the same critical section and returns the generation assigned to this
-    /// Session (the caller stores it on the Session as its bound generation, P0-A).
+    /// Session (the caller stores it on the Session as its bound generation).
     pub async fn set_session(&self, session: Weak<Session>) -> u64 {
         let mut binding = self.binding.write().await;
         binding.generation += 1;
@@ -145,9 +145,9 @@ impl User {
         *self.dangle_mark.lock().await = None;
     }
 
-    /// PMP44 P0-C / PMP45 P0-C: 只清除与给定 `session_id` + `generation` 完全匹配的
+    /// 只清除与给定 `session_id` + `generation` 完全匹配的
     /// 当前绑定。认证回滚、断连与清理必须只作用于精确代际，绝不清除更新的
-    /// Session（审计 §7）。返回是否实际清除了绑定。
+    /// Session。返回是否实际清除了绑定。
     pub async fn clear_session_if_matches(&self, session_id: Uuid, generation: u64) -> bool {
         let mut binding = self.binding.write().await;
         if binding.generation != generation {
@@ -167,7 +167,7 @@ impl User {
         true
     }
 
-    /// PMP46 Blocker 1: 恢复旧绑定到精确 (session, generation) 代际。仅用于
+    /// 恢复旧绑定到精确 (session, generation) 代际。仅用于
     /// 失败重连回滚：B 认证失败后把 User 绑定恢复为 A + previous_generation，
     /// 使 A 的命令 origin 判定（A.bound_generation == binding.generation）
     /// 重新成立，避免 A 变成"物理存活但逻辑 stale"的僵尸连接。
@@ -182,14 +182,14 @@ impl User {
         *self.dangle_mark.lock().await = None;
     }
 
-    /// PMP47 A 原子加固: 在**单一写锁内**完成「检查并替换」绑定。
+    /// 在**单一写锁内**完成「检查并替换」绑定。
     ///
     /// 仅当当前绑定仍精确等于 `old_session_id + old_generation`（即失败的 B
     /// 仍是当前绑定，没有被更新的 C 接管）时，原子替换为
     /// `new_session + new_generation`（恢复旧 A），返回 `true`；否则不修改任何
     /// 状态，返回 `false`（更新的 C 胜出，绝不覆盖更年轻的绑定）。
     ///
-    /// 消除了 PMP46 `clear_session_if_matches`（清除 B）与 `restore_binding`
+    /// 消除了 `clear_session_if_matches`（清除 B）与 `restore_binding`
     /// （恢复 A）两个独立写锁之间的竞态窗口：两锁之间若有新认证 C 接管，旧
     /// 实现会在第二个锁里盲目覆盖 C。
     ///
@@ -225,7 +225,7 @@ impl User {
     /// session identity plus its generation counter. Commands routed through the
     /// mailbox are bound to this origin, so after a reconnect their responses,
     /// error closes and post-response compensations can never be delivered to —
-    /// or close — the *new* session (P0-A).
+    /// or close — the *new* session.
     pub async fn current_origin(&self) -> Option<crate::session::CommandOrigin> {
         let binding = self.binding.read().await;
         let session = binding.session.as_ref()?.upgrade()?;
@@ -250,7 +250,7 @@ impl User {
             .and_then(|token| token.clone())
     }
 
-    /// `room_seq` 是产生该事件时 Room Actor 的权威状态事件序号（PMP47 B：事件
+    /// `room_seq` 是产生该事件时 Room Actor 的权威状态事件序号（事件
     /// 产生时绑定，随出站条目携带，而非出站消费时读共享镜像）。非房间来源或
     /// 非状态事件（命令响应/Chat/遥测）传 `None`。
     pub async fn try_send(&self, cmd: ServerCommand, room_seq: Option<u64>) {
@@ -284,8 +284,8 @@ impl User {
         }
     }
 
-    /// Send a command and block until it has been flushed to the socket
-    /// (P0-E/P0-F). Used by critical responses such as JoinRoom(Ok) where the
+    /// Send a command and block until it has been flushed to the socket.
+    /// Used by critical responses such as JoinRoom(Ok) where the
     /// server must prove the packet reached the wire before committing the
     /// caller's room state, or roll the state back.
     ///
@@ -479,7 +479,7 @@ impl User {
                             drop(registration_guard);
                             // Use the fixed session id captured at disconnect
                             // entry — re-reading the weak ref could return a NEW
-                            // session's id after a reconnect (P0-C).
+                            // session's id after a reconnect.
                             let sid = disconnected_session_id.to_string();
                             let _ = self_
                                 .server
@@ -613,7 +613,7 @@ impl User {
 
         // The grace closure uses the fixed `disconnected_session_id` param
         // captured at disconnect entry, so a stale offline event can never
-        // match a NEWER session after a reconnect (P0-C).
+        // match a NEWER session after a reconnect.
         let weak_self = Arc::downgrade(&self);
         let grace_secs = self.server.config.idle.dangle_grace_secs.max(5);
         crate::supervisor_actor::spawn_named(format!("dangle-grace-{}", self.id), async move {

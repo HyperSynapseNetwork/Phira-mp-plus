@@ -220,7 +220,7 @@ pub struct Room {
     /// the first actor snapshot is published.
     pub max_users: usize,
 
-    /// PMP47 B: 房间权威状态事件序号的镜像（emit-time binding）。Room Actor
+    /// 房间权威状态事件序号的镜像（emit-time binding）。Room Actor
     /// 在每次权威状态变更（`bump_room_seq`）时写入；`Room::broadcast` 等广播
     /// 方法在**事件产生时**读取它给 `SnapshotCovered` 事件打戳（`room_seq`），
     /// 随出站条目携带，而非出站消费时读共享镜像——避免 N+1 over-stamp。
@@ -358,7 +358,7 @@ impl Room {
     /// Send a message to all users EXCEPT the one with `excluded_user_id`.
     pub async fn send_except(&self, excluded_user_id: i32, msg: Message) {
         let cmd = ServerCommand::Message(msg);
-        // PMP47 B: 事件产生时绑定权威 room_seq（emit-time binding）。
+        // 事件产生时绑定权威 room_seq（emit-time binding）。
         let room_seq = Some(self.last_room_seq.load(Ordering::Relaxed));
         for session in self.users().await.into_iter().chain(self.monitors().await) {
             if session.id != excluded_user_id {
@@ -369,8 +369,8 @@ impl Room {
 
     pub async fn broadcast(&self, cmd: ServerCommand) {
         debug!("broadcast {cmd:?}");
-        // PMP47 B: 事件产生时（广播发出时）读取权威 room_seq 并随 Packet 携带，
-        // 而非出站消费时读共享镜像——避免 N+1 over-stamp（audit §7.5）。
+        // 事件产生时（广播发出时）读取权威 room_seq 并随 Packet 携带，
+        // 而非出站消费时读共享镜像——避免 N+1 over-stamp。
         let room_seq = Some(self.last_room_seq.load(Ordering::Relaxed));
         if let ServerCommand::Message(msg) = &cmd {
             if matches!(msg, Message::Chat { .. }) {
@@ -439,7 +439,7 @@ impl Room {
     ) {
         let users = self.users().await;
         let monitors = self.monitors().await;
-        // PMP47 B: 事件产生时绑定权威 room_seq（emit-time binding）。
+        // 事件产生时绑定权威 room_seq（emit-time binding）。
         let room_seq = Some(self.last_room_seq.load(Ordering::Relaxed));
         for user in users.iter().chain(monitors.iter()) {
             let content = translate(&user.lang);
