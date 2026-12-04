@@ -155,34 +155,6 @@ impl DbManager {
         }
     }
 
-    /// Record user disconnect with optional name and time.
-    ///
-    /// Fire-and-forget helper with no session identity to bind; it applies the
-    /// monotonic GREATEST guard so times can never roll back (PMP41 P1).  The
-    /// async event path (`record_user_disconnect`) additionally binds the
-    /// session generation.
-    pub fn record_user_disconnect_sync(&self, user_id: i32, name: &str) {
-        let Self::Pg(pool) = self;
-        let pool = pool.clone();
-        let name = name.to_string();
-        let now = now_ms_inline();
-        tokio::spawn(async move {
-            let _ = sqlx::query(
-                "UPDATE mp_users
-                     SET name = $2,
-                         last_seen_at = GREATEST(COALESCE(last_seen_at, $3), $3),
-                         last_disconnected_at = GREATEST(COALESCE(last_disconnected_at, $3), $3),
-                         updated_at = GREATEST(COALESCE(updated_at, $3), $3)
-                     WHERE user_id = $1",
-            )
-            .bind(user_id)
-            .bind(&name)
-            .bind(now)
-            .execute(&pool)
-            .await;
-        });
-    }
-
     /// Get total playtime for a user.
     pub async fn get_playtime(&self, user_id: i32) -> Option<crate::db::PlaytimeRow> {
         let Self::Pg(pool) = self;
@@ -558,29 +530,6 @@ impl DbManager {
         .await
         .map_err(|e| format!("fetch server instance last alive: {e}"))?;
         Ok(row.map(|(v,)| v))
-    }
-}
-
-impl DbManager {
-    /// Record a runtime persistence metadata key/value pair.
-    pub fn record_runtime_persistence_meta_sync(&self, key: &str, value: Value) {
-        let Self::Pg(pool) = self;
-        let pool = pool.clone();
-        let key = key.to_string();
-        let now = now_ms_inline();
-        tokio::spawn(async move {
-            let _ = sqlx::query(
-                "INSERT INTO mp_runtime_persistence_meta (key, value, updated_at)
-                     VALUES ($1, $2::jsonb, $3)
-                     ON CONFLICT (key) DO UPDATE
-                     SET value = EXCLUDED.value, updated_at = EXCLUDED.updated_at",
-            )
-            .bind(&key)
-            .bind(&value)
-            .bind(now)
-            .execute(&pool)
-            .await;
-        });
     }
 }
 
