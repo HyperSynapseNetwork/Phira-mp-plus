@@ -26,7 +26,7 @@ use std::time::Duration;
 use tokio::sync::{broadcast, RwLock};
 use tokio_stream::wrappers::errors::BroadcastStreamRecvError;
 use tokio_stream::wrappers::BroadcastStream;
-use tower_http::cors::CorsLayer;
+use tower_http::cors::{AllowOrigin, CorsLayer};
 use tracing::{error, info};
 
 pub use router::HttpHandler;
@@ -114,7 +114,7 @@ impl PluginHttpServer {
             .route("/api/events", get(general_sse_handler))
             .route("/api/ws", get(websocket::handler))
             .route("/{*path}", any(dynamic_handler))
-            .layer(CorsLayer::permissive());
+            .layer(cors_layer(&server.config.cors_allow_origins));
 
         // Dynamically add SSE stream routes from plugin registrations.
         for (path, _) in self.sse_streams.read().await.iter() {
@@ -219,6 +219,22 @@ pub(super) struct HttpAppState {
     ws_gate: Arc<tokio::sync::Semaphore>,
     /// Bounds concurrent SSE streams.
     sse_gate: Arc<tokio::sync::Semaphore>,
+}
+
+/// CORS is restricted to explicitly configured origins; an empty list keeps the
+/// API same-origin only.
+fn cors_layer(origins: &[String]) -> CorsLayer {
+    if origins.is_empty() {
+        return CorsLayer::new();
+    }
+    let allowed: Vec<HeaderValue> = origins
+        .iter()
+        .filter_map(|origin| HeaderValue::from_str(origin).ok())
+        .collect();
+    CorsLayer::new()
+        .allow_origin(AllowOrigin::list(allowed))
+        .allow_methods(tower_http::cors::Any)
+        .allow_headers(tower_http::cors::Any)
 }
 
 /// GET /health/live — lightweight process aliveness check.
