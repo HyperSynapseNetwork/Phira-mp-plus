@@ -58,7 +58,7 @@ Apache License 2.0
   - pulley-interpreter v36.0.24
   - pulley-macros v36.0.24
   - ryu v1.0.23
-  - sync_wrapper v1.0.2
+  - sync_wrapper v1.0.3
   - wasmtime-internal-asm-macros v36.0.24
   - wasmtime-internal-component-macro v36.0.24
   - wasmtime-internal-component-util v36.0.24
@@ -333,10 +333,10 @@ MIT License
 ---
 MIT License
 
-  - cc v1.12.0
+  - cc v1.13.0
   - cfg-if v1.0.5
   - filetime v0.2.30
-  - find-msvc-tools v0.1.16
+  - find-msvc-tools v0.1.17
   - id-arena v2.3.0
   - jobserver v0.1.35
   - pkg-config v0.3.34
@@ -408,7 +408,6 @@ MIT License
 MIT License
 
   - either v1.19.0
-  - itertools v0.13.0
   - itertools v0.14.0
 
 
@@ -434,7 +433,6 @@ MIT License
   - unicode-normalization v0.1.26
   - unicode-properties v0.1.5
   - unicode-segmentation v1.13.3
-  - unicode-width v0.1.14
   - unicode-width v0.2.3
   - unicode-xid v0.2.6
 
@@ -506,7 +504,7 @@ MIT License
 MIT License
 
   - hyper-rustls v0.27.10
-  - rustls v0.23.46
+  - rustls v0.23.48
 
 
 ---
@@ -521,6 +519,7 @@ MIT License
   - lock_api v0.4.14
   - parking_lot v0.12.5
   - parking_lot_core v0.9.12
+  - rustc_version v0.4.1
   - thread_local v1.1.10
 
 
@@ -588,7 +587,7 @@ MIT License
 ---
 MIT License
 
-  - http v1.5.0
+  - http v1.6.0
 
 
 ---
@@ -601,7 +600,7 @@ MIT License
 MIT License
 
   - signal-hook-mio v0.2.5
-  - signal-hook-registry v1.4.8
+  - signal-hook-registry v1.4.9
   - signal-hook v0.3.18
 
 
@@ -698,7 +697,7 @@ MIT License
 ---
 MIT License
 
-  - unicode-truncate v1.1.0
+  - unicode-truncate v2.0.1
 
 
 ---
@@ -760,7 +759,6 @@ MIT License
 
   - tower-layer v0.3.3
   - tower-service v0.3.3
-  - tower v0.4.13
   - tower v0.5.3
 
 
@@ -808,6 +806,18 @@ MIT License
 ---
 MIT License
 
+  - document-features v0.2.12
+
+
+---
+MIT License
+
+  - litrs v1.1.0
+
+
+---
+MIT License
+
   - password-hash v0.5.0
 
 
@@ -826,6 +836,12 @@ MIT License
 ---
 MIT License
 
+  - num_threads v0.1.8
+
+
+---
+MIT License
+
   - crypto-common v0.1.7
 
 
@@ -833,6 +849,12 @@ MIT License
 MIT License
 
   - argon2 v0.5.3
+
+
+---
+MIT License
+
+  - critical-section v1.2.0
 
 
 ---
@@ -856,22 +878,28 @@ MIT License
 ---
 MIT License
 
+  - ratatui-macros v0.7.2
+
+
+---
+MIT License
+
   - deranged v0.5.9
 
 
 ---
 MIT License
 
-  - anstream v1.0.0
-  - anstyle-parse v1.0.0
-  - anstyle-query v1.1.5
-  - anstyle-wincon v3.0.11
-  - anstyle v1.0.14
+  - anstream v1.0.1
+  - anstyle-parse v1.0.1
+  - anstyle-query v1.1.6
+  - anstyle-wincon v3.0.12
+  - anstyle v1.0.15
   - clap v4.6.10
   - clap_builder v4.6.10
   - clap_derive v4.6.9
   - clap_lex v1.1.2
-  - colorchoice v1.0.5
+  - colorchoice v1.0.6
   - is_terminal_polyfill v1.70.2
   - once_cell_polyfill v1.70.2
   - serde_spanned v0.6.9
@@ -921,7 +949,7 @@ MIT License
 ---
 MIT License
 
-  - ipnet v2.12.2
+  - ipnet v2.12.3
 
 
 ---
@@ -970,7 +998,7 @@ MIT License
 ---
 MIT License
 
-  - lru v0.12.5
+  - lru v0.18.5
 
 
 ---
@@ -1026,8 +1054,8 @@ MIT License
 ---
 MIT License
 
-  - strum v0.26.3
-  - strum_macros v0.26.4
+  - strum v0.28.0
+  - strum_macros v0.28.0
 
 
 ---
@@ -1045,7 +1073,7 @@ MIT License
 ---
 MIT License
 
-  - compact_str v0.8.2
+  - compact_str v0.9.1
 
 
 ---
@@ -1058,6 +1086,18 @@ MIT License
 MIT License
 
   - matchit v0.8.4
+
+
+---
+MIT License
+
+  - line-clipping v0.3.8
+
+
+---
+MIT License
+
+  - convert_case v0.10.0
 
 
 ---
@@ -1080,22 +1120,19 @@ MIT License
   - windows-core v0.62.2
   - windows-implement v0.60.2
   - windows-interface v0.59.3
+  - windows-link v0.101.0
   - windows-link v0.2.1
   - windows-result v0.4.1
   - windows-strings v0.5.1
+  - windows-sys v0.101.0
   - windows-sys v0.48.0
-  - windows-sys v0.52.0
-  - windows-sys v0.59.0
   - windows-sys v0.60.2
   - windows-sys v0.61.2
   - windows-targets v0.48.5
-  - windows-targets v0.52.6
   - windows-targets v0.53.5
   - windows_x86_64_gnu v0.48.5
-  - windows_x86_64_gnu v0.52.6
   - windows_x86_64_gnu v0.53.1
   - windows_x86_64_msvc v0.48.5
-  - windows_x86_64_msvc v0.52.6
   - windows_x86_64_msvc v0.53.1
   - wit-parser v0.236.1
 
@@ -1142,14 +1179,14 @@ MIT License
 ---
 MIT License
 
-  - crossterm v0.28.1
+  - crossterm v0.29.0
   - crossterm_winapi v0.9.1
 
 
 ---
 MIT License
 
-  - rustc-hash v2.1.3
+  - rustc-hash v2.1.4
 
 
 ---
@@ -1168,14 +1205,12 @@ MIT License
   - lazy_static v1.5.1
   - leb128fmt v0.1.0
   - linux-raw-sys v0.12.1
-  - linux-raw-sys v0.4.15
   - once_cell v1.21.4
   - parking v2.2.1
   - paste v1.0.15
-  - pin-project-lite v0.2.18
+  - pin-project-lite v0.2.19
   - proc-macro2 v1.0.107
   - quote v1.0.47
-  - rustix v0.38.44
   - rustix v1.1.6
   - rustversion v1.0.23
   - semver v1.0.28
@@ -1195,9 +1230,9 @@ MIT License
   - unic-langid v0.9.6
   - unicode-ident v1.0.27
   - unsafe-libyaml v0.2.11
-  - wasm-encoder v0.263.0
-  - wast v263.0.0
-  - wat v1.263.0
+  - wasm-encoder v0.264.0
+  - wast v264.0.0
+  - wat v1.264.0
   - zmij v1.0.23
 
 
@@ -1240,7 +1275,7 @@ MIT License
 ---
 MIT License
 
-  - byteorder v1.5.0
+  - byteorder v1.5.1
   - memchr v2.8.3
   - termcolor v1.4.1
 
@@ -1266,7 +1301,23 @@ MIT License
 ---
 MIT License
 
-  - ratatui v0.28.1
+  - kasuari v0.4.13
+
+
+---
+MIT License
+
+  - derive_more-impl v2.1.1
+  - derive_more v2.1.1
+
+
+---
+MIT License
+
+  - ratatui-core v0.1.2
+  - ratatui-crossterm v0.1.2
+  - ratatui-widgets v0.3.2
+  - ratatui v0.30.2
 
 
 ---
@@ -1307,12 +1358,6 @@ MIT License
 MIT License
 
   - generic-array v0.14.7
-
-
----
-MIT License
-
-  - cassowary v0.3.0
 
 
 ---
@@ -1361,4 +1406,5 @@ Unicode License v3
 zlib License
 
   - foldhash v0.1.5
+  - foldhash v0.2.0
 
