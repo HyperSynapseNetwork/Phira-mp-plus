@@ -151,7 +151,7 @@ impl BenchmarkHarness {
     async fn add_room(&mut self) -> Result<(), String> {
         let idx = self.next_room_idx;
         self.next_room_idx += 1;
-        let room_id = format!("bench-{idx}");
+        let room_id = format!("{}{}", crate::benchmark::BENCHMARK_ROOM_PREFIX, idx);
         self.state.create_empty_room(&room_id, None, false).await?;
 
         let mut member_ids = Vec::with_capacity(MEMBERS_PER_ROOM);

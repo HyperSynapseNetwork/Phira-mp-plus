@@ -329,6 +329,9 @@ impl EventBus {
     }
 
     pub fn publish(&self, event: MpEvent) -> usize {
+        if event.is_benchmark_artifact() {
+            return 0;
+        }
         let seq = self.counters.published.fetch_add(1, Ordering::Relaxed) + 1;
         let kind = event.kind().to_string();
         let summary = event.summary();
@@ -523,5 +526,67 @@ mod trace_capacity_tests {
         );
         let small = EventBus::new_with_trace(16, 0);
         assert_eq!(small.stats(1).trace_capacity, 1);
+    }
+}
+
+impl MpEvent {
+    /// Benchmark rooms/users use a reserved prefix and negative ids; their
+    /// events must not reach production subscribers or persistence.
+    pub fn is_benchmark_artifact(&self) -> bool {
+        fn bench_room(room: &RoomId) -> bool {
+            room.to_string().starts_with(crate::benchmark::BENCHMARK_ROOM_PREFIX)
+        }
+        match self {
+            Self::UserConnected { user_id, .. }
+            | Self::UserDisconnected { user_id, .. }
+            | Self::PlayerReadyChanged { user_id, .. }
+            | Self::TouchesReceived { user_id, .. }
+            | Self::JudgesReceived { user_id, .. } => *user_id < 0,
+            Self::RoomCreated { room_id, .. }
+            | Self::RoomUpdated { room_id, .. }
+            | Self::RoomLocked { room_id, .. }
+            | Self::RoomCycled { room_id, .. }
+            | Self::RoomStateChanged { room_id, .. }
+            | Self::HostChanged { room_id, .. }
+            | Self::ChartSelected { room_id, .. }
+            | Self::GameStarted { room_id, .. }
+            | Self::RoundCompleted { room_id, .. } => bench_room(room_id),
+            Self::RoomJoined { room_id, user_id } | Self::RoomLeft { room_id, user_id } => {
+                *user_id < 0 || bench_room(room_id)
+            }
+            Self::ChatMessage { room_id, user_id } => {
+                *user_id < 0 || room_id.as_ref().is_some_and(bench_room)
+            }
+            Self::AdminCommandExecuted { user_id, .. } => user_id.is_some_and(|id| id < 0),
+            Self::BenchmarkCompleted { .. } => true,
+            _ => false,
+        }
+    }
+}
+
+#[cfg(test)]
+mod benchmark_isolation_tests {
+    use super::{EventBus, MpEvent};
+
+    #[test]
+    fn benchmark_events_do_not_reach_subscribers() {
+        let bus = EventBus::new(16);
+        let mut rx = bus.subscribe();
+        let sys = bus.publish(MpEvent::UserConnected {
+            user_id: -7,
+            user_name: "bench".into(),
+            user_ip: "127.0.0.1".into(),
+            user_language: "zh-CN".into(),
+        });
+        assert_eq!(sys, 0);
+        assert!(rx.try_recv().is_err(), "benchmark event leaked to subscribers");
+
+        let real = bus.publish(MpEvent::UserConnected {
+            user_id: 42,
+            user_name: "player".into(),
+            user_ip: "127.0.0.1".into(),
+            user_language: "zh-CN".into(),
+        });
+        assert_eq!(real, 1, "real events must still publish");
     }
 }

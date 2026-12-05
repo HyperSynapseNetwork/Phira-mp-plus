@@ -11,6 +11,9 @@
 //! - `environment`— 运行环境快照（报告用）
 //! - `report`    — 报告生成与格式化
 
+/// Reserved room-id prefix for in-process benchmark rooms.
+pub const BENCHMARK_ROOM_PREFIX: &str = "__pmp_bench_";
+
 pub mod environment;
 pub mod harness;
 pub mod mode;
