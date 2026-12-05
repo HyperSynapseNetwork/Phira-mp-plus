@@ -39,6 +39,117 @@ struct ZipEntry {
     local_offset: u32,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ZipAudioError {
+    DeclaredSizeTooLarge { declared: u32 },
+    StoredSizeMismatch { compressed: u32, uncompressed: u32 },
+    Truncated { expected: usize, actual: usize },
+    DeflateDecodeFailed,
+    DeflateTooLarge,
+    UnsupportedCompression(u16),
+}
+
+impl std::fmt::Display for ZipAudioError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::DeclaredSizeTooLarge { declared } => {
+                write!(f, "declared uncompressed size {declared} exceeds safety cap")
+            }
+            Self::StoredSizeMismatch {
+                compressed,
+                uncompressed,
+            } => write!(
+                f,
+                "stored entry size mismatch (compressed {compressed}, uncompressed {uncompressed})"
+            ),
+            Self::Truncated { expected, actual } => {
+                write!(f, "entry payload truncated (expected {expected}, got {actual})")
+            }
+            Self::DeflateDecodeFailed => write!(f, "deflate decode failed"),
+            Self::DeflateTooLarge => write!(f, "deflate output exceeds safety cap"),
+            Self::UnsupportedCompression(compression) => {
+                write!(f, "unsupported compression method {compression}")
+            }
+        }
+    }
+}
+
+/// Locate the payload of a ZIP local file entry in an in-memory range.  The
+/// local header lengths are used, so callers can pass either a range that
+/// starts at the entry or a whole-file buffer plus its base offset.
+fn local_entry_payload<'a>(
+    raw: &'a [u8],
+    raw_base: usize,
+    entry: &ZipEntry,
+) -> Option<&'a [u8]> {
+    let header = raw.get(raw_base..raw_base.checked_add(30)?)?;
+    if header.get(..4)? != b"PK\x03\x04" {
+        return None;
+    }
+    let name_len = u16::from_le_bytes([header[26], header[27]]) as usize;
+    let extra_len = u16::from_le_bytes([header[28], header[29]]) as usize;
+    let data_start = raw_base
+        .checked_add(30)?
+        .checked_add(name_len)?
+        .checked_add(extra_len)?;
+    let data_end = data_start.checked_add(entry.compressed_size as usize)?;
+    raw.get(data_start..data_end)
+}
+
+/// Decode a stored or deflated audio entry with strict size checks.
+///
+/// A stored entry must have identical compressed and uncompressed sizes; a
+/// mismatched central directory would otherwise silently truncate or extend
+/// the payload.  Deflate output is capped at [`MAX_CHART_AUDIO_BYTES`] even
+/// when the central directory claims a smaller size.
+fn decode_chart_audio(entry: &ZipEntry, compressed: &[u8]) -> Result<Vec<u8>, ZipAudioError> {
+    if entry.uncompressed_size as u64 > MAX_CHART_AUDIO_BYTES as u64 {
+        return Err(ZipAudioError::DeclaredSizeTooLarge {
+            declared: entry.uncompressed_size,
+        });
+    }
+
+    match entry.compression {
+        0 => {
+            if entry.compressed_size != entry.uncompressed_size {
+                return Err(ZipAudioError::StoredSizeMismatch {
+                    compressed: entry.compressed_size,
+                    uncompressed: entry.uncompressed_size,
+                });
+            }
+            if compressed.len() != entry.compressed_size as usize {
+                return Err(ZipAudioError::Truncated {
+                    expected: entry.compressed_size as usize,
+                    actual: compressed.len(),
+                });
+            }
+            Ok(compressed.to_vec())
+        }
+        8 => {
+            use std::io::Read;
+            let mut decoder = flate2::read::DeflateDecoder::new(compressed);
+            // Preallocate at most the cap and stop reading at cap+1 bytes so a
+            // zip bomb cannot expand past the limit.
+            let mut buf = Vec::with_capacity(
+                (entry.uncompressed_size as usize).min(MAX_CHART_AUDIO_BYTES),
+            );
+            if decoder
+                .by_ref()
+                .take((MAX_CHART_AUDIO_BYTES + 1) as u64)
+                .read_to_end(&mut buf)
+                .is_err()
+            {
+                return Err(ZipAudioError::DeflateDecodeFailed);
+            }
+            if buf.len() > MAX_CHART_AUDIO_BYTES {
+                return Err(ZipAudioError::DeflateTooLarge);
+            }
+            Ok(buf)
+        }
+        other => Err(ZipAudioError::UnsupportedCompression(other)),
+    }
+}
+
 fn zip_eocd(tail: &[u8]) -> Option<&[u8]> {
     let position = tail.windows(4).rposition(|window| window == b"PK\x05\x06")?;
     tail.get(position..)?.get(..22)
@@ -1031,63 +1142,30 @@ impl PhiraRetryClient {
         };
         // 206 时 raw 从条目 local_header 起；200（Range 被忽略）时从文件头起，偏移到条目
         let raw_base = if audio_status == 206 { 0usize } else { entry.local_offset as usize };
-        let header_start = raw_base.checked_add(26)?;
-        let header_end = header_start.checked_add(4)?;
-        let (lh_fn_len, lh_extra_len) = match raw.get(header_start..header_end) {
-            Some(h) => (
-                u16::from_le_bytes(h[0..2].try_into().unwrap()),
-                u16::from_le_bytes(h[2..4].try_into().unwrap()),
-            ),
-            None => {
-                tracing::debug!(file_url, raw_len = raw.len(), raw_base, "chart_duration: audio local header missing");
-                return None;
-            }
-        };
-        let data_start = raw_base.checked_add(30)
-            .and_then(|v| v.checked_add(lh_fn_len as usize))
-            .and_then(|v| v.checked_add(lh_extra_len as usize))?;
-        let data_end = data_start.checked_add(entry.compressed_size as usize)?;
-        let Some(compressed) = raw.get(data_start..data_end) else {
-            tracing::debug!(file_url, raw_len = raw.len(), data_start, need = data_start + entry.compressed_size as usize, audio_status, "chart_duration: audio download truncated");
+        let Some(compressed) = local_entry_payload(&raw, raw_base, &entry) else {
+            tracing::debug!(
+                file_url,
+                raw_len = raw.len(),
+                raw_base,
+                compressed = entry.compressed_size,
+                audio_status,
+                "chart_duration: audio download truncated"
+            );
             return None;
         };
 
         // 6. Decompress（stored 直读 / deflate 解压），严格限制解压体积。
-        if entry.uncompressed_size as u64 > MAX_CHART_AUDIO_BYTES as u64 {
-            tracing::warn!(
-                file_url,
-                uncompressed = entry.uncompressed_size,
-                "chart_duration: audio exceeds safety cap"
-            );
-            return None;
-        }
-        let audio: Vec<u8> = if entry.compression == 0 {
-            compressed.get(..entry.uncompressed_size as usize)?.to_vec()
-        } else if entry.compression == 8 {
-            use std::io::Read;
-            let mut decoder = flate2::read::DeflateDecoder::new(compressed);
-            // Preallocate at most the cap and stop reading at cap+1 bytes so a
-            // zip bomb cannot expand past the limit.
-            let mut buf = Vec::with_capacity(
-                (entry.uncompressed_size as usize).min(MAX_CHART_AUDIO_BYTES),
-            );
-            if decoder
-                .by_ref()
-                .take((MAX_CHART_AUDIO_BYTES + 1) as u64)
-                .read_to_end(&mut buf)
-                .is_err()
-            {
-                tracing::debug!(file_url, "chart_duration: deflate decode failed");
+        let audio = match decode_chart_audio(&entry, compressed) {
+            Ok(audio) => audio,
+            Err(err) => {
+                tracing::warn!(
+                    file_url,
+                    entry = %best_name,
+                    %err,
+                    "chart_duration: audio entry rejected"
+                );
                 return None;
             }
-            if buf.len() > MAX_CHART_AUDIO_BYTES {
-                tracing::warn!(file_url, "chart_duration: deflate output exceeds safety cap");
-                return None;
-            }
-            buf
-        } else {
-            tracing::debug!(file_url, compression = entry.compression, "chart_duration: unsupported compression");
-            return None;
         };
 
         tracing::debug!(file_url, entry = %best_name, audio_status, raw_len = raw.len(), audio_len = audio.len(), expected = entry.uncompressed_size, "chart_duration: audio decompressed");
@@ -1230,6 +1308,106 @@ fn phira_error_retryable(err: &reqwest::Error) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Build a ZIP local file header plus payload for a stored audio entry.
+    /// The local header size fields stay zero because streaming writers may
+    /// defer them; the central-directory `ZipEntry` is authoritative here.
+    fn stored_local_entry(payload: &[u8], declared_uncompressed: u32) -> (Vec<u8>, ZipEntry) {
+        let name = b"audio.wav";
+        let extra = b"EXTRA";
+        let mut raw = vec![0u8; 30 + name.len() + extra.len()];
+        raw[..4].copy_from_slice(b"PK\x03\x04");
+        raw[26..28].copy_from_slice(&(name.len() as u16).to_le_bytes());
+        raw[28..30].copy_from_slice(&(extra.len() as u16).to_le_bytes());
+        raw[30..30 + name.len()].copy_from_slice(name);
+        raw[30 + name.len()..30 + name.len() + extra.len()].copy_from_slice(extra);
+        raw.extend_from_slice(payload);
+        let entry = ZipEntry {
+            compression: 0,
+            compressed_size: payload.len() as u32,
+            uncompressed_size: declared_uncompressed,
+            fn_len: name.len() as u16,
+            extra_len: extra.len() as u16,
+            local_offset: 0,
+        };
+        (raw, entry)
+    }
+
+    #[test]
+    fn stored_zip_entry_with_matching_sizes_decodes() {
+        let payload = b"RIFF\x24\x00\x00\x00WAVEfmt ";
+        let (raw, entry) = stored_local_entry(payload, payload.len() as u32);
+
+        let compressed = local_entry_payload(&raw, 0, &entry).expect("local payload");
+        assert_eq!(compressed, payload.as_slice());
+        assert_eq!(
+            decode_chart_audio(&entry, compressed).unwrap(),
+            payload.as_slice()
+        );
+    }
+
+    #[test]
+    fn stored_zip_entry_rejects_compressed_uncompressed_mismatch() {
+        // Central directory claims 8 compressed bytes but only 4 uncompressed.
+        // The old stored branch returned the first 4 bytes without noticing.
+        let payload = b"01234567";
+        let (raw, entry) = stored_local_entry(payload, 4);
+        assert_eq!(entry.compressed_size, 8);
+        let compressed = local_entry_payload(&raw, 0, &entry).expect("local payload");
+        assert_eq!(
+            decode_chart_audio(&entry, compressed),
+            Err(ZipAudioError::StoredSizeMismatch {
+                compressed: 8,
+                uncompressed: 4,
+            })
+        );
+
+        // The opposite direction (declared uncompressed larger than actual)
+        // must be rejected explicitly too.
+        let payload = b"0123";
+        let (raw, entry) = stored_local_entry(payload, 8);
+        let compressed = local_entry_payload(&raw, 0, &entry).expect("local payload");
+        assert_eq!(
+            decode_chart_audio(&entry, compressed),
+            Err(ZipAudioError::StoredSizeMismatch {
+                compressed: 4,
+                uncompressed: 8,
+            })
+        );
+    }
+
+    #[test]
+    fn stored_zip_entry_above_cap_is_rejected() {
+        let (raw, mut entry) = stored_local_entry(b"x", 1);
+        entry.uncompressed_size = MAX_CHART_AUDIO_BYTES as u32 + 1;
+        let compressed = local_entry_payload(&raw, 0, &entry).expect("local payload");
+        assert_eq!(
+            decode_chart_audio(&entry, compressed),
+            Err(ZipAudioError::DeclaredSizeTooLarge {
+                declared: MAX_CHART_AUDIO_BYTES as u32 + 1,
+            })
+        );
+    }
+
+    #[test]
+    fn local_entry_payload_honors_nonzero_raw_base() {
+        let payload = b"abcd";
+        let (entry_bytes, entry) = stored_local_entry(payload, 4);
+        let mut raw = vec![0xAAu8; 123];
+        raw.extend_from_slice(&entry_bytes);
+
+        let compressed = local_entry_payload(&raw, 123, &entry).expect("local payload");
+        assert_eq!(compressed, payload.as_slice());
+    }
+
+    #[test]
+    fn local_entry_payload_requires_local_header_signature() {
+        let payload = b"abcd";
+        let (mut raw, entry) = stored_local_entry(payload, 4);
+        raw[..4].copy_from_slice(b"NOPE");
+
+        assert!(local_entry_payload(&raw, 0, &entry).is_none());
+    }
 
     /// 构造 N 个 MPEG1 Layer III 128kbps/44100Hz CBR 帧。
     /// 帧长 = 144 * 128000 / 44100 ≈ 417（无 padding），单帧时长 = 1152/44100 ≈ 26.12ms。

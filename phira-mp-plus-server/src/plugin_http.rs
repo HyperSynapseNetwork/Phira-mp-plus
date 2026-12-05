@@ -32,6 +32,7 @@ use tracing::{error, info};
 pub use router::HttpHandler;
 use router::{normalize_route_path, DynamicRouter};
 pub use sse::{SseEvent, SseHub};
+use sse::{LaggedLog, LAGGED_LOG_INTERVAL};
 
 pub struct PluginHttpServer {
     router: Arc<StdRwLock<DynamicRouter>>,
@@ -664,18 +665,29 @@ fn plugin_sse_translate(
 ) -> impl Stream<Item = Result<AxumSseEvent, Infallible>> {
     let plugin = config.plugin;
     let event_types = config.event_types;
+    let lagged = Arc::new(LaggedLog::new(LAGGED_LOG_INTERVAL));
 
     BroadcastStream::new(rx).filter_map(move |message| {
         let plugin = plugin.clone();
         let event_types = event_types.clone();
         let pm = Arc::clone(&pm);
+        let lagged = Arc::clone(&lagged);
         async move {
             let event = match message {
                 Ok(e) => e,
                 Err(BroadcastStreamRecvError::Lagged(skipped)) => {
+                    if let Some(report) = lagged.observe(skipped) {
+                        tracing::debug!(
+                            plugin = %plugin,
+                            occurrences = report.occurrences,
+                            skipped = report.skipped,
+                            skipped_total = report.skipped_total,
+                            "plugin SSE client lagged behind event stream"
+                        );
+                    }
                     return Some(Ok(AxumSseEvent::default()
                         .event("stream_lagged")
-                        .data(json!({"skipped": skipped}).to_string())))
+                        .data(json!({"skipped": skipped}).to_string())));
                 }
             };
             if !event_types.is_empty()

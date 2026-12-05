@@ -4,6 +4,7 @@
 //! as the SSE endpoint (`/api/events`), but over a binary WebSocket connection.
 //! Messages are serialized SseEvent JSON bytes.
 
+use super::sse::{LaggedLog, LAGGED_LOG_INTERVAL};
 use super::HttpAppState;
 use axum::{
     extract::ws::{Message, WebSocket, WebSocketUpgrade},
@@ -36,6 +37,7 @@ async fn run(
     _permit: tokio::sync::OwnedSemaphorePermit,
 ) {
     let mut events = state.events.general_sender().subscribe();
+    let lagged = LaggedLog::new(LAGGED_LOG_INTERVAL);
     loop {
         tokio::select! {
             event = events.recv() => match event {
@@ -51,7 +53,14 @@ async fn run(
                     }
                 }
                 Err(broadcast::error::RecvError::Lagged(n)) => {
-                    tracing::debug!("WebSocket client lagged behind by {n} events");
+                    if let Some(report) = lagged.observe(n) {
+                        tracing::debug!(
+                            occurrences = report.occurrences,
+                            skipped = report.skipped,
+                            skipped_total = report.skipped_total,
+                            "WebSocket client lagged behind event stream"
+                        );
+                    }
                 }
                 Err(broadcast::error::RecvError::Closed) => break,
             },
