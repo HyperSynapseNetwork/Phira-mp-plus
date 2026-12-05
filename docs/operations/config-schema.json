@@ -139,6 +139,5 @@
       }
     }
   },
-  "required": ["database_url"],
   "additionalProperties": true
 }
