@@ -249,7 +249,10 @@ fn backup_create_succeeds_with_fake_pg_dump_and_verify_counts_files() {
     let args = fs::read_to_string(&fixture.args_log).unwrap();
     assert!(args.contains("--format=custom"), "{args}");
     assert!(args.contains("--no-owner"), "{args}");
-    assert!(!args.contains("--dbname"), "DSN must not be in argv: {args}");
+    assert!(
+        !args.contains("--dbname"),
+        "DSN must not be in argv: {args}"
+    );
     assert!(
         args.contains(&format!("PGDATABASE={CONFIG_DSN}")),
         "DSN must be passed via PGDATABASE: {args}"
@@ -381,12 +384,12 @@ fn backup_create_uses_environment_dsn_over_config() {
         String::from_utf8_lossy(&output.stderr)
     );
     let args = fs::read_to_string(&fixture.args_log).unwrap();
-    assert!(
-        args.contains(&format!("PGDATABASE={ENV_DSN}")),
-        "{args}"
-    );
+    assert!(args.contains(&format!("PGDATABASE={ENV_DSN}")), "{args}");
     assert!(!args.contains(CONFIG_DSN), "{args}");
-    assert!(!args.contains("--dbname"), "DSN must not be in argv: {args}");
+    assert!(
+        !args.contains("--dbname"),
+        "DSN must not be in argv: {args}"
+    );
 }
 
 #[test]

@@ -313,10 +313,7 @@ fn data_artifact_paths(
         );
     }
     (
-        config_artifact(
-            config.wal_path.as_deref(),
-            backup::DEFAULT_WAL_PATH,
-        ),
+        config_artifact(config.wal_path.as_deref(), backup::DEFAULT_WAL_PATH),
         config_artifact(
             config.dead_letter_path.as_deref(),
             backup::DEFAULT_DEAD_LETTER_PATH,

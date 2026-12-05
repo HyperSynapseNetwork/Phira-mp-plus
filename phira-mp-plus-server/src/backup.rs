@@ -68,13 +68,19 @@ pub struct ArtifactPath {
 impl ArtifactPath {
     /// A path explicitly configured by the operator: missing is an error.
     pub fn required(path: PathBuf) -> Self {
-        Self { path, allow_absent: false }
+        Self {
+            path,
+            allow_absent: false,
+        }
     }
 
     /// A path from the built-in installation layout: missing is recorded as
     /// absent instead of failing the backup.
     pub fn default_layout(path: PathBuf) -> Self {
-        Self { path, allow_absent: true }
+        Self {
+            path,
+            allow_absent: true,
+        }
     }
 }
 
@@ -232,7 +238,10 @@ fn file_present(artifact: &ArtifactPath, role: &str) -> Result<bool, String> {
 fn directory_present(artifact: &ArtifactPath, role: &str) -> Result<bool, String> {
     match fs::metadata(&artifact.path) {
         Ok(metadata) if metadata.is_dir() => Ok(true),
-        Ok(_) => Err(format!("{role} '{}' is not a directory", artifact.path.display())),
+        Ok(_) => Err(format!(
+            "{role} '{}' is not a directory",
+            artifact.path.display()
+        )),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound && artifact.allow_absent => Ok(false),
         Err(e) => Err(format!(
             "required {role} '{}' is missing or unreadable: {e}",
@@ -354,11 +363,7 @@ fn copy_file_artifact(
     if !file_present(artifact, role)? {
         return Ok(ArtifactStatus::Absent);
     }
-    copy_required_file(
-        &artifact.path,
-        &backup_dir.join(destination_relative),
-        role,
-    )?;
+    copy_required_file(&artifact.path, &backup_dir.join(destination_relative), role)?;
     Ok(ArtifactStatus::Included)
 }
 
@@ -1059,7 +1064,11 @@ mod tests {
     fn validation_allows_absent_default_layout_artifacts() {
         let root = temp_dir("absent-defaults");
         let config_path = root.join("server_config.yml");
-        fs::write(&config_path, b"port: 12346\ndatabase_url: postgres://localhost/pmp\n").unwrap();
+        fs::write(
+            &config_path,
+            b"port: 12346\ndatabase_url: postgres://localhost/pmp\n",
+        )
+        .unwrap();
         let options = BackupOptions {
             config_path,
             wal: ArtifactPath::default_layout(root.join("data/persistence-worker.wal.jsonl")),
@@ -1080,7 +1089,11 @@ mod tests {
     fn validation_rejects_absent_explicit_artifact() {
         let root = temp_dir("absent-explicit");
         let config_path = root.join("server_config.yml");
-        fs::write(&config_path, b"port: 12346\ndatabase_url: postgres://localhost/pmp\n").unwrap();
+        fs::write(
+            &config_path,
+            b"port: 12346\ndatabase_url: postgres://localhost/pmp\n",
+        )
+        .unwrap();
         let options = BackupOptions {
             config_path,
             wal: ArtifactPath::required(root.join("data/configured-but-missing.wal")),
