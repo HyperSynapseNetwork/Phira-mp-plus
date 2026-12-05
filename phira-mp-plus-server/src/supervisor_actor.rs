@@ -67,6 +67,77 @@ struct ChildTask {
     handle: tokio::task::JoinHandle<()>,
 }
 
+/// Outcome of one ordered supervisor shutdown.
+///
+/// `stopped` counts tasks whose `JoinHandle` was observed to finish
+/// successfully (including cancellation), not the number of tasks that were
+/// merely handed to `abort()`. Any non-zero failure or timeout makes the
+/// report unclean so the process can return a non-zero exit code.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct ShutdownReport {
+    pub total: usize,
+    pub stopped: usize,
+    /// Tasks that did not reach a terminal state within the shared deadline.
+    pub timed_out: Vec<String>,
+    /// Tasks that panicked or returned a join error during shutdown.
+    pub failed: Vec<String>,
+    /// Tasks aborted after the deadline was exhausted; their termination was
+    /// not confirmed.
+    pub not_waited: Vec<String>,
+    /// The supervisor itself could not be contacted or did not answer.
+    pub supervisor_error: Option<String>,
+}
+
+impl ShutdownReport {
+    fn new(total: usize) -> Self {
+        Self {
+            total,
+            ..Self::default()
+        }
+    }
+
+    fn unavailable(error: impl Into<String>) -> Self {
+        Self {
+            supervisor_error: Some(error.into()),
+            ..Self::default()
+        }
+    }
+
+    pub fn is_clean(&self) -> bool {
+        self.supervisor_error.is_none()
+            && self.stopped == self.total
+            && self.timed_out.is_empty()
+            && self.failed.is_empty()
+            && self.not_waited.is_empty()
+    }
+
+    pub fn failure_summary(&self) -> String {
+        if self.is_clean() {
+            return "clean".to_string();
+        }
+        let mut parts = Vec::new();
+        if let Some(error) = &self.supervisor_error {
+            parts.push(format!("supervisor error: {error}"));
+        }
+        if self.stopped != self.total {
+            parts.push(format!("stopped {}/{} tasks", self.stopped, self.total));
+        }
+        if !self.failed.is_empty() {
+            parts.push(format!("failed: {}", self.failed.join(", ")));
+        }
+        if !self.timed_out.is_empty() {
+            parts.push(format!("timed out: {}", self.timed_out.join(", ")));
+        }
+        if !self.not_waited.is_empty() {
+            parts.push(format!(
+                "deadline exhausted without confirmation: {}",
+                self.not_waited.join(", ")
+            ));
+        }
+        parts.join("; ")
+    }
+}
+
 #[derive(Debug, Clone)]
 #[allow(dead_code)]
 pub(crate) struct SupervisorFailure {
@@ -95,7 +166,7 @@ pub(crate) enum SupervisorCmd {
     },
     Shutdown {
         timeout: Duration,
-        reply: oneshot::Sender<usize>,
+        reply: oneshot::Sender<ShutdownReport>,
     },
 }
 
@@ -330,11 +401,14 @@ fn unix_time_ms() -> u64 {
         .unwrap_or(0)
 }
 
-async fn abort_and_join(children: &mut HashMap<u64, ChildTask>, timeout: Duration) -> usize {
+async fn abort_and_join(
+    children: &mut HashMap<u64, ChildTask>,
+    timeout: Duration,
+) -> ShutdownReport {
     // Sort by shutdown order: lower order = shut down first (Listeners → Sessions → ...)
     let mut tasks = children.drain().map(|(_, child)| child).collect::<Vec<_>>();
     tasks.sort_by_key(|child| child.shutdown_order);
-    let count = tasks.len();
+    let mut report = ShutdownReport::new(tasks.len());
 
     // Log the shutdown sequence for observability
     if !tasks.is_empty() {
@@ -345,25 +419,50 @@ async fn abort_and_join(children: &mut HashMap<u64, ChildTask>, timeout: Duratio
         info!(sequence = %order_str.join(" → "), "shutting down tasks in order");
     }
 
-    for child in &tasks {
-        child.handle.abort();
-    }
-
     let deadline = Instant::now() + timeout;
-    for child in tasks.drain(..) {
+    for child in tasks {
         let remaining = deadline.saturating_duration_since(Instant::now());
         if remaining.is_zero() {
-            warn!(task = %child.name, "supervisor shutdown deadline exhausted");
-            break;
+            // The budget is exhausted: abort the task so it does not outlive
+            // the process, but do not claim it stopped successfully.
+            warn!(
+                task = %child.name,
+                order = child.shutdown_order.label(),
+                "supervisor shutdown deadline exhausted; aborting without confirmation"
+            );
+            child.handle.abort();
+            report.not_waited.push(child.name);
+            continue;
         }
+
+        info!(
+            task = %child.name,
+            order = child.shutdown_order.label(),
+            "stopping supervised task"
+        );
+        child.handle.abort();
         match tokio::time::timeout(remaining, child.handle).await {
-            Ok(Ok(())) => {}
-            Ok(Err(err)) if err.is_cancelled() => {}
-            Ok(Err(err)) => warn!(task = %child.name, ?err, "task failed during shutdown"),
-            Err(_) => warn!(task = %child.name, "task did not stop before shutdown deadline"),
+            Ok(Ok(())) => report.stopped += 1,
+            Ok(Err(err)) if err.is_cancelled() => report.stopped += 1,
+            Ok(Err(err)) if err.is_panic() => {
+                warn!(task = %child.name, ?err, "task panicked during shutdown");
+                report.failed.push(format!("{}: panicked", child.name));
+            }
+            Ok(Err(err)) => {
+                warn!(task = %child.name, ?err, "task failed during shutdown");
+                report.failed.push(format!("{}: {err}", child.name));
+            }
+            Err(_) => {
+                warn!(
+                    task = %child.name,
+                    order = child.shutdown_order.label(),
+                    "task did not stop before shutdown deadline"
+                );
+                report.timed_out.push(child.name);
+            }
         }
     }
-    count
+    report
 }
 
 fn spawn_with_criticality<F>(name: impl Into<String>, criticality: TaskCriticality, future: F)
@@ -493,11 +592,15 @@ pub async fn report_critical_failure(task: impl Into<String>, outcome: impl Into
     }
 }
 
-/// Stop all registered background tasks and wait for their JoinHandles.
-pub async fn shutdown_all(timeout: Duration) -> usize {
+/// Stop all registered background tasks in `ShutdownOrder` sequence and wait
+/// for each `JoinHandle` before moving to the next stage. Every task consumes
+/// the same deadline budget. The returned report distinguishes successfully
+/// stopped tasks from timeouts and join failures so callers can fail the
+/// process exit instead of reporting an attempted count as success.
+pub async fn shutdown_all(timeout: Duration) -> ShutdownReport {
     begin_shutdown();
     let Some(tx) = current_sender() else {
-        return 0;
+        return ShutdownReport::unavailable("supervisor is not initialized");
     };
     let (reply, rx) = oneshot::channel();
     if tx
@@ -505,17 +608,17 @@ pub async fn shutdown_all(timeout: Duration) -> usize {
         .await
         .is_err()
     {
-        return 0;
+        return ShutdownReport::unavailable("supervisor control channel is closed");
     }
-    let stopped = tokio::time::timeout(timeout + Duration::from_secs(1), rx)
-        .await
-        .ok()
-        .and_then(Result::ok)
-        .unwrap_or(0);
+    let report = match tokio::time::timeout(timeout + Duration::from_secs(1), rx).await {
+        Ok(Ok(report)) => report,
+        Ok(Err(_)) => ShutdownReport::unavailable("supervisor dropped the shutdown reply"),
+        Err(_) => ShutdownReport::unavailable("supervisor did not answer before the deadline"),
+    };
     // Wait until the receiver is actually dropped so an immediate same-process
     // restart cannot observe the previous generation as still active.
     let _ = tokio::time::timeout(Duration::from_secs(1), tx.closed()).await;
-    stopped
+    report
 }
 
 #[cfg(test)]
@@ -557,5 +660,110 @@ mod tests {
         for o in &orders {
             assert!(labels.insert(o.label()), "duplicate label: {}", o.label());
         }
+    }
+
+    struct DropSignal(std::sync::mpsc::Sender<&'static str>, &'static str);
+
+    impl Drop for DropSignal {
+        fn drop(&mut self) {
+            let _ = self.0.send(self.1);
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn shutdown_awaits_each_stage_before_aborting_the_next() {
+        let (started_tx, started_rx) = tokio::sync::oneshot::channel();
+        let (dropped_tx, dropped_rx) = std::sync::mpsc::channel();
+        let blocking = tokio::task::spawn_blocking(move || {
+            let _ = started_tx.send(());
+            std::thread::sleep(Duration::from_millis(500));
+        });
+        started_rx.await.expect("blocking task started");
+
+        let (later_started_tx, later_started_rx) = tokio::sync::oneshot::channel();
+        let later = tokio::spawn(async move {
+            let _signal = DropSignal(dropped_tx, "sessions");
+            let _ = later_started_tx.send(());
+            std::future::pending::<()>().await;
+        });
+        later_started_rx.await.expect("later task started");
+
+        let mut children = HashMap::new();
+        // Insert out of order: the shutdown sequence must sort by ShutdownOrder.
+        children.insert(
+            2,
+            ChildTask {
+                name: "sessions".to_string(),
+                criticality: TaskCriticality::Critical,
+                shutdown_order: ShutdownOrder::Sessions,
+                handle: later,
+            },
+        );
+        children.insert(
+            1,
+            ChildTask {
+                name: "listeners".to_string(),
+                criticality: TaskCriticality::BestEffort,
+                shutdown_order: ShutdownOrder::Listeners,
+                handle: blocking,
+            },
+        );
+
+        let started_at = Instant::now();
+        let report = abort_and_join(&mut children, Duration::from_secs(3)).await;
+        assert!(children.is_empty());
+        assert_eq!(report.total, 2);
+        assert_eq!(report.stopped, 2, "{report:?}");
+        assert!(report.is_clean(), "{report:?}");
+
+        // The next stage must not be aborted until the first stage's join has
+        // completed. The old implementation aborted every task up front, so
+        // this signal would arrive almost immediately.
+        let dropped = dropped_rx
+            .recv_timeout(Duration::from_secs(1))
+            .expect("later task should be dropped after the earlier stage is awaited");
+        assert_eq!(dropped, "sessions");
+        assert!(
+            started_at.elapsed() >= Duration::from_millis(250),
+            "later stage was aborted before the earlier stage finished"
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn shutdown_reports_deadline_exhaustion_instead_of_attempt_count() {
+        let (started_tx, started_rx) = tokio::sync::oneshot::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+        let blocking = tokio::task::spawn_blocking(move || {
+            let _ = started_tx.send(());
+            let _ = release_rx.recv();
+        });
+        started_rx.await.expect("blocking task started");
+
+        let mut children = HashMap::new();
+        children.insert(
+            1,
+            ChildTask {
+                name: "persistence".to_string(),
+                criticality: TaskCriticality::Critical,
+                shutdown_order: ShutdownOrder::Persistence,
+                handle: blocking,
+            },
+        );
+
+        let report = abort_and_join(&mut children, Duration::from_millis(20)).await;
+        assert_eq!(report.total, 1);
+        assert_eq!(report.stopped, 0, "{report:?}");
+        assert_eq!(report.timed_out, vec!["persistence".to_string()]);
+        assert!(!report.is_clean());
+        assert!(report.failure_summary().contains("timed out"));
+        drop(release_tx);
+    }
+
+    #[test]
+    fn empty_shutdown_is_clean_and_unavailable_supervisor_is_not() {
+        assert!(ShutdownReport::new(0).is_clean());
+        let unavailable = ShutdownReport::unavailable("test");
+        assert!(!unavailable.is_clean());
+        assert!(unavailable.failure_summary().contains("supervisor error"));
     }
 }

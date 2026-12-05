@@ -136,15 +136,22 @@ async fn main() -> Result<()> {
             let mut interval = tokio::time::interval(std::time::Duration::from_secs(24 * 3600));
             loop {
                 interval.tick().await;
-                let handled = phira_mp_plus_server::logging::cleanup_old_logs(
+                let report = phira_mp_plus_server::logging::cleanup_old_logs(
                     std::path::Path::new("log"),
                     &log_file,
                     retention_days,
                 );
-                if handled > 0 {
+                if report.handled > 0 || report.failed > 0 {
                     info!(
-                        handled,
-                        "log retention cleanup (gzip + delete) handled files"
+                        handled = report.handled,
+                        failed = report.failed,
+                        "log retention cleanup (gzip + delete) finished"
+                    );
+                }
+                if !report.is_clean() {
+                    warn!(
+                        failed = report.failed,
+                        "log retention cleanup had failures; see the path-specific warnings"
                     );
                 }
             }
@@ -409,9 +416,10 @@ async fn main() -> Result<()> {
         session.stream.close();
     }
 
-    // Any persistence step skipped for lack of budget, or any dropped/pending
-    // row, must make the process exit non-zero.
-    let mut persistence_ok = true;
+    // Any shutdown stage skipped for lack of budget, plugin cleanup or
+    // supervisor failure, or any dropped/pending row must make the process
+    // exit non-zero (DEC-10).
+    let mut shutdown = ShutdownOutcome::default();
 
     // Emit one canonical disconnect and one offline write per user. This avoids
     // the ordinary reconnect grace period leaving stale online rows on process exit.
@@ -438,7 +446,7 @@ async fn main() -> Result<()> {
                     .await
                 {
                     warn!(user = user_id, kind = %e.kind(), "UserDisconnect enqueue failed during shutdown");
-                    persistence_ok = false;
+                    shutdown.fail(ShutdownStage::SessionLifecycle);
                 }
                 if let Err(e) = server
                     .state
@@ -455,7 +463,7 @@ async fn main() -> Result<()> {
                     .await
                 {
                     warn!(user = user_id, kind = %e.kind(), "UserOffline enqueue failed during shutdown");
-                    persistence_ok = false;
+                    shutdown.fail(ShutdownStage::SessionLifecycle);
                 }
             }
         };
@@ -464,22 +472,22 @@ async fn main() -> Result<()> {
             .is_err()
         {
             warn!("session lifecycle shutdown exceeded the shared deadline");
-            persistence_ok = false;
+            shutdown.fail(ShutdownStage::SessionLifecycle);
         }
     } else {
         warn!("session lifecycle persistence skipped: shutdown budget exhausted");
-        persistence_ok = false;
+        shutdown.fail(ShutdownStage::SessionLifecycle);
     }
 
     let budget = remaining();
     if !budget.is_zero() {
         if let Err(error) = server.state.plugin_manager.flush_events(budget).await {
             warn!(%error, "plugin event flush failed during shutdown");
-            persistence_ok = false;
+            shutdown.fail(ShutdownStage::PluginEventFlush);
         }
     } else {
         warn!("plugin event flush skipped: shutdown budget exhausted");
-        persistence_ok = false;
+        shutdown.fail(ShutdownStage::PluginEventFlush);
     }
     let budget = remaining();
     if !budget.is_zero() {
@@ -490,21 +498,29 @@ async fn main() -> Result<()> {
             .await
         {
             warn!(%error, "plugin event dispatcher shutdown failed");
-            persistence_ok = false;
+            shutdown.fail(ShutdownStage::PluginEventDispatcher);
         }
     } else {
         warn!("plugin event dispatcher shutdown skipped: shutdown budget exhausted");
-        persistence_ok = false;
+        shutdown.fail(ShutdownStage::PluginEventDispatcher);
     }
 
     let budget = remaining();
     if !budget.is_zero() {
-        if tokio::time::timeout(budget, server.state.plugin_manager.cleanup_all())
-            .await
-            .is_err()
-        {
-            warn!("plugin cleanup exceeded the shared shutdown deadline");
+        match tokio::time::timeout(budget, server.state.plugin_manager.cleanup_all()).await {
+            Ok(Ok(())) => {}
+            Ok(Err(error)) => {
+                warn!(%error, "plugin cleanup failed during shutdown");
+                shutdown.fail(ShutdownStage::PluginCleanup);
+            }
+            Err(_) => {
+                warn!("plugin cleanup exceeded the shared shutdown deadline");
+                shutdown.fail(ShutdownStage::PluginCleanup);
+            }
         }
+    } else {
+        warn!("plugin cleanup skipped: shutdown budget exhausted");
+        shutdown.fail(ShutdownStage::PluginCleanup);
     }
     let budget = remaining();
     if !budget.is_zero() {
@@ -512,16 +528,16 @@ async fn main() -> Result<()> {
             Ok(Ok(())) => {}
             Ok(Err(err)) => {
                 warn!(?err, "failed to persist extension data");
-                persistence_ok = false;
+                shutdown.fail(ShutdownStage::ExtensionPersistence);
             }
             Err(_) => {
                 warn!("extension persistence exceeded the shared shutdown deadline");
-                persistence_ok = false;
+                shutdown.fail(ShutdownStage::ExtensionPersistence);
             }
         }
     } else {
         warn!("extension persistence skipped: shutdown budget exhausted");
-        persistence_ok = false;
+        shutdown.fail(ShutdownStage::ExtensionPersistence);
     }
 
     // Flush and shutdown the high-frequency writer before the PersistenceWorker
@@ -530,21 +546,21 @@ async fn main() -> Result<()> {
     if !budget.is_zero() {
         if let Err(e) = server.state.high_frequency_writer.flush(budget).await {
             warn!(%e, "high frequency writer flush failed during shutdown");
-            persistence_ok = false;
+            shutdown.fail(ShutdownStage::HighFrequencyFlush);
         }
     } else {
         warn!("high frequency writer flush skipped: shutdown budget exhausted");
-        persistence_ok = false;
+        shutdown.fail(ShutdownStage::HighFrequencyFlush);
     }
     let budget = remaining();
     if !budget.is_zero() {
         if let Err(e) = server.state.high_frequency_writer.shutdown(budget).await {
             warn!(%e, "high frequency writer shutdown failed");
-            persistence_ok = false;
+            shutdown.fail(ShutdownStage::HighFrequencyShutdown);
         }
     } else {
         warn!("high frequency writer shutdown skipped: shutdown budget exhausted");
-        persistence_ok = false;
+        shutdown.fail(ShutdownStage::HighFrequencyShutdown);
     }
 
     // Emit a reconciliation of what the high-frequency writer accepted,
@@ -555,7 +571,7 @@ async fn main() -> Result<()> {
     if hf_recon.dropped > 0 || hf_recon.pending > 0 {
         // Accepted-but-not-committed or dropped rows are data loss regardless
         // of whether the process is restarting for an update.
-        persistence_ok = false;
+        shutdown.fail(ShutdownStage::HighFrequencyDataLoss);
     }
     info!(
         hf_accepted = hf_recon.accepted,
@@ -572,21 +588,21 @@ async fn main() -> Result<()> {
     if !budget.is_zero() {
         if let Err(error) = server.state.persistence_worker.flush(budget).await {
             warn!(%error, "persistence flush failed during shutdown");
-            persistence_ok = false;
+            shutdown.fail(ShutdownStage::PersistenceFlush);
         }
     } else {
         warn!("persistence flush skipped: shutdown budget exhausted");
-        persistence_ok = false;
+        shutdown.fail(ShutdownStage::PersistenceFlush);
     }
     let budget = remaining();
     if !budget.is_zero() {
         if let Err(error) = server.state.persistence_worker.shutdown(budget).await {
             warn!(%error, "persistence shutdown failed");
-            persistence_ok = false;
+            shutdown.fail(ShutdownStage::PersistenceShutdown);
         }
     } else {
         warn!("persistence shutdown skipped: shutdown budget exhausted");
-        persistence_ok = false;
+        shutdown.fail(ShutdownStage::PersistenceShutdown);
     }
 
     // Record the final heartbeat on graceful shutdown so that any playtime
@@ -605,25 +621,35 @@ async fn main() -> Result<()> {
             Ok(Ok(())) => {}
             Ok(Err(e)) => {
                 warn!(error = %e, "failed to record final heartbeat on shutdown");
-                persistence_ok = false;
+                shutdown.fail(ShutdownStage::FinalHeartbeat);
             }
             Err(_) => {
                 warn!("final heartbeat timed out against shutdown budget");
-                persistence_ok = false;
+                shutdown.fail(ShutdownStage::FinalHeartbeat);
             }
         }
     } else {
         warn!("final heartbeat skipped: shutdown budget exhausted");
-        persistence_ok = false;
+        shutdown.fail(ShutdownStage::FinalHeartbeat);
     }
 
     let budget = remaining();
-    let stopped = if budget.is_zero() {
-        0
+    let supervisor_report = phira_mp_plus_server::supervisor_actor::shutdown_all(budget).await;
+    if supervisor_report.is_clean() {
+        info!(
+            stopped_tasks = supervisor_report.stopped,
+            total_tasks = supervisor_report.total,
+            "background tasks stopped"
+        );
     } else {
-        phira_mp_plus_server::supervisor_actor::shutdown_all(budget).await
-    };
-    info!(stopped_tasks = stopped, "background tasks stopped");
+        warn!(
+            stopped_tasks = supervisor_report.stopped,
+            total_tasks = supervisor_report.total,
+            detail = %supervisor_report.failure_summary(),
+            "background task shutdown was incomplete"
+        );
+        shutdown.fail(ShutdownStage::SupervisorStop);
+    }
 
     drop(console_handle);
     force_exit.abort();
@@ -633,9 +659,11 @@ async fn main() -> Result<()> {
     // restart into the new binary. Sessions/WAL were drained above; if the
     // shutdown was not durable, fall through to the persistence error path so
     // a data-loss exit is never disguised as a clean update restart.
+    let shutdown_ok = shutdown.is_clean();
+    let shutdown_failures = shutdown.failure_summary();
     let restart_requested = phira_mp_plus_server::auto_update::restart_requested();
-    let restart_safe = restart_requested
-        && durable_shutdown_ok(persistence_ok, hf_recon.dropped, hf_recon.pending);
+    let restart_safe =
+        restart_requested && durable_shutdown_ok(shutdown_ok, hf_recon.dropped, hf_recon.pending);
     if restart_safe {
         info!("restarting to apply the downloaded update");
         // Drain the non-blocking log worker before the hard exit; destructors
@@ -648,25 +676,24 @@ async fn main() -> Result<()> {
     }
     if restart_requested {
         return Err(anyhow!(
-            "update applied but shutdown was not durable (persistence_ok={persistence_ok},              hf_dropped={}, hf_pending={}); refusing to report a clean restart",
+            "update applied but shutdown was not clean (failed stages: {shutdown_failures}; \
+             hf_dropped={}, hf_pending={}); refusing to report a clean restart",
             hf_recon.dropped,
             hf_recon.pending
         ));
     }
 
-    if persistence_ok {
+    if shutdown_ok {
         info!("server stopped gracefully");
         Ok(())
     } else {
-        // Persistence flush or shutdown did not complete within the graceful
-        // shutdown timeout — this now includes the high-frequency writer
-        // Return a non-zero exit code so systemd, Docker, and
-        // container orchestrators can distinguish an incomplete shutdown from
-        // a clean one.  The server binary still exits; the operator may
-        // configure a higher graceful_shutdown_timeout_secs if this is a
-        // recurring issue.
+        // Any timed-out or failed stage — including plugin cleanup and the
+        // supervisor stop — returns a non-zero exit code so systemd, Docker,
+        // and container orchestrators can distinguish an incomplete shutdown
+        // from a clean one. The internal budget is capped below the external
+        // 30s stop timeout; raising it would just move the SIGKILL boundary.
         Err(anyhow!(
-            "server stopped with persistence errors — data may not be fully durable \
+            "server stopped with shutdown errors in [{shutdown_failures}] — data may not be fully durable \
              (hf accepted={} committed={} dropped={} pending={} watermark={} last_accepted_sequence={})",
             hf_recon.accepted,
             hf_recon.committed,
@@ -678,10 +705,90 @@ async fn main() -> Result<()> {
     }
 }
 
-/// A clean exit requires both persistence completion and no dropped or pending
-/// high-frequency rows, independent of whether the process is restarting.
-fn durable_shutdown_ok(persistence_ok: bool, dropped: u64, pending: u64) -> bool {
-    persistence_ok && dropped == 0 && pending == 0
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ShutdownStage {
+    SessionLifecycle,
+    PluginEventFlush,
+    PluginEventDispatcher,
+    PluginCleanup,
+    ExtensionPersistence,
+    HighFrequencyFlush,
+    HighFrequencyShutdown,
+    HighFrequencyDataLoss,
+    PersistenceFlush,
+    PersistenceShutdown,
+    FinalHeartbeat,
+    SupervisorStop,
+}
+
+impl ShutdownStage {
+    #[cfg(test)]
+    const ALL: [Self; 12] = [
+        Self::SessionLifecycle,
+        Self::PluginEventFlush,
+        Self::PluginEventDispatcher,
+        Self::PluginCleanup,
+        Self::ExtensionPersistence,
+        Self::HighFrequencyFlush,
+        Self::HighFrequencyShutdown,
+        Self::HighFrequencyDataLoss,
+        Self::PersistenceFlush,
+        Self::PersistenceShutdown,
+        Self::FinalHeartbeat,
+        Self::SupervisorStop,
+    ];
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::SessionLifecycle => "session-lifecycle",
+            Self::PluginEventFlush => "plugin-event-flush",
+            Self::PluginEventDispatcher => "plugin-event-dispatcher",
+            Self::PluginCleanup => "plugin-cleanup",
+            Self::ExtensionPersistence => "extension-persistence",
+            Self::HighFrequencyFlush => "high-frequency-flush",
+            Self::HighFrequencyShutdown => "high-frequency-shutdown",
+            Self::HighFrequencyDataLoss => "high-frequency-data-loss",
+            Self::PersistenceFlush => "persistence-flush",
+            Self::PersistenceShutdown => "persistence-shutdown",
+            Self::FinalHeartbeat => "final-heartbeat",
+            Self::SupervisorStop => "supervisor-stop",
+        }
+    }
+}
+
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+struct ShutdownOutcome {
+    failed: Vec<ShutdownStage>,
+}
+
+impl ShutdownOutcome {
+    fn fail(&mut self, stage: ShutdownStage) {
+        if !self.failed.contains(&stage) {
+            self.failed.push(stage);
+        }
+    }
+
+    fn is_clean(&self) -> bool {
+        self.failed.is_empty()
+    }
+
+    fn failure_summary(&self) -> String {
+        if self.failed.is_empty() {
+            return "none".to_string();
+        }
+        self.failed
+            .iter()
+            .map(|stage| stage.label())
+            .collect::<Vec<_>>()
+            .join(", ")
+    }
+}
+
+/// A clean exit requires all shutdown stages to succeed and no dropped or
+/// pending high-frequency rows, independent of whether the process is
+/// restarting.
+fn durable_shutdown_ok(shutdown_ok: bool, dropped: u64, pending: u64) -> bool {
+    shutdown_ok && dropped == 0 && pending == 0
 }
 
 fn optional_channel<T>(enabled: bool) -> (Option<mpsc::Sender<T>>, Option<mpsc::Receiver<T>>) {
@@ -874,7 +981,7 @@ cli_enabled: true
 
 #[cfg(test)]
 mod durability_tests {
-    use super::durable_shutdown_ok;
+    use super::{durable_shutdown_ok, ShutdownOutcome, ShutdownStage};
 
     #[test]
     fn dropped_or_pending_rows_block_a_clean_exit() {
@@ -882,5 +989,29 @@ mod durability_tests {
         assert!(!durable_shutdown_ok(false, 0, 0));
         assert!(!durable_shutdown_ok(true, 1, 0));
         assert!(!durable_shutdown_ok(true, 0, 1));
+    }
+
+    #[test]
+    fn any_shutdown_stage_failure_makes_the_exit_non_zero() {
+        let clean = ShutdownOutcome::default();
+        assert!(clean.is_clean());
+        assert_eq!(clean.failure_summary(), "none");
+
+        for stage in ShutdownStage::ALL {
+            let mut outcome = ShutdownOutcome::default();
+            outcome.fail(stage);
+            assert!(
+                !outcome.is_clean(),
+                "{stage:?} must make the shutdown result non-zero"
+            );
+            assert!(
+                !durable_shutdown_ok(outcome.is_clean(), 0, 0),
+                "{stage:?} must not produce a clean restart"
+            );
+            assert!(
+                outcome.failure_summary().contains(stage.label()),
+                "{stage:?} must be visible in the failure summary"
+            );
+        }
     }
 }
