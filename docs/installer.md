@@ -20,7 +20,7 @@ sudo ./install.sh
 
 # 无人值守 + 机器可读
 sudo ./install.sh install --non-interactive --json \
-  --version v1.2.3 \
+  --version vX.Y.Z \
   --db-url 'postgres://pmp@127.0.0.1/phira_mp_plus' \
   --admin-ids 10001,10002
 
@@ -29,7 +29,7 @@ sudo ./install.sh install --non-interactive --json \
 
 # 诊断 / 升级 / 回滚 / 卸载
 sudo ./install.sh doctor
-sudo ./install.sh upgrade --version v1.2.4
+sudo ./install.sh upgrade --version vX.Y.Z
 sudo ./install.sh rollback
 sudo ./install.sh uninstall            # 保留 data/config
 sudo ./install.sh uninstall --purge --yes
@@ -107,7 +107,7 @@ sudo ./install.sh uninstall --purge --yes
 ## 安全与数据保护
 
 - 下载只走 HTTPS + TLS 1.2；固定 tag 从 `releases/download/<tag>/` 获取；先校验 `SHA256SUMS`，再尝试 `.sig`/GitHub attestation。
-- 数据库只读探测（`select 1`），绝不创建/清空库；首次启动由服务端执行迁移。
+- 数据库只读探测（`select 1`），不会创建/清空库；首次启动由服务端执行迁移。
 - 配置首次生成后默认不覆盖；`--force-config` 才替换。
 - 升级前保存二进制 `.bak`、`VERSION.bak`、配置副本与 DB schema 版本；健康失败自动回滚。
 - **不可逆迁移护栏**：升级前后 `_sqlx_migrations` 最大版本变化时拒绝自动回滚（退出 9），保留快照供人工恢复。
@@ -143,10 +143,10 @@ sudo ./install.sh uninstall --purge --yes
 ```sh
 # 1) 走系统/终端代理（curl 自动遵循 HTTPS_PROXY）
 export HTTPS_PROXY=http://127.0.0.1:7890
-sudo -E ./install.sh install --version v1.2.3 ...
+sudo -E ./install.sh install --version vX.Y.Z ...
 
 # 2) 用 --version 跳过 GitHub API，只下载固定版本资产
-sudo ./install.sh install --version v1.2.3
+sudo ./install.sh install --version vX.Y.Z
 
 # 3) 完全离线：先自行下载并校验资产，再本地安装
 sudo ./install.sh install --local-binary /path/to/phira-mp-plus-server

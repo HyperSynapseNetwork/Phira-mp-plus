@@ -1,7 +1,7 @@
 # PMP 功能总览
 
-> 以下内容基于代码逐项梳理 PMP（Phira-mp-plus）在官方 [Phira-mp](https://github.com/TeamFlos/phira-mp) 基础上新增的**所有功能与行为**。
-> 官方 Phira-mp 是基础多人游戏服务器（TCP 协议 + 房间 + 游玩轮次）。以下所有条目均为 PMP 新增或增强。
+> 以下内容梳理 PMP（Phira-mp-plus）在官方 [Phira-mp](https://github.com/TeamFlos/phira-mp) 基础上的主要新增功能与行为。
+> 官方 Phira-mp 是基础多人游戏服务器（TCP 协议 + 房间 + 游玩轮次）。
 
 ---
 
@@ -80,7 +80,7 @@
 - **断线**：`dangle_grace_secs` 宽限恢复；Playing 独立 `playing_reconnect_grace_secs`；代际守卫防竞态
 - **每会话出站队列 + 认证屏障**：认证帧 flush 前缓冲（有界 256 事件/1MiB/8s）；cutover 剔除快照已含事件但不丢 Chat/语义
 - **每会话业务命令邮箱**：`run_or_deadline` 区分 commit/response deadline；不确定结果 close_uncertain
-- **命令权限**：Normal/Console/Monitor 权限区分，拒绝映射官方错误响应（绝不静默）
+- **命令权限**：Normal/Console/Monitor 权限区分，拒绝映射官方错误响应
 - **速率限制**：Chat 10/3s、RoomOp 20/6s、Api 12/3s
 - **会话容量**：`max_sessions`（4096）+ `max_pending_auth`（256）
 - **欢迎语**：本地化欢迎消息（en-US/zh-CN/zh-TW **三语键集一致**，按用户语言渲染；**单文件配置** = server_config.yml 的 `welcome` 段，缺省回落内置国际化且随版本更新）
@@ -138,7 +138,7 @@
   - `phira-persistence`：query-events/snapshots/touches/judges/playtime
   - `phira-admin`、`phira-config`、`phira-crypto`、`phira-timer`、`phira-tcp`（连接/监听/收发）、`phira-room-state`、`phira-handler`、`phira-runtime`
 - **通用 api_call / ServerStateQuery**：约 60+ 方法名（http.register_route、sse.register_stream、rooms.history、rooms.chat_history 等）
-- **能力清单**：`.capabilities.json`（14 个可声明能力）；未知能力拒绝加载
+- **能力清单**：`.capabilities.json`（16 个可声明能力）；未知能力拒绝加载
 - **WasmRuntimeConfig**：内存 64MB、fuel、栈 2MB、HTTP 超时、并发 8、队列 2048、调用超时 2s、init 超时 10s
 - **插件状态**：Loaded/Enabled/Disabled/Error(quarantined)
 
@@ -149,7 +149,7 @@
 - **PostgreSQL 18 张表**：playtime、mp_users、mp_room_snapshots、mp_events、mp_user_room_history、mp_rounds、mp_round_player_data（合并触控/判定，UUID 主键 + 嵌套批）、mp_round_results、mp_runtime_telemetry_*、mp_runtime_persistence_meta、mp_runtime_retention_policies、mp_runtime_benchmark_reports、mp_settings、user_ip_history、mp_user_visits、mp_server_instances、_pmp_schema_version
 - **WAL**：`persistence-worker.wal.jsonl`（SHA-256 校验，fsync 后入队）；marker 检测意外删除；启动重放未 ack；自动压缩（pending<25% 且 >256KiB）
 - **死信**：`persistence-dead-letter.jsonl`（DB 重试耗尽后写入）；启动重放 + 畸形隔离
-- **持久化 worker**：有界队列（2048）+ WAL 先写；queue 满 100ms 返回 WalOnly（不丢）；5s 恢复扫描器
+- **持久化 worker**：有界队列（2048）+ WAL 先写；queue 满 100ms 返回 WalOnly（事件已写 WAL）；5s 恢复扫描器
 - **高频写入**：Touch/Judge 绕过 WAL 批量（256 条/500ms）COPY 入库
 - **轮次持久化**：RoundStore 事务；RoundCompleted 原子事务（幂等）
 - **保留策略**：`table_retention`（每表 `days`/`max_rows`）
@@ -172,7 +172,7 @@
 
 - **profile**：Development/Staging/Production（Production 更严校验）
 - **网络**：port(12346)、http_port(12347)、trusted_forwarded_http_port、proxy_allow_cidr、连接限流
-- **容量**：max_rooms、max_users_per_room(100)、max_sessions(4096)、max_pending_auth(256)、play_history_cache_size(100，每房内存保留最近游玩轮次上限)
+- **容量**：max_rooms（默认不限制）、max_users_per_room（默认不限制）、max_sessions(4096)、max_pending_auth(256)、play_history_cache_size(100，每房内存保留最近游玩轮次上限)
 - **游玩**：ready_countdown_secs(60)、playing_timeout_offset_secs(60)、room_creation_enabled、chat_enabled
 - **Phira 上游**：phira_api_endpoint、HTTP 重试/退避/熔断
 - **WASM**：wasm_runtime（见插件节）
@@ -186,9 +186,9 @@
 
 ## 十一、可观测性
 
-- **ProtocolTrace 全局计数器**：请求/响应时序、认证屏障、慢路径；**生产必须为 0**：silent_response_paths/late_commit/commit_without_response/compat_queue_drop/stale_commit_prevented/gate_control_overflow/critical_compat_drop
+- **ProtocolTrace 全局计数器**：请求/响应时序、认证屏障、慢路径；**生产目标为 0**：silent_response_paths/late_commit/commit_without_response/compat_queue_drop/stale_commit_prevented/gate_control_overflow/critical_compat_drop
 - **延迟直方图**：9 桶（1/5/10/50/100/500/1000/5000ms）
-- **`runtime latency` CLI**：在管理控制台打印两个直方图——响应延迟（命令收到→响应）与**握手延迟**（收到认证→AuthOK 发出），以 `█` 条形图渲染各桶计数与百分比（`< 1ms` / `1–5ms` / … / `≥ 5000ms`）
+- **`runtime` CLI**：一次输出全部诊断分区，其中 latency 分区包含响应延迟（命令收到→响应）与**握手延迟**（收到认证→AuthOK 发出）两个直方图
 - **EventBus / RoomCommandGateway / PersistenceWorker 统计**：队列/延迟/计数
 - **日志**：每小时滚动 + stdout + TUI + OpenUDS；JSON 结构化；脱敏（token/password）
 - **Sentry**：`sentry_dsn` + `sentry` feature（Release 默认关）

@@ -19,9 +19,8 @@
 |---------|-------------|
 | `help [cmd]` | Show help for command or group |
 | `exit` | Shut down server |
-| `status` | Show server version, port, room count |
+| `version [--json]` | Show server version / six-axis version info |
 | `check-config` | Validate loaded config with redacted output |
-| `doctor` | Run system diagnostics (DB/rooms/sessions) |
 
 ### Room Management
 
@@ -50,10 +49,7 @@
 
 | Command | Description |
 |---------|-------------|
-| `runtime status` | Runtime diagnostics summary |
-| `runtime events` | EventBus stats |
-| `runtime persistence` | WAL + DB stats |
-| `runtime commands` | Command registry stats |
+| `runtime` | Print all runtime diagnostic sections at once |
 
 ### Operations
 
@@ -62,9 +58,14 @@
 | `wal inspect` | WAL path and size |
 | `dead-letter list [n]` | Show recent dead-letter entries |
 | `dead-letter replay` | Re-queue dead-letter events |
-| `backup create [path]` | Archive config + data + WAL |
-| `restore verify <path>` | Verify backup integrity |
 | `config reload` | Hot-reload YAML config |
+
+Backups are handled by the standalone `pmp-admin` binary, not the server console:
+
+```bash
+pmp-admin backup create [output_dir]
+pmp-admin backup verify <path>
+```
 
 ### Security
 

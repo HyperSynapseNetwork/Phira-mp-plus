@@ -4,7 +4,7 @@
 
 <img src="docs/logo/phira-mp-plus-banner.png" width="60%" alt="Phira-mp+ banner" />
 
-**Phira-mp+（PMP）** — 基于 [phira-mp](https://github.com/HyperSynapseNetwork/phira-mp) 的高性能 Phira 多人游戏服务端 · Rust / WASM 插件 / WAL 先行 / Actor 模型
+**Phira-mp+（PMP）** — 基于 [phira-mp](https://github.com/HyperSynapseNetwork/phira-mp) 的 Phira 多人游戏服务端 · Rust / WASM 插件 / WAL / Actor 模型
 
 <br/>
 
@@ -28,17 +28,17 @@
 
 ## 简介
 
-**Phira-mp+（PMP）** 是 [phira-mp](https://github.com/HyperSynapseNetwork/phira-mp) 的增强版多人游戏服务端，支持WASM插件系统，旨在提供稳定，高性能，高拓展性的Phira多人游戏服务端
+**Phira-mp+（PMP）** 是 [phira-mp](https://github.com/HyperSynapseNetwork/phira-mp) 的增强版多人游戏服务端，支持 WASM 插件系统。
 
 > [!WARNING]
 > 本项目使用了**AI**进行开发
 
 ### 核心特性
 
-- **WAL 先行 + 崩溃恢复**：权威事件落盘确认后才回包，崩溃后重放不丢数据、失败不静默（fail-closed）
-- **Actor 模型**：每房间独立 mailbox 串行化状态 + 快照缓存，无锁高并发
+- **WAL 先行**：权威事件先写 WAL 再回包；崩溃后重放未确认事件，未写入 WAL 的内存队列事件仍可能丢失
+- **Actor 模型**：每房间独立 mailbox 串行化状态 + 快照缓存
 - **WASM 插件系统**：WIT component 动态加载，插件可注册 HTTP/SSE、订阅事件、调 host API，运行时热加载
-- **丰富的拓展功能**：PMP相对于原版Phira-mp提供了大量新功能以优化用户与运维体验，详见[功能总览](docs/features.md)与[CLI 手册](docs/cli.md)
+- **更多功能**：见[功能总览](docs/features.md)与[CLI 手册](docs/cli.md)
 
 > [!NOTE]
 > 想深入看实现？见[架构文档](docs/development/architecture.md)。
@@ -83,9 +83,9 @@
 curl -fsSL https://github.com/HyperSynapseNetwork/Phira-mp-plus/releases/latest/download/install.sh \
   -o install.sh
 sudo sh install.sh                    # 交互式安装
-sudo sh install.sh install --version v1.2.4   # 固定版本（大陆网络推荐）
+sudo sh install.sh install --version vX.Y.Z   # 固定版本（大陆网络推荐）
 sudo sh install.sh doctor             # 诊断
-sudo sh install.sh upgrade --version v1.2.4
+sudo sh install.sh upgrade --version vX.Y.Z
 sudo sh install.sh rollback
 sudo sh install.sh uninstall
 ```
@@ -191,7 +191,8 @@ phira_api_endpoint: "https://phira.5wyxi.com"
 plugins_dir: plugins
 connection_rate_limit: 60
 connection_rate_window: 10
-round_data_retention_days: 7
+table_retention:
+  mp_events: { days: 30 }
 server_name: "My Phira Server"
 chat_enabled: true
 cli_enabled: true
@@ -200,7 +201,7 @@ cli_enabled: true
 **4. 启动**
 
 ```bash
-# database_url 留空时自动连接本地 PostgreSQL（Unix socket peer auth，无需密码）
+# database_url 必填；未设置或为空串会启动失败
 # 需要预先创建数据库（PMP 不会自动建库）
 ./target/x86_64-unknown-linux-musl/release/phira-mp-plus-server
 
@@ -218,7 +219,7 @@ PM_DATABASE_URL="postgres://user:pass@host:5432/phira_mp_plus" ./phira-mp-plus-s
 > sudo -u postgres psql -c "CREATE DATABASE phira_mp_plus;"
 > ```
 
-配置加载规则：默认读取 `server_config.yml`，也可通过 `--config <FILE>` 指定；配置文件缺失时使用内置默认值，配置文件存在但格式、字段名或取值无效时拒绝启动。只有用户显式提供的命令行参数才覆盖 YAML，避免 CLI 默认值意外覆盖配置文件。完整说明见 [docs/deployment.md](docs/deployment.md)。
+配置加载规则：默认读取 `server_config.yml`，也可通过 `--config <FILE>` 指定；配置文件缺失时使用内置默认值，存在但格式或取值无效时拒绝启动，未知字段会被忽略。只有用户显式提供的命令行参数才覆盖 YAML，避免 CLI 默认值意外覆盖配置文件。完整说明见 [docs/deployment.md](docs/deployment.md)。
 
 ### 命令行参数
 
@@ -231,7 +232,7 @@ phira-mp-plus-server [OPTIONS]
   -l, --log-file <NAME>      日志文件基础名称 [默认: "phira-mp-plus"]
   -m, --monitor <IDS>...     覆盖允许旁观的用户 ID
       --http-port <PORT>     覆盖 HTTP/SSE 端口（内置默认 12347）
-      --trusted-forwarded-http-port <PORT>  可信 X-Forwarded-For 兼容监听端口（内置默认 0）
+      --forwarded-http-port <PORT>  可信 X-Forwarded-For 兼容监听端口（内置默认 0）
       --no-cli               禁用交互式管理控制台
   -c, --config <FILE>        YAML 配置文件路径 [默认: "server_config.yml"]
   -h, --help                 显示帮助
@@ -393,7 +394,7 @@ Phira-mp-plus/
 │       ├── persistence_contracts.rs
 │       ├── phira_http_contracts.rs
 │       ├── room_state_machine_tests.rs
-│       ├── wit_abi_contracts.rs      #   15 接口 conformance (Phase 5)
+│       ├── wit_abi_contracts.rs      #   16 接口 conformance (Phase 5)
 │       ├── wasm_lifecycle_tests.rs
 │       ├── wasm_api_tests.rs
 │       ├── sse_tests.rs
@@ -423,30 +424,6 @@ Phira-mp-plus/
 
 `http_port` 默认 `12347`（PMP 的 HTTP/SSE/WebSocket 端口）。
 
-## 性能
-
-> [!WARNING]
-> **不同 Phira-mp 实现的压测工具与负载模型差异较大，以下结果仅在 PMP 自带基准测试
-> （`benchmark run ramp`）下测得，在其他 Phira-mp 实现上没有可比性。**
-
-实测环境：**1 核 2GB** 服务器，`benchmark run ramp --cpu 90 --ram 2048m --forever`，运行 2m28s 后手动结束（x 键）：
-
-| 指标 | 数值 |
-|------|------|
-| 峰值会话数 | 6,208 |
-| 峰值游玩房间数 | 1,478 |
-| 峰值 CPU | 37.6%（1 核） |
-| 平均 CPU | 24.1% |
-| 峰值 RSS | 68MB |
-| 平均 RSS | 31MB |
-| 命令速率 | 127 cmd/s |
-| 错误 | 0 |
-
-> [!NOTE]
-> - 进程内基准测试在**独立沙箱**中运行：沙箱拥有自己的 `users` / `rooms` / 房间 actor / 配额 / 内存 round store / 空插件管理器 / no-op 持久化，压测期间不写生产 `state.users` / `state.rooms` / PostgreSQL / 插件。测量的是沙箱状态机可维持的会话与游玩房间数量，不走真实网络栈，不代表真实 TCP 连接上限。
-> - 上面数字在负载较轻时测得（每房触控频率较低）；提高每房负载密度（更多触控/判定/回合结算）后 CPU 会向上限靠近。
-> - 复现：`benchmark run ramp --cpu <P> --ram <S> [--duration <D>|--forever]`。
-
 ## 许可证
 
 Phira-mp+ 整体采用 **Apache License, Version 2.0** — 详见 [LICENSE](LICENSE)。
@@ -457,7 +434,7 @@ Phira-mp+ 整体采用 **Apache License, Version 2.0** — 详见 [LICENSE](LICE
 
 ## 贡献指南
 
-欢迎您通过提交 Issues、PR，或联系 FireflyF09@outlook.com 来反馈问题、提出建议，参与本项目的完善。
+欢迎通过 Issues 或 PR 反馈问题、参与改进。
 
 ## 致谢
 
