@@ -11,6 +11,11 @@ on:
           - minor
           - major
         default: "patch"
+      notes:
+        description: 发布说明（可选；支持多行，经 API/gh 传入时会成为附注 tag 的说明）
+        type: string
+        required: false
+        default: ""
 
 permissions:
   contents: write
@@ -91,6 +96,8 @@ jobs:
           fi
 
       - name: 提交并打标签
+        env:
+          NOTES: ${{ github.event.inputs.notes }}
         run: |
           set -euo pipefail
           TAG="${{ steps.version.outputs.tag }}"
@@ -98,5 +105,13 @@ jobs:
           git config user.email "actions@github.com"
           git add phira-mp-plus-server/Cargo.toml Cargo.lock versioning.json
           git commit -m "chore: bump version to $TAG"
-          git tag -a "$TAG" -m "Version $TAG"
+          # 去掉首尾空白；多行说明原样写入附注 tag，release.yml 会读取并
+          # 作为 GitHub Release 的用户说明。
+          NOTES="${NOTES#"${NOTES%%[![:space:]]*}"}"
+          NOTES="${NOTES%"${NOTES##*[![:space:]]}"}"
+          if [[ -n "$NOTES" ]]; then
+            git tag -a "$TAG" -m "$NOTES"
+          else
+            git tag -a "$TAG" -m "Version $TAG"
+          fi
           git push --follow-tags

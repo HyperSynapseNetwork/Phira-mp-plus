@@ -1,6 +1,6 @@
 [Unit]
 Description=Phira-mp+ Multiplayer Game Server
-Documentation=https://github.com/your-org/phira-mp-plus
+Documentation=https://github.com/HyperSynapseNetwork/Phira-mp-plus
 After=network-online.target
 Wants=network-online.target
 

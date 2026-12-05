@@ -451,29 +451,28 @@ impl DbManager {
         max_recovery_secs: i64,
     ) -> std::result::Result<u64, String> {
         let Self::Pg(pool) = self;
-        let now = now_ms_inline();
         let instance_id = crate::server_instance::current();
         // Accrue playtime only up to the old instance's last known alive time
         // (heartbeat), not the recovery's startup time.  Server downtime
         // between the old instance's death and this recovery is therefore NOT
-        // counted as player playtime. Sessions without an instance
-        // record (pre-migration data) fall back to the startup time, capped at
-        // max_recovery_secs as before.
+        // counted as player playtime.  A session whose instance row is missing
+        // (pre-migration data or a deleted instance) accrues 0 instead of
+        // falling back to the recovery clock: there is no trustworthy upper
+        // bound, so fail closed rather than counting downtime as playtime.
         let result = sqlx::query(
             "UPDATE playtime p
              SET total_secs = p.total_secs + LEAST(
                    GREATEST(0, (COALESCE(
                      (SELECT si.last_alive_at FROM mp_server_instances si
-                       WHERE si.instance_id = p.server_instance_id), $1)
+                       WHERE si.instance_id = p.server_instance_id), p.session_start)
                      - p.session_start) / 1000),
-                   $2),
+                   $1),
                  session_start = NULL,
                  server_instance_id = NULL,
                  session_id = NULL
              WHERE p.session_start IS NOT NULL
-               AND (p.server_instance_id IS DISTINCT FROM $3)",
+               AND (p.server_instance_id IS DISTINCT FROM $2)",
         )
-        .bind(now)
         .bind(max_recovery_secs)
         .bind(instance_id)
         .execute(pool)
@@ -503,19 +502,51 @@ impl DbManager {
     }
 
     /// Update the current instance's heartbeat (last_alive_at).
+    ///
+    /// A heartbeat that updates zero rows means the instance row is gone; the
+    /// crash-recovery playtime bound no longer exists. Report the failure
+    /// (fail-closed) instead of returning `Ok(())` for a no-op UPDATE.
     pub async fn heartbeat_server_instance(
         &self,
         instance_id: &str,
         now: i64,
     ) -> std::result::Result<(), String> {
         let Self::Pg(pool) = self;
-        sqlx::query("UPDATE mp_server_instances SET last_alive_at = $2 WHERE instance_id = $1")
-            .bind(instance_id)
-            .bind(now)
-            .execute(pool)
-            .await
-            .map_err(|e| format!("heartbeat server instance: {e}"))?;
+        let result =
+            sqlx::query("UPDATE mp_server_instances SET last_alive_at = $2 WHERE instance_id = $1")
+                .bind(instance_id)
+                .bind(now)
+                .execute(pool)
+                .await
+                .map_err(|e| format!("heartbeat server instance: {e}"))?;
+        if result.rows_affected() == 0 {
+            return Err(format!(
+                "heartbeat server instance: row for {instance_id} is missing; \
+                 crash-recovery playtime accounting cannot be trusted"
+            ));
+        }
         Ok(())
+    }
+
+    /// Register the current instance and treat a failure as fatal.
+    ///
+    /// Startup must not continue without the instance row: stale-session
+    /// recovery uses `last_alive_at` as the upper bound for accrued playtime,
+    /// so a missing row would let downtime be counted (or silently disable the
+    /// bound). Callers fail closed and refuse to start.
+    pub async fn require_server_instance_registration(
+        &self,
+        instance_id: &str,
+        now: i64,
+    ) -> std::result::Result<(), String> {
+        self.register_server_instance(instance_id, now)
+            .await
+            .map_err(|e| {
+                format!(
+                    "register server instance {instance_id}: {e}; \
+                     refusing to start without the crash-recovery anchor row"
+                )
+            })
     }
 
     /// Fetch the last known alive time for a given server instance.

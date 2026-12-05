@@ -704,3 +704,121 @@ async fn host_transfers_to_remaining_online_player_on_leave() {
         "the new host must receive ChangeHost(true)"
     );
 }
+
+/// ARC-06: a late command must carry the round incarnation it was produced
+/// for. After A ends and B starts, delivering A's SubmitResult/AbortRound
+/// must be rejected without touching B's results/aborted/round_id.
+#[tokio::test]
+async fn stale_round_commands_do_not_mutate_the_next_round() {
+    let mut harness = RoomHarness::new("t-round-incarnation", &[(1, "player")], &[]);
+    harness.set_host(None);
+    harness.set_chart(41, "chart-41");
+
+    // Round A: normal ready-driven start.
+    assert!(harness
+        .execute(TestRoomCommand::EnterReadyPhase)
+        .await
+        .is_ok());
+    let started_a = harness
+        .execute(TestRoomCommand::SetReady { user_id: 1 })
+        .await;
+    assert!(
+        started_a.is_ok(),
+        "round A should start, got {:?}",
+        started_a.error_message()
+    );
+    assert!(harness.is_playing());
+    let round_a = harness
+        .actor
+        .state
+        .round
+        .round_id
+        .expect("round A must have an incarnation id");
+
+    // Finish A with the matched incarnation; the only player submitting ends it.
+    let submitted_a = harness
+        .execute(TestRoomCommand::SubmitResult {
+            user_id: 1,
+            round_id: Some(round_a),
+        })
+        .await;
+    assert!(
+        submitted_a.is_ok(),
+        "matched result for round A must commit, got {:?}",
+        submitted_a.error_message()
+    );
+    assert!(
+        !harness.is_playing(),
+        "A must end after its only player submits"
+    );
+    assert_eq!(harness.actor.state.round.round_id, None);
+
+    // Round B starts.
+    assert!(harness
+        .execute(TestRoomCommand::EnterReadyPhase)
+        .await
+        .is_ok());
+    let started_b = harness
+        .execute(TestRoomCommand::SetReady { user_id: 1 })
+        .await;
+    assert!(
+        started_b.is_ok(),
+        "round B should start, got {:?}",
+        started_b.error_message()
+    );
+    let round_b = harness
+        .actor
+        .state
+        .round
+        .round_id
+        .expect("round B must have an incarnation id");
+    assert_ne!(round_a, round_b, "each round must get a fresh incarnation");
+
+    // A's late result: explicit stale-round error, B untouched.
+    let stale_result = harness
+        .execute(TestRoomCommand::SubmitResult {
+            user_id: 1,
+            round_id: Some(round_a),
+        })
+        .await;
+    assert!(!stale_result.is_ok(), "A's result must not commit into B");
+    assert!(
+        stale_result
+            .error_message()
+            .unwrap_or_default()
+            .contains("stale round"),
+        "error must identify the stale round, got {:?}",
+        stale_result.error_message()
+    );
+
+    // A's late abort: explicit stale-round error, B untouched.
+    let stale_abort = harness
+        .execute(TestRoomCommand::AbortRound {
+            user_id: 1,
+            round_id: Some(round_a),
+        })
+        .await;
+    assert!(!stale_abort.is_ok(), "A's abort must not commit into B");
+    assert!(
+        stale_abort
+            .error_message()
+            .unwrap_or_default()
+            .contains("stale round"),
+        "error must identify the stale round, got {:?}",
+        stale_abort.error_message()
+    );
+
+    assert_eq!(
+        harness.actor.state.round.round_id,
+        Some(round_b),
+        "B's incarnation must survive the stale commands"
+    );
+    assert!(harness.is_playing(), "stale commands must not end round B");
+    match &harness.actor.state.lifecycle {
+        InternalRoomState::Playing { results, aborted } => {
+            assert!(results.is_empty(), "B's results must stay empty");
+            assert!(aborted.is_empty(), "B's aborted set must stay empty");
+        }
+        other => panic!("expected round B to remain Playing, got {other:?}"),
+    }
+}

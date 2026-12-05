@@ -896,3 +896,222 @@ async fn wal_marker_loss_or_corruption_never_silently_resets_sequence() {
         "clean marker high-water must survive compact-to-zero"
     );
 }
+
+// ── PER-07: server-instance heartbeat / stale playtime fail-closed ──────
+
+/// A heartbeat that updates zero rows means the crash-recovery anchor row is
+/// gone. It must be reported as an error, never a silent no-op success.
+#[tokio::test]
+async fn heartbeat_reports_missing_instance_row_instead_of_silent_success() {
+    let Some(database) = IsolatedPgDatabase::create("pmp_heartbeat").await else {
+        return;
+    };
+    let manager = phira_mp_plus_server::db::DbManager::new(&database.url)
+        .await
+        .expect("migrate isolated heartbeat database");
+    let instance_id = format!("hb-{}", uuid::Uuid::new_v4());
+
+    manager
+        .register_server_instance(&instance_id, 1_000)
+        .await
+        .expect("register instance");
+    manager
+        .heartbeat_server_instance(&instance_id, 2_000)
+        .await
+        .expect("heartbeat while the row exists");
+
+    let phira_mp_plus_server::db::DbManager::Pg(pool) = &manager;
+    sqlx::query("DELETE FROM mp_server_instances WHERE instance_id = $1")
+        .bind(&instance_id)
+        .execute(pool)
+        .await
+        .expect("delete instance row");
+
+    let error = manager
+        .heartbeat_server_instance(&instance_id, 3_000)
+        .await
+        .expect_err("missing instance row must fail the heartbeat");
+    assert!(
+        error.contains(&instance_id),
+        "error must name the instance: {error}"
+    );
+    assert!(
+        error.contains("missing"),
+        "error must state the row is missing: {error}"
+    );
+
+    drop(manager);
+    database.destroy().await;
+}
+
+/// Startup registration is the anchor for crash-recovery playtime accounting.
+/// Losing it must be surfaced (fail-closed), not logged and ignored.
+#[tokio::test]
+async fn instance_registration_failure_is_reported_for_startup_fail_closed() {
+    let Some(database) = IsolatedPgDatabase::create("pmp_register").await else {
+        return;
+    };
+    let manager = phira_mp_plus_server::db::DbManager::new(&database.url)
+        .await
+        .expect("migrate isolated registration database");
+    let phira_mp_plus_server::db::DbManager::Pg(pool) = &manager;
+    sqlx::query("DROP TABLE mp_server_instances")
+        .execute(pool)
+        .await
+        .expect("drop instance table to force a registration failure");
+
+    let error = manager
+        .require_server_instance_registration("inst-unregistered", 1_000)
+        .await
+        .expect_err("registration failure must be fatal to startup");
+    assert!(
+        error.contains("refusing to start"),
+        "error must state startup is refused: {error}"
+    );
+    assert!(
+        error.contains("inst-unregistered"),
+        "error must name the instance: {error}"
+    );
+
+    drop(manager);
+    database.destroy().await;
+}
+
+/// A stale session whose `server_instance_id` has no heartbeat row has no
+/// trustworthy upper bound. It must accrue 0, not the recovery startup time
+/// (which would count server downtime as playtime). A session with a known
+/// instance still accrues only up to that instance's last_alive_at.
+#[tokio::test]
+async fn stale_session_without_instance_row_accrues_zero_playtime() {
+    let Some(database) = IsolatedPgDatabase::create("pmp_stale_playtime").await else {
+        return;
+    };
+    let manager = phira_mp_plus_server::db::DbManager::new(&database.url)
+        .await
+        .expect("migrate isolated playtime database");
+    let phira_mp_plus_server::db::DbManager::Pg(pool) = &manager;
+
+    let ghost_instance = format!("ghost-{}", uuid::Uuid::new_v4());
+    let known_instance = format!("known-{}", uuid::Uuid::new_v4());
+    let now = phira_mp_plus_server::db::now_ms();
+    let session_start = now - 600_000;
+    manager
+        .register_server_instance(&known_instance, session_start + 120_000)
+        .await
+        .expect("register known instance");
+
+    sqlx::query(
+        "INSERT INTO playtime (user_id, total_secs, session_start, server_instance_id)
+         VALUES (900001, 0, $1, $2), (900002, 0, $1, $3)",
+    )
+    .bind(session_start)
+    .bind(&ghost_instance)
+    .bind(&known_instance)
+    .execute(pool)
+    .await
+    .expect("insert stale sessions");
+
+    let affected = manager
+        .close_all_stale_sessions(3_600)
+        .await
+        .expect("close stale sessions");
+    assert_eq!(affected, 2, "both stale sessions must be closed");
+
+    let (ghost_total, ghost_start): (i64, Option<i64>) =
+        sqlx::query_as("SELECT total_secs, session_start FROM playtime WHERE user_id = 900001")
+            .fetch_one(pool)
+            .await
+            .expect("read ghost playtime");
+    assert_eq!(
+        ghost_total, 0,
+        "a missing instance row must accrue 0, never recovery-now minus session_start"
+    );
+    assert_eq!(ghost_start, None, "stale session_start must be cleared");
+
+    let (known_total, known_start): (i64, Option<i64>) =
+        sqlx::query_as("SELECT total_secs, session_start FROM playtime WHERE user_id = 900002")
+            .fetch_one(pool)
+            .await
+            .expect("read known playtime");
+    assert_eq!(
+        known_total, 120,
+        "a known instance must still bound accrual at last_alive_at"
+    );
+    assert_eq!(known_start, None, "stale session_start must be cleared");
+
+    drop(manager);
+    database.destroy().await;
+}
+
+// ── DB-05: read queries must surface database errors ────────────────────
+
+/// Empty result sets are a legitimate success; database failures are not.
+/// Dropping the backing tables must produce `Err` from every read query so
+/// HTTP/CLI/OpenUDS/plugin callers cannot present a broken DB as "no data".
+#[tokio::test]
+async fn read_queries_report_database_errors_instead_of_empty_lists() {
+    let Some(database) = IsolatedPgDatabase::create("pmp_query_errors").await else {
+        return;
+    };
+    let manager = phira_mp_plus_server::db::DbManager::new(&database.url)
+        .await
+        .expect("migrate isolated query database");
+    let phira_mp_plus_server::db::DbManager::Pg(pool) = &manager;
+
+    assert!(
+        manager
+            .query_events(0, 10, None, None, None)
+            .await
+            .expect("empty events query")
+            .is_empty(),
+        "an empty events table is a successful empty result"
+    );
+    assert!(manager
+        .query_room_snapshots(0, 10)
+        .await
+        .expect("empty snapshots query")
+        .is_empty());
+    assert!(manager
+        .query_touch_batches(0, 10, None, None)
+        .await
+        .expect("empty touches query")
+        .is_empty());
+    assert!(manager
+        .query_judge_batches(0, 10, None, None)
+        .await
+        .expect("empty judges query")
+        .is_empty());
+
+    for table in ["mp_events", "mp_room_snapshots", "mp_round_player_data"] {
+        sqlx::query(&format!("DROP TABLE {table} CASCADE"))
+            .execute(pool)
+            .await
+            .unwrap_or_else(|error| panic!("drop {table}: {error}"));
+    }
+
+    assert!(
+        manager.query_events(0, 10, None, None, None).await.is_err(),
+        "events query must return Err when the table is gone"
+    );
+    assert!(
+        manager.query_room_snapshots(0, 10).await.is_err(),
+        "room snapshot query must return Err when the table is gone"
+    );
+    assert!(
+        manager
+            .query_touch_batches(0, 10, None, None)
+            .await
+            .is_err(),
+        "touch batch query must return Err when the table is gone"
+    );
+    assert!(
+        manager
+            .query_judge_batches(0, 10, None, None)
+            .await
+            .is_err(),
+        "judge batch query must return Err when the table is gone"
+    );
+
+    drop(manager);
+    database.destroy().await;
+}

@@ -77,12 +77,20 @@ impl PlusServer {
         let _ = crate::internal_hooks::DB.set(db_manager.clone());
         // Register this server instance in mp_server_instances so crash
         // recovery can accrue playtime only up to this instance's last known
-        // alive time.
+        // alive time. A failure here must stop startup: without the row the
+        // recovery bound is missing and stale sessions would either count
+        // downtime as playtime or silently accrue zero.
         {
             let now = crate::db::now_ms();
-            if let Err(e) = db_manager.register_server_instance(instance_id, now).await {
-                warn!("failed to register server instance: {e}");
-            }
+            db_manager
+                .require_server_instance_registration(instance_id, now)
+                .await
+                .map_err(|e| {
+                    crate::error::AppError::Database(format!(
+                        "PostgreSQL server instance registration failed: {e}; \
+                         PMP refuses to start without the crash-recovery anchor row."
+                    ))
+                })?;
             // Heartbeat: keep last_alive_at fresh so a crash is not counted
             // as playtime beyond the last heartbeat.  After several consecutive
             // failures report degraded — the crash-recovery playtime accuracy

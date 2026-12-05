@@ -53,7 +53,7 @@ tikv-jemallocator = "0.6"
 [features]
 default = ["postgres", "wit-bindgen"]
 plugin-system = ["dep:wasmtime"]
-# WIT/component-model bindgen.  JSON bridge removed (MIGRATION_PHASE=2),
+# WIT/component-model bindgen.  JSON bridge removed (MIGRATION_PHASE=3),
 # so WIT bindings are now required for plugin support.
 wit-bindgen = ["plugin-system"]
 postgres = ["dep:sqlx"]
