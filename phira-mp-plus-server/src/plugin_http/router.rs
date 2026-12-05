@@ -63,7 +63,7 @@ fn match_route(pattern: &str, path: &str) -> Option<Vec<String>> {
             || (pattern.starts_with('{') && pattern.ends_with('}'))
             || (pattern.starts_with(':'));
         if parameter {
-            params.push(value.to_string());
+            params.push(percent_decode(value));
         } else if *pattern != value {
             return None;
         }
@@ -71,12 +71,51 @@ fn match_route(pattern: &str, path: &str) -> Option<Vec<String>> {
     Some(params)
 }
 
+
+/// Decode percent-encoded path segments (e.g. room names with spaces or
+/// non-ASCII characters) without pulling in a new dependency.
+fn percent_decode(value: &str) -> String {
+    fn hex(byte: u8) -> Option<u8> {
+        match byte {
+            b'0'..=b'9' => Some(byte - b'0'),
+            b'a'..=b'f' => Some(byte - b'a' + 10),
+            b'A'..=b'F' => Some(byte - b'A' + 10),
+            _ => None,
+        }
+    }
+    let bytes = value.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        if bytes[index] == b'%' && index + 2 < bytes.len() {
+            if let (Some(high), Some(low)) = (hex(bytes[index + 1]), hex(bytes[index + 2])) {
+                out.push(high * 16 + low);
+                index += 3;
+                continue;
+            }
+        }
+        out.push(bytes[index]);
+        index += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{match_route, DynamicRouter};
+    use super::{match_route, percent_decode, DynamicRouter};
     use axum::http::{Method, Uri};
     use serde_json::json;
     use std::sync::Arc;
+
+    #[test]
+    fn route_params_are_percent_decoded() {
+        assert_eq!(
+            match_route("/api/rooms/:name", "/api/rooms/%E6%88%BF%E9%97%B4%20A"),
+            Some(vec!["房间 A".to_string()])
+        );
+        assert_eq!(percent_decode("a+b"), "a+b");
+        assert_eq!(percent_decode("bad%2"), "bad%2");
+    }
 
     #[test]
     fn extracts_angle_and_brace_parameters() {

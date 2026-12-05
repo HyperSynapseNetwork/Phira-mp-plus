@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 1.0.82
+
 ### Security
 
 - `redact_sensitive` is a single-pass scanner again; the previous loop could

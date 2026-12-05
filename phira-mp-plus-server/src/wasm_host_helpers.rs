@@ -263,10 +263,11 @@ pub fn required_capability(method: &str) -> Option<&'static str> {
         value if value.starts_with("crypto.") => Some("crypto"),
         value if value.starts_with("timer.") => Some("timer"),
         value if value.starts_with("tcp.") => Some("tcp"),
-        // Fail closed: an unknown method must not become reachable just
-        // because nobody remembered to map it. Public helpers are the explicit
-        // `None` arms above; everything else needs at least read access.
-        _ => Some("state.read"),
+        // Fail closed: a method without an explicit mapping must be denied.
+        // `__unsupported` can never be granted (manifest validation rejects
+        // unknown capability names), so a forgotten high-privilege method does
+        // not become reachable through the default `state.read` grant.
+        _ => Some("__unsupported"),
     }
 }
 
@@ -626,7 +627,8 @@ mod tests {
         assert_eq!(required_capability("uuid.v4"), None);
         assert_eq!(required_capability("time.now"), None);
         // Unknown methods fail closed instead of becoming public.
-        assert_eq!(required_capability("not.a.real.method"), Some("state.read"));
+        assert_eq!(required_capability("not.a.real.method"), Some("__unsupported"));
+        assert!(!default_capabilities().contains("__unsupported"));
     }
 
     #[test]

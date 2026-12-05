@@ -46,6 +46,18 @@ WASM 插件可在运行时通过 `http.register_route` 动态注册路由。路�
 
 ---
 
+## 插件状态查询补充
+
+`api_call` 提供以下认证统计方法（需要 `state.read`）：
+
+| 方法 | 返回 |
+|---|---|
+| `auth.unique_visitor_count` | 唯一访客数（`mp_users` 行数，整数） |
+| `auth.total_visit_count` | 总访问人次（`mp_user_visits` 行数，整数） |
+
+插件 HTTP 路由返回错误时，可返回对象 `{"http_status": 4xx|5xx, "error": "..."}`；
+宿主会把 `http_status` 映射为真实 HTTP 状态码，其余 JSON 仍按 200 返回。
+
 ## 二、插件 API
 
 > 接口明细由 `scripts/docgen.sh` 生成到 `docs/api/`；本节是手写概览。

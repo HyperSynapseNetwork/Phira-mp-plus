@@ -657,7 +657,7 @@ fn required_capability_fails_closed_for_unrecognized() {
     // state.read, while privileged prefixes keep their stronger grant.
     assert_eq!(
         wasm_host_helpers::required_capability("nonexistent.method"),
-        Some("state.read")
+        Some("__unsupported")
     );
     assert_eq!(
         wasm_host_helpers::required_capability("admin.unknown"),
