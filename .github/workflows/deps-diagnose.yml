@@ -16,13 +16,14 @@ jobs:
         with:
           fetch-depth: 0
       - uses: actions-rust-lang/setup-rust-toolchain@166cdcfd11aee3cb47222f9ddb555ce30ddb9659 # v1
-      - name: Duplicate report
+      - name: Cross-platform duplicate report
         run: |
           set -euo pipefail
-          cargo metadata --format-version 1 > /tmp/metadata.json
+          cargo tree --target all --duplicates
+      - name: Lockfile duplicate count
+        run: |
           python3 - <<'PY'
           import collections
-          import json
           import tomllib
 
           lock = tomllib.load(open("Cargo.lock", "rb"))
@@ -33,27 +34,4 @@ jobs:
           print("LOCK packages:", len(lock["package"]),
                 "duplicate names:", len(dups),
                 "extra versions:", sum(len(v) - 1 for v in dups.values()))
-
-          meta = json.load(open("/tmp/metadata.json"))
-          packages = {p["id"]: p for p in meta["packages"]}
-          nodes = {n["id"]: n for n in meta["resolve"]["nodes"]}
-          seen = set()
-          stack = list(meta["workspace_members"])
-          while stack:
-              current = stack.pop()
-              if current in seen:
-                  continue
-              seen.add(current)
-              stack.extend(nodes[current]["dependencies"])
-          names = collections.defaultdict(set)
-          for current in seen:
-              p = packages[current]
-              names[p["name"]].add(p["version"])
-          dups = {n: v for n, v in names.items() if len(v) > 1}
-          print("REACHABLE packages:", len(seen),
-                "duplicate names:", len(dups),
-                "extra versions:", sum(len(v) - 1 for v in dups.values()))
-          for name in sorted(dups):
-              print(f"  {name}: {', '.join(sorted(dups[name]))}")
           PY
-          cargo tree --duplicates
