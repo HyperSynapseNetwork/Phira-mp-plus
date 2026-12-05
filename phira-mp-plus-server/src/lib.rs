@@ -61,6 +61,7 @@ pub mod plugin;
 pub mod plugin_abi;
 pub mod plugin_http;
 pub mod trusted_forwarded_http;
+pub mod version_info;
 pub mod rate_limiter;
 pub mod room;
 pub mod room_actor;

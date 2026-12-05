@@ -15,10 +15,21 @@ pub fn specs() -> Vec<CommandSpec> {
             .example("help all")
             .example("help groups"),
         CommandSpec::new("exit", "core", "关闭服务器。", "exit").example("exit"),
-        CommandSpec::new("version", "core", "显示服务器版本号。", "version")
+        CommandSpec::new("version", "core", "显示服务器版本号与六轴版本。", "version [--json]")
+            .arg(CommandArgSpec::optional("--json", "输出机器可读 JSON"))
             .example("version")
-            .handler(Arc::new(|_state, _args| {
-                Box::pin(async move { vec![format!("  ◆ PMP v{}", env!("CARGO_PKG_VERSION"))] })
+            .example("version --json")
+            .handler(Arc::new(|_state, args| {
+                Box::pin(async move {
+                    if args.iter().any(|arg| arg == "--json" || arg == "json") {
+                        return vec![crate::version_info::VERSIONING_JSON.trim().to_string()];
+                    }
+                    let mut lines = vec![format!("  ◆ PMP v{}", env!("CARGO_PKG_VERSION"))];
+                    for (axis, value) in crate::version_info::axes() {
+                        lines.push(format!("  ◆ {axis}: {value}"));
+                    }
+                    lines
+                })
             })),
         CommandSpec::new(
             "config reload",

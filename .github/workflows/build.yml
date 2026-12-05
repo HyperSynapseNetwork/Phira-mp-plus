@@ -49,9 +49,10 @@ jobs:
           # `release.yml --locked` 的可复现性）。phira-plugin-sdk 使用
           # 独立版本号，不随 server 联动。
           python3 scripts/sync-workspace-version.py "$NEW_VERSION"
+          python3 scripts/check-versioning.py --write
           git config user.name "github-actions"
           git config user.email "actions@github.com"
-          git add phira-mp-plus-server/Cargo.toml Cargo.lock
+          git add phira-mp-plus-server/Cargo.toml Cargo.lock versioning.json
           if ! git diff --cached --quiet; then
             git commit -m "chore: sync version + lockfile [skip ci]"
             git pull --rebase origin main
@@ -77,6 +78,8 @@ jobs:
           cache-on-failure: true
       - name: Workspace version consistency
         run: python3 scripts/sync-workspace-version.py --check
+      - name: Six version axes
+        run: python3 scripts/check-versioning.py --check
       - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2
         with:
           tool: wasm-tools
