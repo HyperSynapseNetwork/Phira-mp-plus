@@ -50,6 +50,11 @@ mod lifecycle;
 mod mailbox;
 mod ops;
 mod result;
+/// Deterministic in-memory harness for room state-machine behavior tests.
+/// Not part of the production API — consumed by
+/// `tests/room_state_machine_tests.rs`.
+#[doc(hidden)]
+pub mod test_harness;
 
 pub use self::actor::{RoomMembers, RoomSnapshot, RoomState, RoundInfo};
 pub use self::result::{

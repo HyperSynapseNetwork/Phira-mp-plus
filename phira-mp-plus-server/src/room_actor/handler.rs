@@ -35,9 +35,9 @@ const DEFAULT_CHART_DURATION: f64 = 10000.0;
 /// Falls back to a default if no cached duration is available.
 fn set_playing_deadline(
     as_: &mut crate::room_actor::actor::RoomActorState,
-    state: &crate::server::PlusServerState,
+    lc: &dyn RoomLifecycle,
 ) {
-    let offset_secs = state.config.playing_timeout_offset_secs;
+    let offset_secs = lc.playing_timeout_offset_secs();
     if offset_secs == 0 {
         as_.state.playing_timeout_deadline = None;
         return; // 超时未启用
@@ -238,21 +238,10 @@ async fn origin_stale(lc: &dyn RoomLifecycle, origin: &RoomOrigin, user_id: i32)
     if origin.is_none() {
         return false;
     }
-    let state = lc.server_state();
-    let user = {
-        let users = state.users.read().await;
-        users.get(&user_id).map(Arc::clone)
-    };
-    let Some(user) = user else {
+    let Some((generation, session_id)) = lc.origin_binding(user_id).await else {
         return true; // user no longer registered → stale
     };
-    let binding = user.binding.read().await;
-    let bound_session_id = binding
-        .session
-        .as_ref()
-        .and_then(std::sync::Weak::upgrade)
-        .map(|s| s.id);
-    origin_token_stale(origin, binding.generation, bound_session_id)
+    origin_token_stale(origin, generation, session_id)
 }
 
 /// Refuse a room command whose originating Session was superseded while the
@@ -392,7 +381,6 @@ async fn save_round_history(
     // All results are batched into a single RoundCompleted event so that
     // partial admission is impossible — either the whole round persists
     // or none of it does.
-    let persistence_worker = &lc.server_state().persistence_worker;
     let finished_at = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_millis() as i64)
@@ -405,7 +393,7 @@ async fn save_round_history(
         finished_at,
         aborted_users: aborted.iter().copied().collect(),
     };
-    let any_failed = persistence_worker.enqueue(event).await.is_err();
+    let any_failed = !lc.enqueue_round_completed(event).await;
     if any_failed {
         warn!(
             room = %room_ref.id,
@@ -626,7 +614,7 @@ async fn check_all_ready(
                     aborted: HashSet::new(),
                 };
                 as_.state.playing_started_at = Some(now_ms());
-                set_playing_deadline(as_, lc.server_state());
+                set_playing_deadline(as_, lc);
                 broadcast_state_change(lc, &as_.state.lifecycle, as_.state.chart).await;
                 return ReadyCheckOutcome::Started;
             }
@@ -971,9 +959,8 @@ pub(super) async fn force_start_playing(
     state.lifecycle = InternalRoomState::Playing { results, aborted };
     state.playing_started_at = Some(now_ms());
     // Set playing timeout
-    let server_state = lc.server_state();
     {
-        let offset_secs = server_state.config.playing_timeout_offset_secs;
+        let offset_secs = lc.playing_timeout_offset_secs();
         if offset_secs > 0 {
             let chart_id = state.chart.unwrap_or(0);
             let duration_secs = state.chart_duration.unwrap_or(DEFAULT_CHART_DURATION);
@@ -1186,19 +1173,12 @@ impl RoomCommandHandler {
                 });
                 // 插件事件是 response-after——权威状态提交 + 官方消息
                 // 同步返回后，插件回调绝不阻塞 Actor reply。
-                let srv = lc.server_state_arc();
-                let plugin_room_id = room_id.to_string();
-                let plugin_user_id = *actor_user_id;
-                let plugin_locked = *locked;
-                crate::supervisor_actor::spawn_named(
-                    format!("room-modify-lock-{plugin_room_id}-{plugin_user_id}"),
-                    async move {
-                        srv.dispatch_plugin_event(PluginEvent::RoomModify {
-                            user_id: plugin_user_id,
-                            room_id: plugin_room_id,
-                            data: json!({"action":"lock","value":plugin_locked}).to_string(),
-                        })
-                        .await;
+                lc.dispatch_plugin_event_after(
+                    format!("room-modify-lock-{room_id}-{actor_user_id}"),
+                    PluginEvent::RoomModify {
+                        user_id: *actor_user_id,
+                        room_id: room_id.to_string(),
+                        data: json!({"action":"lock","value":*locked}).to_string(),
                     },
                 );
                 ok(RoomCommandPayload::LockChanged {
@@ -1238,19 +1218,12 @@ impl RoomCommandHandler {
                     cycle: *cycle,
                 });
                 // 插件事件是 response-after——绝不阻塞 Actor reply。
-                let srv = lc.server_state_arc();
-                let plugin_room_id = room_id.to_string();
-                let plugin_user_id = *actor_user_id;
-                let plugin_cycle = *cycle;
-                crate::supervisor_actor::spawn_named(
-                    format!("room-modify-cycle-{plugin_room_id}-{plugin_user_id}"),
-                    async move {
-                        srv.dispatch_plugin_event(PluginEvent::RoomModify {
-                            user_id: plugin_user_id,
-                            room_id: plugin_room_id,
-                            data: json!({"action":"cycle","value":plugin_cycle}).to_string(),
-                        })
-                        .await;
+                lc.dispatch_plugin_event_after(
+                    format!("room-modify-cycle-{room_id}-{actor_user_id}"),
+                    PluginEvent::RoomModify {
+                        user_id: *actor_user_id,
+                        room_id: room_id.to_string(),
+                        data: json!({"action":"cycle","value":*cycle}).to_string(),
                     },
                 );
                 ok(RoomCommandPayload::CycleChanged {
@@ -1266,18 +1239,12 @@ impl RoomCommandHandler {
                 // 权威状态变更前递增序号。
                 let _seq = bump_room_seq(lc, &mut as_.state).await;
                 as_.state.set_hidden(*hidden);
-                let srv = lc.server_state_arc();
-                let plugin_room_id = room_id.clone().to_string();
-                let plugin_hidden = *hidden;
-                crate::supervisor_actor::spawn_named(
-                    format!("room-modify-hidden-{plugin_room_id}"),
-                    async move {
-                        srv.dispatch_plugin_event(PluginEvent::RoomModify {
-                            user_id: 0,
-                            room_id: plugin_room_id,
-                            data: json!({"action":"hidden","value":plugin_hidden}).to_string(),
-                        })
-                        .await;
+                lc.dispatch_plugin_event_after(
+                    format!("room-modify-hidden-{room_id}"),
+                    PluginEvent::RoomModify {
+                        user_id: 0,
+                        room_id: room_id.to_string(),
+                        data: json!({"action":"hidden","value":*hidden}).to_string(),
                     },
                 );
                 ok(RoomCommandPayload::HiddenChanged {
@@ -1416,8 +1383,8 @@ impl RoomCommandHandler {
                     .send_system_msg_simple("room-closed-by-admin")
                     .await;
                 for user in lc.users().await {
-                    *user.room.write().await = None;
-                    crate::internal_hooks::playtime_room_leave(user.id, lc.server_state());
+                    user.clear_room().await;
+                    lc.record_playtime_room_leave(user.id);
                     user.try_send(ServerCommand::LeaveRoom(Ok(())), room_seq(lc))
                         .await;
                     lc.publish_room_event(RoomEvent::LeaveRoom {
@@ -1427,7 +1394,7 @@ impl RoomCommandHandler {
                     .await;
                 }
                 for monitor in lc.monitors().await {
-                    *monitor.room.write().await = None;
+                    monitor.clear_room().await;
                     monitor
                         .try_send(ServerCommand::LeaveRoom(Ok(())), room_seq(lc))
                         .await;
@@ -1482,7 +1449,7 @@ impl RoomCommandHandler {
                     let as_ = ctx.expect_actor_state();
                     let _seq = bump_room_seq(lc, &mut as_.state).await;
                 }
-                let was_monitor = user.monitor.load(std::sync::atomic::Ordering::SeqCst);
+                let was_monitor = user.monitor;
                 let should_drop =
                     lc.on_user_leave(&user).await && !lc.room().control_snapshot().persistent_empty;
                 user.try_send(ServerCommand::LeaveRoom(Ok(())), room_seq(lc))
@@ -1663,16 +1630,11 @@ impl RoomCommandHandler {
                 as_.state.ready_countdown_started_at = Some(now_ms());
                 broadcast_state_change(lc, &as_.state.lifecycle, as_.state.chart).await;
                 // GameStart 插件事件是 response-after——绝不阻塞 Actor reply。
-                let srv = lc.server_state_arc();
-                let plugin_room_id = room_id.to_string();
-                crate::supervisor_actor::spawn_named(
-                    format!("room-gamestart-{plugin_room_id}-admin-ready"),
-                    async move {
-                        srv.dispatch_plugin_event(PluginEvent::GameStart {
-                            user_id: 0,
-                            room_id: plugin_room_id,
-                        })
-                        .await;
+                lc.dispatch_plugin_event_after(
+                    format!("room-gamestart-{room_id}-admin-ready"),
+                    PluginEvent::GameStart {
+                        user_id: 0,
+                        room_id: room_id.to_string(),
                     },
                 );
                 ok(RoomCommandPayload::RoomStarted {
@@ -2048,7 +2010,7 @@ impl RoomCommandHandler {
                     if finished == 1 && total > 1 {
                         // 第一个完成，延长截止时间
                         let offset =
-                            (lc.server_state().config.playing_timeout_offset_secs as f64) * 1000.0;
+                            (lc.playing_timeout_offset_secs() as f64) * 1000.0;
                         if offset > 0.0 {
                             as_.state.playing_timeout_deadline = as_
                                 .state
@@ -2075,34 +2037,20 @@ impl RoomCommandHandler {
                 // GameEnd 插件事件是 response-after——插件回调（WASM）
                 // 绝不阻塞 Actor reply。权威提交（results 插入 +
                 // Played 消息 + check_all_ready）保持同步。
-                let srv = lc.server_state_arc();
-                let plugin_room_id = room_id.to_string();
-                let plugin_user_id = *user_id;
-                let plugin_score = *score;
-                let plugin_accuracy = *accuracy;
-                let plugin_perfect = *perfect;
-                let plugin_good = *good;
-                let plugin_bad = *bad;
-                let plugin_miss = *miss;
-                let plugin_max_combo = *max_combo;
-                let plugin_full_combo = *full_combo;
-                crate::supervisor_actor::spawn_named(
-                    format!("room-gameend-{plugin_room_id}-{plugin_user_id}"),
-                    async move {
-                        srv.dispatch_plugin_event(PluginEvent::GameEnd {
-                            user_id: plugin_user_id,
-                            user_name: String::new(),
-                            room_id: plugin_room_id,
-                            score: plugin_score,
-                            accuracy: plugin_accuracy,
-                            perfect: plugin_perfect,
-                            good: plugin_good,
-                            bad: plugin_bad,
-                            miss: plugin_miss,
-                            max_combo: plugin_max_combo,
-                            full_combo: plugin_full_combo,
-                        })
-                        .await;
+                lc.dispatch_plugin_event_after(
+                    format!("room-gameend-{room_id}-{user_id}"),
+                    PluginEvent::GameEnd {
+                        user_id: *user_id,
+                        user_name: String::new(),
+                        room_id: room_id.to_string(),
+                        score: *score,
+                        accuracy: *accuracy,
+                        perfect: *perfect,
+                        good: *good,
+                        bad: *bad,
+                        miss: *miss,
+                        max_combo: *max_combo,
+                        full_combo: *full_combo,
                     },
                 );
                 ok(RoomCommandPayload::RoundResultSubmitted {
@@ -2205,17 +2153,11 @@ impl RoomCommandHandler {
                     tracing::debug!("HostStart: waiting for other players");
                 }
                 // GameStart 插件事件是 response-after——绝不阻塞 Actor reply。
-                let srv = lc.server_state_arc();
-                let plugin_room_id = room_id.to_string();
-                let plugin_user_id = *user_id;
-                crate::supervisor_actor::spawn_named(
-                    format!("room-gamestart-{plugin_room_id}-{plugin_user_id}"),
-                    async move {
-                        srv.dispatch_plugin_event(PluginEvent::GameStart {
-                            user_id: plugin_user_id,
-                            room_id: plugin_room_id,
-                        })
-                        .await;
+                lc.dispatch_plugin_event_after(
+                    format!("room-gamestart-{room_id}-{user_id}"),
+                    PluginEvent::GameStart {
+                        user_id: *user_id,
+                        room_id: room_id.to_string(),
                     },
                 );
                 ok(RoomCommandPayload::HostStarted {
@@ -2259,7 +2201,7 @@ impl RoomCommandHandler {
                 if connection.is_none() {
                     warn!(room = %room_id, user = %user_id, monitor = *monitor,
                         "rejected AddUser with missing connection (ghost-member prevention)");
-                    lc.server_state().event_bus.publish(crate::event_bus::MpEvent::Custom {
+                    lc.publish_custom_event(crate::event_bus::MpEvent::Custom {
                         kind: "room.add_user.missing_connection".to_string(),
                         payload: serde_json::json!({
                             "room_id": room_id,
@@ -2313,19 +2255,13 @@ impl RoomCommandHandler {
                 }
                 // 插件事件是 response-after——成员变更（join）是权威
                 // 状态提交，插件回调绝不阻塞 Actor reply。
-                let srv = lc.server_state_arc();
-                let plugin_room_id = room_id.to_string();
-                let plugin_user_id = *user_id;
                 let plugin_action = if *monitor { "monitor_join" } else { "join" };
-                crate::supervisor_actor::spawn_named(
-                    format!("room-modify-add-{plugin_room_id}-{plugin_user_id}"),
-                    async move {
-                        srv.dispatch_plugin_event(PluginEvent::RoomModify {
-                            user_id: plugin_user_id,
-                            room_id: plugin_room_id,
-                            data: json!({"action": plugin_action}).to_string(),
-                        })
-                        .await;
+                lc.dispatch_plugin_event_after(
+                    format!("room-modify-add-{room_id}-{user_id}"),
+                    PluginEvent::RoomModify {
+                        user_id: *user_id,
+                        room_id: room_id.to_string(),
+                        data: json!({"action": plugin_action}).to_string(),
                     },
                 );
                 ok(RoomCommandPayload::UserAdded {
@@ -2368,7 +2304,7 @@ impl RoomCommandHandler {
                 }
                 match user {
                     Some(user) => {
-                        let was_monitor = user.monitor.load(std::sync::atomic::Ordering::SeqCst);
+                        let was_monitor = user.monitor;
                         let should_drop = lc.on_user_leave(&user).await
                             && !lc.room().control_snapshot().persistent_empty;
                         if !was_monitor {
@@ -2383,7 +2319,7 @@ impl RoomCommandHandler {
                         }
                         if should_drop {
                             lc.remove_room(&lc.room().id).await;
-                            crate::internal_hooks::playtime_room_leave(*user_id, lc.server_state());
+                            lc.record_playtime_room_leave(*user_id);
                             // The room is gone: never run check_all_ready or any
                             // further broadcast against a removed room.
                             return ok(RoomCommandPayload::UserRemoved {
@@ -2402,7 +2338,7 @@ impl RoomCommandHandler {
                         // 用户离开房间 → 停止进度通知。
                         as_.state.progress_subscribers.remove(user_id);
                         // 离开房间 → 累计在房游玩时长。
-                        crate::internal_hooks::playtime_room_leave(*user_id, lc.server_state());
+                        lc.record_playtime_room_leave(*user_id);
                         // Host transfer on host leave.  This is the single choke
                         // point for ALL removal paths (explicit LeaveRoom, host
                         // disconnect, dangle-grace) — every one funnels through
@@ -2473,19 +2409,12 @@ impl RoomCommandHandler {
                         // 同步执行即满足串行性（阻塞点是 DB 轮次持久化，
                         // 其由 round_store 的 remaining-timeout 限制，不会无限阻塞）。
                         let _ = check_all_ready(lc, as_, *deadline).await;
-                        let srv = lc.server_state_arc();
-                        let plugin_room_id = room_id.to_string();
-                        let plugin_user_id = *user_id;
-                        let leave_data = json!({"action": "leave"}).to_string();
-                        crate::supervisor_actor::spawn_named(
-                            format!("room-modify-leave-{plugin_room_id}-{plugin_user_id}"),
-                            async move {
-                                srv.dispatch_plugin_event(PluginEvent::RoomModify {
-                                    user_id: plugin_user_id,
-                                    room_id: plugin_room_id,
-                                    data: leave_data,
-                                })
-                                .await;
+                        lc.dispatch_plugin_event_after(
+                            format!("room-modify-leave-{room_id}-{user_id}"),
+                            PluginEvent::RoomModify {
+                                user_id: *user_id,
+                                room_id: room_id.to_string(),
+                                data: json!({"action": "leave"}).to_string(),
                             },
                         );
                         ok(RoomCommandPayload::UserRemoved {
@@ -2624,41 +2553,41 @@ impl RoomCommandHandler {
                     InternalRoomState::WaitForReady { started, .. } if started.contains(user_id)
                 );
                 let mut users: HashMap<i32, UserInfo> = HashMap::new();
-                {
-                    let server = lc.server_state();
-                    let users_guard = server.users.read().await;
-                    for id in &as_.state.members.users {
-                        let name = as_
-                            .display_names
-                            .get(id)
-                            .cloned()
-                            .or_else(|| users_guard.get(id).map(|u| u.name.clone()))
-                            .unwrap_or_else(|| id.to_string());
-                        users.insert(
-                            *id,
-                            UserInfo {
-                                id: *id,
-                                name,
-                                monitor: false,
-                            },
-                        );
-                    }
-                    for id in &as_.state.members.monitors {
-                        let name = as_
-                            .display_names
-                            .get(id)
-                            .cloned()
-                            .or_else(|| users_guard.get(id).map(|u| u.name.clone()))
-                            .unwrap_or_else(|| id.to_string());
-                        users.insert(
-                            *id,
-                            UserInfo {
-                                id: *id,
-                                name,
-                                monitor: true,
-                            },
-                        );
-                    }
+                let member_user_ids = as_.state.members.users.clone();
+                let member_monitor_ids = as_.state.members.monitors.clone();
+                for id in member_user_ids {
+                    let name = match as_.display_names.get(&id).cloned() {
+                        Some(name) => name,
+                        None => lc
+                            .lookup_user_name(id)
+                            .await
+                            .unwrap_or_else(|| id.to_string()),
+                    };
+                    users.insert(
+                        id,
+                        UserInfo {
+                            id,
+                            name,
+                            monitor: false,
+                        },
+                    );
+                }
+                for id in member_monitor_ids {
+                    let name = match as_.display_names.get(&id).cloned() {
+                        Some(name) => name,
+                        None => lc
+                            .lookup_user_name(id)
+                            .await
+                            .unwrap_or_else(|| id.to_string()),
+                    };
+                    users.insert(
+                        id,
+                        UserInfo {
+                            id,
+                            name,
+                            monitor: true,
+                        },
+                    );
                 }
                 // 并入连接注册表（覆盖创建者等未走 AddUser 的成员）。
                 // 用 `entry().or_insert_with` 避免 contains_key+insert 双查（map_entry）。
@@ -2672,7 +2601,7 @@ impl RoomCommandHandler {
                         UserInfo {
                             id: u.id,
                             name,
-                            monitor: u.monitor.load(std::sync::atomic::Ordering::SeqCst),
+                            monitor: u.monitor,
                         }
                     });
                 }
@@ -2708,7 +2637,7 @@ impl RoomCommandHandler {
                 };
                 // cutover token：网关 command_seq。快照反映所有
                 // `command_id <= token` 命令提交后的权威状态。
-                let token = lc.server_state().room_commands.command_seq();
+                let token = lc.room_command_seq();
                 // 快照时刻的权威状态事件序号——认证路径以它
                 // 对齐 Gate cutover，绝不使用 Gate 自身序号（两者无关）。
                 let snapshot_seq = as_.state.room_event_seq;

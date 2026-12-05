@@ -86,7 +86,7 @@ impl PlusServerState {
             Some(Arc::clone(&self.plugin_manager)),
             Arc::downgrade(self),
             max_users,
-            Some(Arc::clone(&self.round_store)),
+            Some(Arc::clone(&self.round_store) as Arc<dyn crate::round_store::RoundStoreBackend>),
             self.config.play_history_cache_size,
             self.config.chat_history_limit,
         ));

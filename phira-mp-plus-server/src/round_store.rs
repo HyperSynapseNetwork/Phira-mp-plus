@@ -4,6 +4,7 @@
 //! 不再使用本地 JSON/JSONL 文件写入。
 
 use crate::plugin::{JudgeEventItem, TouchEventPoint};
+use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use tokio::sync::RwLock;
@@ -37,6 +38,23 @@ pub struct RoundPlayerData {
 pub struct RoundStore {
     /// 记录的轮次集合: round_uuid → 是否活跃（正在记录）
     active_rounds: RwLock<HashMap<String, bool>>,
+}
+
+/// Durable round-open boundary used by the room state machine.
+///
+/// Production wires [`RoundStore`] (PostgreSQL). The trait exists so the
+/// room-actor state machine can be exercised with a deterministic in-memory
+/// store — notably the "round open failed, revert and retry" path.
+#[async_trait]
+pub trait RoundStoreBackend: Send + Sync {
+    async fn open_round(&self, meta: &RoundMeta) -> std::io::Result<()>;
+}
+
+#[async_trait]
+impl RoundStoreBackend for RoundStore {
+    async fn open_round(&self, meta: &RoundMeta) -> std::io::Result<()> {
+        RoundStore::open_round(self, meta).await
+    }
 }
 
 impl Default for RoundStore {
