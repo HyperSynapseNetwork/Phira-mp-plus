@@ -548,6 +548,19 @@ PMP 启动时自动执行恢复流程：
 
 以上任一步骤失败时，服务进入 **not-ready** 状态（不接收客户端连接），必须人工干预。
 
+### 健康探针（live / ready）
+
+- `GET /health/live`：仅表示进程仍在运行。不查询 PostgreSQL、WAL 或持久化 worker，适合作为容器/进程的 liveness 探针。
+- `GET /health/ready`：依赖全部满足才返回 200，否则返回 503 并在 `issues` 中列出原因。检查项：
+  - supervisor 未降级；
+  - 未处于优雅停机；
+  - 持久化 worker 未降级，启动 WAL 重放已完成；
+  - WAL 无降级或致命状态（`ack`、`marker`、`compact`、`corruption` 等）；
+  - WAL ACK 重试积压不超过安全阈值（worker 队列容量的一半，最低 16、最高 1024）；
+  - PostgreSQL 可用（单次 `select 1` 超时 750ms）。
+
+PostgreSQL 探针结果缓存 1 秒，避免 Kubernetes/systemd 的高频探针持续占用连接池。缓存只作用于 `/health/ready`，业务查询不受影响；数据库状态变化通常在 1 秒（缓存 TTL）内反映到 readiness，单次探测最长等待 750ms。
+
 ### Playing 重连宽限
 
 玩家在 Playing 状态断线时不会立即被踢出房间。宽限时间默认 15 秒，可通过配置：

@@ -44,6 +44,39 @@ enum WorkerMessage {
     },
 }
 
+/// Point-in-time persistence health exposed to readiness probes.
+///
+/// This is a read-only mirror of worker and WAL state. Reading it never
+/// changes persistence behavior and never performs WAL or database I/O.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PersistenceHealth {
+    /// The worker entered its degraded loop (replay/consistency failure or a
+    /// fatal WAL state) and is rejecting events.
+    pub degraded: bool,
+    /// The WAL currently reports at least one degradation reason.
+    pub wal_degraded: bool,
+    /// The WAL is in a fatal state: durability cannot be confirmed and no
+    /// further writes (including ACK appends) are permitted.
+    pub wal_fatal: bool,
+    /// Active WAL degradation reason labels (`ack`, `marker`, `compact`, ...).
+    pub wal_degraded_reasons: Vec<&'static str>,
+    /// WAL ACK retry backlog size.
+    pub pending_acks: usize,
+    /// Backlog above which readiness reports the worker as unhealthy.
+    pub pending_acks_limit: usize,
+    /// Startup WAL replay has fully drained to a durable terminal state.
+    pub replay_drained: bool,
+    /// The worker has been closed for admission (shutdown in progress).
+    pub closed: bool,
+}
+
+/// Pending-ACK backlog ceiling for readiness: half the worker queue capacity,
+/// clamped to a floor of 16 and a ceiling of 1024. A backlog above this means
+/// WAL ACK retries are not keeping up with admissions.
+fn pending_ack_readiness_limit(capacity: usize) -> usize {
+    (capacity / 2).clamp(16, 1024)
+}
+
 #[derive(Debug)]
 pub struct PersistenceWorker {
     tx: mpsc::Sender<WorkerMessage>,
@@ -57,7 +90,8 @@ pub struct PersistenceWorker {
     suspended: AtomicBool,
     closed: AtomicBool,
     /// Set when WAL replay events have all been processed (not just parsed).
-    /// Used by `is_healthy()` so readiness checks wait for full replay processing.
+    /// Used by `is_healthy()`/`health()` so startup recovery and readiness wait
+    /// for full replay processing.
     initial_replay_drained: Arc<AtomicBool>,
     stats: Arc<RwLock<PersistenceStats>>,
     wal: Arc<PersistenceWal>,
@@ -68,8 +102,32 @@ pub struct PersistenceWorker {
     /// Current number of entries in the pending-ACK retry queue.  Exposed so
     /// `is_healthy()` can require zero pending ACKs before reporting healthy.
     pending_acks: Arc<AtomicUsize>,
+    /// Worker-level degraded latch. Set while ACK retries are pending, when
+    /// WAL replay/consistency fails, and when the WAL becomes fatal; cleared
+    /// once ACK retries drain or the worker leaves its degraded loop.
+    degraded: Arc<AtomicBool>,
+    /// Backlog ceiling used by readiness; derived from queue capacity.
+    pending_acks_limit: usize,
 }
 
+
+/// Mirror the pending-ACK retry backlog into the worker degraded latch.
+///
+/// A non-empty retry queue means at least one WAL ACK has failed, so the
+/// worker reports degraded even before the WAL reason bit is observed. An
+/// empty queue clears the latch only when the WAL is not fatal; fatal reasons
+/// are latched elsewhere and must never be cleared here.
+fn sync_ack_degraded(
+    worker_degraded: &AtomicBool,
+    pending_acks: usize,
+    wal: &PersistenceWal,
+) {
+    if pending_acks > 0 {
+        worker_degraded.store(true, Ordering::Release);
+    } else if !wal.is_fatal() {
+        worker_degraded.store(false, Ordering::Release);
+    }
+}
 
 /// Normal worker loop: processes replayed events first, then new admissions
 /// from the channel, dispatching each through the persistence pipeline and
@@ -89,6 +147,7 @@ async fn process_worker_loop(
     initial_replay_drained: &Arc<AtomicBool>,
     replay_pending_ids: &Arc<Mutex<HashSet<uuid::Uuid>>>,
     pending_acks_count: &Arc<AtomicUsize>,
+    worker_degraded: &Arc<AtomicBool>,
 ) {
     use tracing::{debug, trace, warn};
 
@@ -183,6 +242,7 @@ async fn process_worker_loop(
             // appends against a possibly-bad tail.  Report the fatal state and
             // transition the worker into degraded mode (rejects all events).
             if worker_wal.is_fatal() {
+                worker_degraded.store(true, Ordering::Release);
                 tracing::error!(
                     wal_id = %retry_id,
                     reasons = ?worker_wal.degraded_reasons(),
@@ -196,7 +256,7 @@ async fn process_worker_loop(
                     ),
                 )
                 .await;
-                process_degraded_worker_loop(&mut *rx, worker_wal).await;
+                process_degraded_worker_loop(&mut *rx, worker_wal, worker_degraded).await;
                 break;
             }
             match worker_wal.ack(retry_id).await {
@@ -224,7 +284,11 @@ async fn process_worker_loop(
                 }
             }
         }
-        // Sync the pending-ACK count for health checks.
+        // Sync ACK health for readiness. Any failed ACK waiting for retry is a
+        // degraded state; once the retry queue drains (and the WAL is not
+        // fatal) the worker-level latch clears. WAL-level reasons are mirrored
+        // separately by `health()`.
+        sync_ack_degraded(worker_degraded, pending_acks.len(), worker_wal);
         pending_acks_count.store(pending_acks.len(), Ordering::Release);
 
         // ---- Drain initial replay into the buffer ----
@@ -449,6 +513,7 @@ async fn process_worker_loop(
                 // Halt event processing — reject all events, only accept
                 // Shutdown — so the service does not keep admitting against an
                 // unverifiable WAL.
+                worker_degraded.store(true, Ordering::Release);
                 tracing::error!(
                     kind = %event_kind,
                     "persistence worker entering fatal mode after a fatal WAL failure"
@@ -460,7 +525,7 @@ async fn process_worker_loop(
                     ),
                 )
                 .await;
-                process_degraded_worker_loop(&mut *rx, worker_wal).await;
+                process_degraded_worker_loop(&mut *rx, worker_wal, worker_degraded).await;
                 break;
             }
             ProcessOutcome::RetryableFailure => {
@@ -657,9 +722,11 @@ async fn drain_pending_acks(
 async fn process_degraded_worker_loop(
     rx: &mut mpsc::Receiver<WorkerMessage>,
     wal: &Arc<PersistenceWal>,
+    degraded: &Arc<AtomicBool>,
 ) {
     use tracing::{error, info, warn};
 
+    degraded.store(true, Ordering::Release);
     error!("persistence worker entered degraded mode: rejecting all events");
 
     loop {
@@ -698,6 +765,10 @@ async fn process_degraded_worker_loop(
             }
         }
     }
+    // The loop only exits for shutdown or a closed channel. Clear the latch so
+    // the snapshot describes the loop that is actually running; readiness still
+    // fails through the shutting-down/closed checks.
+    degraded.store(false, Ordering::Release);
 }
 
 /// Periodic WAL recovery scanner.
@@ -869,6 +940,9 @@ impl PersistenceWorker {
         // Pending-ACK count exposed for health checks.
         let pending_acks_count: Arc<AtomicUsize> = Arc::new(AtomicUsize::new(0));
         let worker_pending_acks_count = Arc::clone(&pending_acks_count);
+        let degraded = Arc::new(AtomicBool::new(false));
+        let worker_degraded = Arc::clone(&degraded);
+        let pending_acks_limit = pending_ack_readiness_limit(capacity);
 
         crate::supervisor_actor::spawn_critical("persistence-worker", async move {
             // Check WAL instance consistency before replay to detect
@@ -909,6 +983,7 @@ impl PersistenceWorker {
                         &worker_initial_replay_drained,
                         &worker_replay_pending_ids,
                         &worker_pending_acks_count,
+                        &worker_degraded,
                     )
                     .await;
                 }
@@ -920,12 +995,12 @@ impl PersistenceWorker {
                     .await;
                     // Fail-closed: enter a degraded loop that only accepts
                     // shutdown/control messages; all events are rejected.
-                    process_degraded_worker_loop(&mut rx, &worker_wal).await;
+                    process_degraded_worker_loop(&mut rx, &worker_wal, &worker_degraded).await;
                 }
             }
             } else {
                 // Instance consistency check failed — enter degraded mode.
-                process_degraded_worker_loop(&mut rx, &worker_wal).await;
+                process_degraded_worker_loop(&mut rx, &worker_wal, &worker_degraded).await;
             }
         });
 
@@ -950,6 +1025,8 @@ impl PersistenceWorker {
             closed: AtomicBool::new(false),
             initial_replay_drained,
             pending_acks: pending_acks_count,
+            degraded,
+            pending_acks_limit,
         })
     }
 
@@ -1154,6 +1231,25 @@ impl PersistenceWorker {
             && !self.closed.load(Ordering::Acquire)
     }
 
+    /// Snapshot persistence health for readiness probes.
+    ///
+    /// Cheap and non-blocking: every field is an atomic load or a small list
+    /// copy, so probes cannot block admissions or WAL I/O. This intentionally
+    /// does not read WAL files; use `pending_wal_count()` when an on-disk count
+    /// is required.
+    pub fn health(&self) -> PersistenceHealth {
+        PersistenceHealth {
+            degraded: self.degraded.load(Ordering::Acquire),
+            wal_degraded: self.wal.is_degraded(),
+            wal_fatal: self.wal.is_fatal(),
+            wal_degraded_reasons: self.wal.degraded_reasons(),
+            pending_acks: self.pending_acks.load(Ordering::Acquire),
+            pending_acks_limit: self.pending_acks_limit,
+            replay_drained: self.initial_replay_drained.load(Ordering::Acquire),
+            closed: self.closed.load(Ordering::Acquire),
+        }
+    }
+
     /// Return the current WAL admission sequence number.
     /// Used as a fence during DLQ replay to verify all replayed events
     /// are committed before proceeding to stale session cleanup.
@@ -1167,5 +1263,87 @@ impl PersistenceWorker {
     /// instead of treating an unreadable WAL as empty.
     pub async fn pending_wal_count(&self) -> Result<usize, String> {
         Ok(self.wal.list_pending().await?.len())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Build a worker shell without spawning the background task or touching
+    /// the filesystem; assertions only exercise the health snapshot.
+    fn test_worker() -> PersistenceWorker {
+        let (tx, _rx) = mpsc::channel(16);
+        PersistenceWorker {
+            tx,
+            send_gate: Arc::new(Mutex::new(())),
+            suspended: AtomicBool::new(false),
+            closed: AtomicBool::new(false),
+            initial_replay_drained: Arc::new(AtomicBool::new(true)),
+            stats: Arc::new(RwLock::new(PersistenceStats::default())),
+            wal: Arc::new(PersistenceWal::new("target/unused-readiness.wal.jsonl")),
+            in_flight: Arc::new(Mutex::new(HashSet::new())),
+            pending_acks: Arc::new(AtomicUsize::new(0)),
+            degraded: Arc::new(AtomicBool::new(false)),
+            pending_acks_limit: pending_ack_readiness_limit(2048),
+        }
+    }
+
+    #[test]
+    fn health_snapshot_reflects_degraded_latch_and_wal_reasons() {
+        let worker = test_worker();
+
+        let healthy = worker.health();
+        assert!(!healthy.degraded);
+        assert!(!healthy.wal_degraded);
+        assert!(!healthy.wal_fatal);
+        assert!(healthy.replay_drained);
+        assert!(!healthy.closed);
+        assert_eq!(healthy.pending_acks, 0);
+        assert_eq!(healthy.pending_acks_limit, 1024);
+
+        worker.degraded.store(true, Ordering::Release);
+        assert!(worker.health().degraded);
+        worker.degraded.store(false, Ordering::Release);
+        assert!(!worker.health().degraded);
+
+        worker.wal.mark_degraded(crate::persistence::wal::DEGRADED_ACK);
+        let ack_degraded = worker.health();
+        assert!(ack_degraded.wal_degraded);
+        assert!(!ack_degraded.wal_fatal);
+        assert_eq!(ack_degraded.wal_degraded_reasons, vec!["ack"]);
+
+        worker.wal.clear_ack_degraded();
+        assert!(!worker.health().wal_degraded);
+
+        worker.pending_acks.store(7, Ordering::Release);
+        assert_eq!(worker.health().pending_acks, 7);
+    }
+
+    #[test]
+    fn ack_backlog_latches_and_clears_worker_degraded() {
+        let wal = PersistenceWal::new("target/unused-ack-health.wal.jsonl");
+        let degraded = AtomicBool::new(false);
+
+        sync_ack_degraded(&degraded, 1, &wal);
+        assert!(degraded.load(Ordering::Acquire));
+
+        sync_ack_degraded(&degraded, 0, &wal);
+        assert!(!degraded.load(Ordering::Acquire));
+
+        // A fatal WAL must keep the latch set even with an empty retry queue.
+        degraded.store(true, Ordering::Release);
+        wal.mark_degraded(crate::persistence::wal::DEGRADED_CORRUPTION);
+        sync_ack_degraded(&degraded, 0, &wal);
+        assert!(degraded.load(Ordering::Acquire));
+    }
+
+    #[test]
+    fn pending_ack_limit_scales_with_queue_capacity() {
+        assert_eq!(pending_ack_readiness_limit(0), 16);
+        assert_eq!(pending_ack_readiness_limit(16), 16);
+        assert_eq!(pending_ack_readiness_limit(64), 32);
+        assert_eq!(pending_ack_readiness_limit(2048), 1024);
+        assert_eq!(pending_ack_readiness_limit(100_000), 1024);
     }
 }

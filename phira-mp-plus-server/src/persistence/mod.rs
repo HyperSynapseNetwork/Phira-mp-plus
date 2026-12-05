@@ -29,4 +29,4 @@ pub use message::{AdmissionOutcome, PersistenceEvent};
 pub use stats::{
     PersistenceLatencyStats, PersistenceStats, PersistenceTraceEntry,
 };
-pub use worker::PersistenceWorker;
+pub use worker::{PersistenceHealth, PersistenceWorker};
