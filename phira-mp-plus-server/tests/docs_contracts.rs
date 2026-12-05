@@ -326,7 +326,10 @@ fn removed_phrases_do_not_reappear() {
         let content = std::fs::read_to_string(&path)
             .unwrap_or_else(|err| panic!("read {}: {err}", path.display()));
         if let Some(phrase) = find_forbidden_phrase(&content, REMOVED_DOC_PHRASES) {
-            panic!("{} must not contain removed phrase '{phrase}'", path.display());
+            panic!(
+                "{} must not contain removed phrase '{phrase}'",
+                path.display()
+            );
         }
     }
 }
@@ -348,7 +351,10 @@ fn removed_phrase_guard_rejects_probe() {
         ),
         Some("--trusted-forwarded-http-port")
     );
-    assert_eq!(find_forbidden_phrase("safe text", REMOVED_DOC_PHRASES), None);
+    assert_eq!(
+        find_forbidden_phrase("safe text", REMOVED_DOC_PHRASES),
+        None
+    );
 }
 
 #[test]
@@ -363,7 +369,10 @@ fn readme_has_no_capacity_numbers() {
 fn capacity_marker_guard_rejects_probe() {
     // Negative control: the guard must flag the old benchmark table values.
     assert_eq!(readme_capacity_marker("峰值会话数 | 6,208"), Some("6,208"));
-    assert_eq!(readme_capacity_marker("峰值游玩房间数 | 1,478"), Some("1,478"));
+    assert_eq!(
+        readme_capacity_marker("峰值游玩房间数 | 1,478"),
+        Some("1,478")
+    );
     assert_eq!(readme_capacity_marker("127 cmd/s"), Some("127 cmd/s"));
     assert_eq!(readme_capacity_marker("no capacity table"), None);
 }
@@ -405,7 +414,10 @@ fn error_codes_guard_rejects_removed_commands() {
         removed_console_entry("| `backup create` | Archive config |"),
         Some("| `backup create")
     );
-    assert_eq!(removed_console_entry("| `runtime` | Print diagnostics |"), None);
+    assert_eq!(
+        removed_console_entry("| `runtime` | Print diagnostics |"),
+        None
+    );
 }
 
 fn api_overview_rows(doc: &str) -> Vec<&str> {
@@ -444,7 +456,10 @@ fn api_overview_matches_wit_interface_counts() {
         "| phira-tcp | 4 |",
         "| phira-runtime | 3 |",
     ] {
-        assert!(!content.contains(stale), "api.md overview still has '{stale}'");
+        assert!(
+            !content.contains(stale),
+            "api.md overview still has '{stale}'"
+        );
     }
 }
 
