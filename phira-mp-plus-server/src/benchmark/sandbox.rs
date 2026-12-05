@@ -40,8 +40,7 @@ pub(super) const SANDBOX_MAX_SESSIONS: usize = SANDBOX_MAX_ROOMS * 2;
 /// 生产 mailbox 容量。
 pub(super) const SANDBOX_MAILBOX_CAPACITY: usize = 512;
 /// 惰性、不可达的 PostgreSQL 目标。仅用于构造 `DbManager`，永不连接生产库。
-const SANDBOX_DATABASE_URL: &str =
-    "postgres://pmp_benchmark@127.0.0.1:1/pmp_benchmark_sandbox";
+const SANDBOX_DATABASE_URL: &str = "postgres://pmp_benchmark@127.0.0.1:1/pmp_benchmark_sandbox";
 
 /// 一个完全隔离的 benchmark 运行状态。
 pub struct BenchmarkSandbox {

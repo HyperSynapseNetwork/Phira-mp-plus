@@ -188,7 +188,10 @@ mod tests {
         assert!(store.is_in_memory());
 
         store.open_round(&meta("bench-round")).await.unwrap();
-        assert!(store.read_player_data("bench-round", -100_000_000).await.is_none());
+        assert!(store
+            .read_player_data("bench-round", -100_000_000)
+            .await
+            .is_none());
         assert!(store.list_rounds().await.is_empty());
         store.close_round("bench-round").await.unwrap();
 

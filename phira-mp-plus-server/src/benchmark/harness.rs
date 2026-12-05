@@ -308,7 +308,11 @@ impl BenchmarkHarness {
         let mut ok = 0u64;
         let mut err = 0u64;
         for (room_id, member) in targets {
-            match state.room_commands.add_touches(&room_id, member, &touches).await {
+            match state
+                .room_commands
+                .add_touches(&room_id, member, &touches)
+                .await
+            {
                 Ok(_) => ok += 1,
                 Err(e) => {
                     // telemetry 通道拥塞等——计错误但继续。
@@ -644,7 +648,11 @@ mod isolation_tests {
             Arc::clone(&production),
             None,
         ));
-        production.users.write().await.insert(SENTINEL_USER_ID, user);
+        production
+            .users
+            .write()
+            .await
+            .insert(SENTINEL_USER_ID, user);
 
         let room_id: RoomId = SENTINEL_ROOM_ID.to_string().try_into().unwrap();
         let room = Arc::new(crate::room::Room::new_empty(
@@ -693,12 +701,9 @@ mod isolation_tests {
             .await
             .keys()
             .all(|id| *id <= SESSION_ID_BASE));
-        assert!(sandbox
-            .rooms
-            .read()
-            .await
-            .keys()
-            .all(|id| id.to_string().starts_with(crate::benchmark::BENCHMARK_ROOM_PREFIX)));
+        assert!(sandbox.rooms.read().await.keys().all(|id| id
+            .to_string()
+            .starts_with(crate::benchmark::BENCHMARK_ROOM_PREFIX)));
         for user in sandbox.users.read().await.values() {
             assert!(Arc::ptr_eq(&user.server, &sandbox));
         }
@@ -778,10 +783,7 @@ mod isolation_tests {
         let second_state = Arc::clone(second.sandbox.state());
         assert!(!Arc::ptr_eq(&first_state, &second_state));
 
-        let (a, b) = tokio::join!(
-            first.run_minimal_cycle(2),
-            second.run_minimal_cycle(2)
-        );
+        let (a, b) = tokio::join!(first.run_minimal_cycle(2), second.run_minimal_cycle(2));
         a.unwrap();
         b.unwrap();
 
