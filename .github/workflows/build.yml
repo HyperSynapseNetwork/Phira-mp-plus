@@ -14,61 +14,13 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  auto-patch:
-    runs-on: ubuntu-latest
-    outputs:
-      build_ref: ${{ steps.patch.outputs.build_ref }}
-    permissions:
-      contents: write
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-        with:
-          fetch-depth: 0
-      - name: 自动更新 C 版本号
-        id: patch
-        shell: bash
-        run: |
-          set -euo pipefail
-          # Pull requests check the synthetic merge ref in detached HEAD.
-          # Version/lockfile auto-patching is a main-branch operation; on PRs
-          # simply pass the checked-out merge SHA to downstream jobs instead of
-          # attempting to rebase and push from a detached checkout.
-          if [[ "${{ github.event_name }}" == "pull_request" ]]; then
-            echo "build_ref=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-          FULL_VERSION=$(grep '^version = ' phira-mp-plus-server/Cargo.toml | sed 's/.*"\(.*\)"/\1/')
-          MAJOR=$(echo "$FULL_VERSION" | cut -d. -f1)
-          MINOR=$(echo "$FULL_VERSION" | cut -d. -f2)
-          CURRENT_C=$(echo "$FULL_VERSION" | cut -d. -f3)
-          PATCH=$((CURRENT_C + 1))
-          NEW_VERSION="${MAJOR}.${MINOR}.${PATCH}"
-          echo "current=$CURRENT_C computed=$PATCH"
-          # 版本同步脚本同时改写 Cargo.toml 与 Cargo.lock（不再调用
-          # `cargo generate-lockfile`：那会在 CI 里静默重写锁文件，破坏
-          # `release.yml --locked` 的可复现性）。phira-plugin-sdk 使用
-          # 独立版本号，不随 server 联动。
-          python3 scripts/sync-workspace-version.py "$NEW_VERSION"
-          python3 scripts/check-versioning.py --write
-          git config user.name "github-actions"
-          git config user.email "actions@github.com"
-          git add phira-mp-plus-server/Cargo.toml Cargo.lock versioning.json
-          if ! git diff --cached --quiet; then
-            git commit -m "chore: sync version + lockfile [skip ci]"
-            git pull --rebase origin main
-            git push
-          fi
-          echo "build_ref=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
-
   check:
-    needs: auto-patch
     runs-on: ubuntu-latest
     permissions:
       contents: read
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
-          ref: ${{ needs.auto-patch.outputs.build_ref }}
           fetch-depth: 0
       - uses: actions-rust-lang/setup-rust-toolchain@166cdcfd11aee3cb47222f9ddb555ce30ddb9659 # v1
         with:
@@ -101,14 +53,12 @@ jobs:
         run: cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
 
   license-check:
-    needs: auto-patch
     runs-on: ubuntu-latest
     permissions:
       contents: read
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
-          ref: ${{ needs.auto-patch.outputs.build_ref }}
           fetch-depth: 0
       - uses: actions-rust-lang/setup-rust-toolchain@166cdcfd11aee3cb47222f9ddb555ce30ddb9659 # v1
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
@@ -121,9 +71,8 @@ jobs:
       - name: Verify committed third-party licenses
         run: |
           cargo about generate notice.hbs --output-file /tmp/THIRDPARTY_LICENSES
-          # The workspace version is bumped by auto-patch after each merge; the
-          # regeneration workflow follows it. Ignore only that version line so
-          # PRs are not blocked by the one-commit lag.
+          # The license file is regenerated after a version bump; ignore only
+          # that version line so a version PR is not blocked by the lag.
           sed -E 's/^  - phira-mp-plus-server v[0-9][^ ]*$/  - phira-mp-plus-server vX/' \
             THIRDPARTY_LICENSES > /tmp/committed.txt
           sed -E 's/^  - phira-mp-plus-server v[0-9][^ ]*$/  - phira-mp-plus-server vX/' \
@@ -131,14 +80,11 @@ jobs:
           diff -u /tmp/committed.txt /tmp/generated.txt
 
   deploy-config:
-    needs: auto-patch
     runs-on: ubuntu-latest
     permissions:
       contents: read
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-        with:
-          ref: ${{ needs.auto-patch.outputs.build_ref }}
       - name: Validate compose and deployment assets
         run: |
           python3 - <<'PY'
@@ -156,14 +102,12 @@ jobs:
 
   # Windows 编译验证独立于 Linux build——失败不阻塞 build（Linux 产物照出）。
   check-windows:
-    needs: auto-patch
     runs-on: windows-latest
     permissions:
       contents: read
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
-          ref: ${{ needs.auto-patch.outputs.build_ref }}
           fetch-depth: 0
       - uses: actions-rust-lang/setup-rust-toolchain@166cdcfd11aee3cb47222f9ddb555ce30ddb9659 # v1
         with:
@@ -179,7 +123,6 @@ jobs:
   # upgrades. The regular check job skips the PG-gated tests because it has no
   # database service.
   db-tests:
-    needs: auto-patch
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -200,7 +143,6 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
-          ref: ${{ needs.auto-patch.outputs.build_ref }}
           fetch-depth: 0
       - uses: actions-rust-lang/setup-rust-toolchain@166cdcfd11aee3cb47222f9ddb555ce30ddb9659 # v1
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
@@ -214,7 +156,7 @@ jobs:
         run: cargo test --locked -p phira-mp-plus-server --all-features --test persistence_contracts
 
   build:
-    needs: [auto-patch, check]
+    needs: [check]
     # 发布构建只在 main push 执行，供 build 产物归档；PR 只跑 check /
     # check-windows / clippy / test，避免每个 PR 都做 musl + windows 全量
     # release 构建（10+ 分钟）。正式发布仍由 release.yml 在 tag 上构建。
@@ -243,7 +185,6 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
-          ref: ${{ needs.auto-patch.outputs.build_ref }}
           fetch-depth: 0
       - uses: actions-rust-lang/setup-rust-toolchain@166cdcfd11aee3cb47222f9ddb555ce30ddb9659 # v1
         with:
