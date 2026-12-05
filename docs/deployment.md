@@ -6,12 +6,16 @@
 
 ## 一键安装（推荐）
 
+无需克隆仓库，直接使用发布页脚本：
+
 ```sh
-sudo ./install.sh                 # 安装 + 配置 + systemd + 健康检查
-sudo ./install.sh doctor          # 体检
-sudo ./install.sh upgrade --version v1.2.4
-sudo ./install.sh rollback        # 升级失败/手动回滚
-sudo ./install.sh uninstall       # 默认保留 data/config
+curl -fsSL https://github.com/HyperSynapseNetwork/Phira-mp-plus/releases/latest/download/install.sh \
+  -o install.sh
+sudo sh install.sh                 # 安装 + 配置 + systemd + 健康检查
+sudo sh install.sh doctor          # 体检
+sudo sh install.sh upgrade --version v1.2.4
+sudo sh install.sh rollback        # 升级失败/手动回滚
+sudo sh install.sh uninstall       # 默认保留 data/config
 ```
 
 选项、退出码、安装器验收对照与安全说明见
