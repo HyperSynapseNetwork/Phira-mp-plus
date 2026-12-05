@@ -56,12 +56,12 @@ RUN cargo build --locked --release --workspace && \
 # ── Stage 2: Runtime ──────────────────────────────────────────────────────────
 FROM debian:bookworm-slim
 
+# pg_dump is required by `pmp-admin backup create` for the PostgreSQL logical
+# dump; without it the bundled admin tool fails closed.
 RUN apt-get update && apt-get install -y --no-install-recommends \
     ca-certificates \
     libc6 \
     curl \
-    # pg_dump is required by `pmp-admin backup create` for the PostgreSQL
-    # logical dump; without it the bundled admin tool fails closed.
     postgresql-client \
     && rm -rf /var/lib/apt/lists/*
 
