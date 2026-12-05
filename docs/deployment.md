@@ -28,7 +28,10 @@ sudo sh install.sh
 
 升级前保存二进制 `.bak`、`VERSION.bak`、配置副本与 DB schema 快照；下载受限时可设置 `HTTPS_PROXY`，或用 `--version vX.Y.Z` / `--local-binary PATH` 跳过在线查询。
 
-以下章节描述手工/容器/发行版部署。
+---
+
+> [!IMPORTANT]
+> 以下为手动、容器与发行版部署方式，仅在一键安装不可用时使用。
 
 ## 一、环境配置
 
