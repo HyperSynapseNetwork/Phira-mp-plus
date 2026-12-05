@@ -241,14 +241,15 @@ fn create_backup_inner(options: &BackupOptions, backup_dir: &Path) -> Result<Bac
         entries.push(relative);
     }
 
-    entries.extend(copy_plugins_dir(&options.plugins_dir, backup_dir)?);
-    // Represent an intentionally empty plugins directory in the bundle too.
+    // Create the plugins destination first: an empty plugins directory is part
+    // of the bundle, and copy_plugins_dir writes files directly below it.
     fs::create_dir_all(backup_dir.join(PLUGINS_SUBDIR)).map_err(|e| {
         format!(
             "cannot create backup directory '{}': {e}",
             backup_dir.join(PLUGINS_SUBDIR).display()
         )
     })?;
+    entries.extend(copy_plugins_dir(&options.plugins_dir, backup_dir)?);
 
     let dump_path = backup_dir.join(POSTGRES_DUMP_FILE);
     run_pg_dump(&options.database_url, &dump_path)?;
