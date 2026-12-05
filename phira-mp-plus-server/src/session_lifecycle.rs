@@ -514,12 +514,21 @@ impl User {
                             if let Some(room) = room {
                                 let room_id = room.id.clone();
                                 if let Some(server) = room.server.upgrade() {
+                                    // Grace expiry aborts the round the user was
+                                    // actually in; pin the incarnation so a fast
+                                    // A->B cycle is not aborted by this stale
+                                    // disconnect cleanup.
+                                    let round_id = server
+                                        .room_commands
+                                        .room_snapshot(&room_id.to_string())
+                                        .and_then(|snapshot| snapshot.round_id);
                                     let _ = server
                                         .room_commands
                                         .abort_round(
                                             &server,
                                             &room_id.to_string(),
                                             self_.id,
+                                            round_id,
                                             None,
                                             None,
                                         )
