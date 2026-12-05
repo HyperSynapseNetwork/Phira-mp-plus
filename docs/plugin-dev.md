@@ -142,11 +142,16 @@ cp target/wasm32-unknown-unknown/release/my_plugin.component.wasm \
 fn init() -> Result<(), String> {
     host_api("http.register_route", &[json!({
         "path": "/api/hello",
+        "method": "GET",
         "plugin": "my-plugin"
     })]);
     Ok(())
 }
 ```
+
+可选的 `method` 字段把路由限定为单个 HTTP 方法（如 `GET`、`POST`）；省略时匹配所有方法。同一路径可以为不同方法分别注册处理器，方法限定路由优先于未限定路由。重复注册同一 `(路径, 方法)` 会替换旧处理器。宿主始终使用调用插件的真实名称作为归属，`plugin` 字段不能冒充其他插件。
+
+插件被卸载（从插件注册表移除）时，宿主会自动注销该插件注册的全部 HTTP 路由与 SSE 端点，无需插件手动清理。
 
 请求到来时，宿主调用 `on_api(method, args)`：
 
@@ -184,7 +189,7 @@ fn init() -> Result<(), String> {
 
 插件 HTTP 路由返回错误时使用 `{"http_status": 4xx|5xx, "error": "..."}`；宿主会映射真实状态码。认证统计可用 `auth.unique_visitor_count` / `auth.total_visit_count`（需要 `state.read`）。
 
-路由路径中支持 `:param`、`<param>`、`{param}` 参数占位符。路径缺少开头 `/` 时宿主会自动补全；重复注册同一路径会替换原处理器。普通 HTTP 路由与 SSE 路由均可在插件重载后即时生效。
+路由路径中支持 `:param`、`<param>`、`{param}` 参数占位符。路径缺少开头 `/` 时宿主会自动补全；重复注册同一 `(路径, 方法)` 会替换原处理器，同一路径的不同方法互不覆盖。普通 HTTP 路由与 SSE 路由均可在插件重载后即时生效，插件卸载时自动注销。
 
 ---
 

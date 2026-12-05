@@ -50,7 +50,9 @@ fn parse_sse_stream_registration(args: &[Value]) -> Result<(String, String, Vec<
     Err("sse.register_stream requires json object with path/plugin/event_types".to_string())
 }
 
-fn parse_http_route_registration(args: &[Value]) -> Result<(String, String), String> {
+fn parse_http_route_registration(
+    args: &[Value],
+) -> Result<(String, String, Option<String>), String> {
     if let Some(config) = args.first().and_then(Value::as_object) {
         let path = config
             .get("path")
@@ -60,7 +62,8 @@ fn parse_http_route_registration(args: &[Value]) -> Result<(String, String), Str
             .get("plugin")
             .and_then(Value::as_str)
             .ok_or_else(|| "plugin name required".to_string())?;
-        return Ok((path.to_string(), plugin.to_string()));
+        let method = normalize_http_method_arg(config.get("method"))?;
+        return Ok((path.to_string(), plugin.to_string(), method));
     }
 
     let path = args
@@ -71,7 +74,29 @@ fn parse_http_route_registration(args: &[Value]) -> Result<(String, String), Str
         .get(1)
         .and_then(Value::as_str)
         .ok_or_else(|| "plugin name required".to_string())?;
-    Ok((path.to_string(), plugin.to_string()))
+    let method = normalize_http_method_arg(args.get(2))?;
+    Ok((path.to_string(), plugin.to_string(), method))
+}
+
+fn normalize_http_method_arg(value: Option<&Value>) -> Result<Option<String>, String> {
+    match value {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(method)) => normalize_http_method(Some(method.as_str())),
+        Some(_) => Err("http.register_route method must be a string".to_string()),
+    }
+}
+
+/// Normalize an optional HTTP method restriction. Empty values mean "any
+/// method"; invalid tokens are rejected so a typo cannot silently turn a
+/// method-specific route into one that accepts every method.
+fn normalize_http_method(method: Option<&str>) -> Result<Option<String>, String> {
+    let Some(method) = method.map(str::trim).filter(|value| !value.is_empty()) else {
+        return Ok(None);
+    };
+    let method = method.to_ascii_uppercase();
+    axum::http::Method::from_bytes(method.as_bytes())
+        .map(|parsed| Some(parsed.as_str().to_string()))
+        .map_err(|_| format!("invalid HTTP method '{method}'"))
 }
 
 pub(crate) fn server_state_query_inner(
@@ -516,7 +541,7 @@ fn server_state_query_dispatch(
             }
         }
         "http.register_route" => {
-            let (path, plugin_name) = parse_http_route_registration(args)?;
+            let (path, plugin_name, method) = parse_http_route_registration(args)?;
             let s = Arc::clone(state);
             let (tx, rx) = std::sync::mpsc::channel();
             spawn_on_runtime(async move {
@@ -525,6 +550,7 @@ fn server_state_query_dispatch(
                     Some(handle) => {
                         let pm = Arc::clone(&s.plugin_manager);
                         let pn = plugin_name.clone();
+                        let route_owner = plugin_name;
                         let route_path = path.clone();
                         let route_path_for_closure = route_path.clone();
                         let handler: phira_mp_plus_server_api::HttpHandler =
@@ -573,7 +599,12 @@ fn server_state_query_dispatch(
                                     Err(e) => Err((500, e)),
                                 }
                             });
-                        handle.register_route(&route_path, handler);
+                        handle.register_route_for_plugin(
+                            &route_owner,
+                            &route_path,
+                            method.as_deref(),
+                            handler,
+                        );
                         Ok(serde_json::json!({"ok": true, "path": &path}))
                     }
                     None => Err("http not enabled".to_string()),
@@ -1052,7 +1083,7 @@ mod registration_tests {
         let args = vec![json!({"path": "/api/hello", "plugin": "my-plugin"})];
         assert_eq!(
             parse_http_route_registration(&args).unwrap(),
-            ("/api/hello".to_string(), "my-plugin".to_string())
+            ("/api/hello".to_string(), "my-plugin".to_string(), None)
         );
     }
 
@@ -1061,7 +1092,41 @@ mod registration_tests {
         let args = vec![json!("/api/hello"), json!("my-plugin")];
         assert_eq!(
             parse_http_route_registration(&args).unwrap(),
-            ("/api/hello".to_string(), "my-plugin".to_string())
+            ("/api/hello".to_string(), "my-plugin".to_string(), None)
         );
+    }
+
+    #[test]
+    fn reads_and_normalizes_object_method() {
+        let args = vec![json!({
+            "path": "/api/hello",
+            "plugin": "my-plugin",
+            "method": "post",
+        })];
+        let (_, _, method) = parse_http_route_registration(&args).unwrap();
+        assert_eq!(method.as_deref(), Some("POST"));
+    }
+
+    #[test]
+    fn reads_legacy_positional_method() {
+        let args = vec![json!("/api/hello"), json!("my-plugin"), json!("get")];
+        let (_, _, method) = parse_http_route_registration(&args).unwrap();
+        assert_eq!(method.as_deref(), Some("GET"));
+    }
+
+    #[test]
+    fn rejects_invalid_or_non_string_methods() {
+        assert!(parse_http_route_registration(&[json!({
+            "path": "/api/hello",
+            "plugin": "my-plugin",
+            "method": "BAD METHOD",
+        })])
+        .is_err());
+        assert!(parse_http_route_registration(&[json!({
+            "path": "/api/hello",
+            "plugin": "my-plugin",
+            "method": 42,
+        })])
+        .is_err());
     }
 }

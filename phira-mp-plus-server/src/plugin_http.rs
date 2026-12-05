@@ -21,7 +21,7 @@ use phira_mp_plus_server_api as api;
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::convert::Infallible;
-use std::sync::{Arc, RwLock as StdRwLock};
+use std::sync::{Arc, Mutex as StdMutex, RwLock as StdRwLock};
 use std::time::Duration;
 use tokio::sync::{broadcast, RwLock};
 use tokio_stream::wrappers::errors::BroadcastStreamRecvError;
@@ -38,6 +38,11 @@ pub struct PluginHttpServer {
     events: Arc<SseHub>,
     /// SSE streams registered by plugins: path → (plugin_name, event_types).
     sse_streams: Arc<RwLock<HashMap<String, SseStreamConfig>>>,
+    /// Per-plugin revocation epoch. A registration captures the epoch before
+    /// waiting for the SSE registry lock and is discarded if the plugin was
+    /// unregistered in the meantime, so a queued registration cannot revive a
+    /// stream that an unload already removed.
+    sse_epochs: Arc<StdMutex<HashMap<String, u64>>>,
     port: u16,
     bind_address: String,
     trusted_forwarded_http_port: u16,
@@ -61,6 +66,7 @@ impl PluginHttpServer {
             router: Arc::new(StdRwLock::new(DynamicRouter::default())),
             events,
             sse_streams: Arc::new(RwLock::new(HashMap::new())),
+            sse_epochs: Arc::new(StdMutex::new(HashMap::new())),
             port,
             bind_address: bind_address.into(),
             trusted_forwarded_http_port,
@@ -75,19 +81,130 @@ impl PluginHttpServer {
         self.register_route_sync(path, handler);
     }
 
+    /// Register a route owned by `plugin`. `method` limits the route to a
+    /// single HTTP method (`None` matches every method). The route is removed
+    /// when the plugin is unloaded.
+    pub async fn register_route_for_plugin(
+        &self,
+        plugin: &str,
+        path: &str,
+        method: Option<&str>,
+        handler: HttpHandler,
+    ) -> Result<(), String> {
+        self.register_route_sync_for_plugin(plugin, path, method, handler)
+    }
+
     /// Register an SSE stream endpoint backed by a plugin.
     /// The host manages the SSE connection; the plugin translates events
     /// via on_api("sse:translate", &[json!(event)]) callbacks.
     pub async fn register_sse_stream(&self, path: &str, config: SseStreamConfig) {
+        let plugin = config.plugin.clone();
+        let epoch = self.sse_epoch(&plugin);
         let path = normalize_route_path(path);
-        self.sse_streams.write().await.insert(path.clone(), config);
+        let mut streams = self.sse_streams.write().await;
+        if self.sse_epoch(&plugin) != epoch {
+            tracing::warn!(
+                plugin = %plugin,
+                path = %path,
+                "SSE stream registration discarded: plugin was unregistered"
+            );
+            return;
+        }
+        streams.insert(path.clone(), config);
+        drop(streams);
         info!(path = %path, "SSE stream registered (plugin-backed)");
+    }
+
+    fn sse_epoch(&self, plugin: &str) -> u64 {
+        self.sse_epochs
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
+            .get(plugin)
+            .copied()
+            .unwrap_or(0)
+    }
+
+    fn bump_sse_epoch(&self, plugin: &str) {
+        let mut epochs = self
+            .sse_epochs
+            .lock()
+            .unwrap_or_else(|err| err.into_inner());
+        let epoch = epochs.entry(plugin.to_string()).or_insert(0);
+        *epoch = epoch.wrapping_add(1);
+    }
+
+    /// Insert an SSE registration captured at `epoch` while holding the
+    /// registry lock. Returns `None` when the lock is contended and the caller
+    /// should defer; otherwise reports whether the registration was accepted.
+    fn try_insert_sse_stream(
+        &self,
+        path: String,
+        config: SseStreamConfig,
+        epoch: u64,
+    ) -> Option<bool> {
+        let mut streams = self.sse_streams.try_write().ok()?;
+        if self.sse_epoch(&config.plugin) != epoch {
+            return Some(false);
+        }
+        streams.insert(path, config);
+        Some(true)
     }
 
     pub fn register_route_sync(&self, path: &str, handler: HttpHandler) {
         let mut router = self.router.write().unwrap_or_else(|err| err.into_inner());
         let registered_path = router.add(path, handler);
         info!(path = %registered_path, "HTTP route registered");
+    }
+
+    pub fn register_route_sync_for_plugin(
+        &self,
+        plugin: &str,
+        path: &str,
+        method: Option<&str>,
+        handler: HttpHandler,
+    ) -> Result<(), String> {
+        let method = parse_http_method(method)?;
+        let mut router = self.router.write().unwrap_or_else(|err| err.into_inner());
+        let registered_path =
+            router.add_with_meta(path, Some(plugin), method.clone(), handler);
+        info!(
+            path = %registered_path,
+            plugin = %plugin,
+            method = method.as_ref().map_or("*", |method| method.as_str()),
+            "HTTP route registered"
+        );
+        Ok(())
+    }
+
+    /// Remove every HTTP route and SSE stream registered by `plugin`.
+    ///
+    /// HTTP routes are removed synchronously. SSE entries are removed in
+    /// place when possible; under lock contention the removal is queued so an
+    /// in-flight SSE handler cannot lose the cleanup.
+    pub fn unregister_plugin(&self, plugin: &str) {
+        // Bump the epoch before removing streams so a registration that is
+        // already waiting for the registry lock is discarded instead of
+        // inserting after this cleanup.
+        self.bump_sse_epoch(plugin);
+        let removed_routes = {
+            let mut router = self.router.write().unwrap_or_else(|err| err.into_inner());
+            router.remove_plugin(plugin)
+        };
+        let removed_sse = match self.sse_streams.try_write() {
+            Ok(mut streams) => {
+                let before = streams.len();
+                streams.retain(|_, config| config.plugin != plugin);
+                before - streams.len()
+            }
+            Err(_) => {
+                defer_sse_unregister(Arc::clone(&self.sse_streams), plugin.to_string());
+                0
+            }
+        };
+        info!(
+            plugin = %plugin,
+            removed_routes, removed_sse, "plugin HTTP routes unregistered"
+        );
     }
 
     pub fn broadcast(&self, event_type: &str, data: &str) {
@@ -176,34 +293,127 @@ impl api::HttpHandleInner for HttpHandleBridge {
         self.0.register_route_sync(path, handler);
     }
 
+    fn register_with_plugin(
+        &self,
+        plugin: &str,
+        path: &str,
+        method: Option<&str>,
+        handler: api::HttpHandler,
+    ) {
+        if let Err(err) =
+            self.0
+                .register_route_sync_for_plugin(plugin, path, method, handler)
+        {
+            tracing::warn!(
+                plugin = %plugin,
+                path = %path,
+                %err,
+                "HTTP route registration rejected"
+            );
+        }
+    }
+
     fn register_sse(&self, path: &str, plugin: &str, event_types: &[String]) {
         let path = normalize_route_path(path);
         let config = SseStreamConfig {
             plugin: plugin.to_string(),
             event_types: event_types.to_vec(),
         };
-        match self.0.sse_streams.try_write() {
-            Ok(mut streams) => {
-                streams.insert(path.clone(), config);
+        let epoch = self.0.sse_epoch(plugin);
+        match self
+            .0
+            .try_insert_sse_stream(path.clone(), config.clone(), epoch)
+        {
+            Some(true) => {
                 tracing::info!(path = %path, "SSE stream registered (plugin-backed)");
             }
-            Err(_) => {
+            Some(false) => {
+                tracing::warn!(
+                    plugin = %plugin,
+                    path = %path,
+                    "SSE stream registration discarded: plugin was unregistered"
+                );
+            }
+            None => {
                 // Never drop a plugin registration silently: defer it to an
-                // async task that waits for the lock.
+                // async task that waits for the lock. The epoch check is
+                // repeated while the write lock is held so a concurrent
+                // unregister cannot be overtaken by this registration.
                 let server = Arc::clone(&self.0);
                 let deferred_path = path.clone();
+                let deferred_plugin = plugin.to_string();
                 tokio::spawn(async move {
-                    server
-                        .sse_streams
-                        .write()
-                        .await
-                        .insert(deferred_path.clone(), config);
+                    let mut streams = server.sse_streams.write().await;
+                    if server.sse_epoch(&deferred_plugin) != epoch {
+                        tracing::warn!(
+                            plugin = %deferred_plugin,
+                            path = %deferred_path,
+                            "deferred SSE stream registration discarded: plugin was unregistered"
+                        );
+                        return;
+                    }
+                    streams.insert(deferred_path.clone(), config);
+                    drop(streams);
                     tracing::info!(
                         path = %deferred_path,
                         "SSE stream registered (deferred after lock contention)"
                     );
                 });
             }
+        }
+    }
+
+    fn unregister_plugin(&self, plugin: &str) {
+        self.0.unregister_plugin(plugin);
+    }
+}
+
+/// Parse a plugin-supplied HTTP method restriction. Empty values mean "any
+/// method"; invalid tokens are rejected instead of silently widening a route
+/// to every method.
+fn parse_http_method(raw: Option<&str>) -> Result<Option<Method>, String> {
+    let Some(raw) = raw.map(str::trim).filter(|value| !value.is_empty()) else {
+        return Ok(None);
+    };
+    Method::from_bytes(raw.to_ascii_uppercase().as_bytes())
+        .map(Some)
+        .map_err(|_| format!("invalid HTTP method '{raw}'"))
+}
+
+/// Remove a plugin's SSE streams after the registry lock becomes available.
+/// Runs on the current runtime when there is one; otherwise a dedicated
+/// thread waits for the lock so the removal is never dropped.
+fn defer_sse_unregister(
+    streams: Arc<RwLock<HashMap<String, SseStreamConfig>>>,
+    plugin: String,
+) {
+    let cleanup = async move {
+        let mut streams = streams.write().await;
+        let before = streams.len();
+        streams.retain(|_, config| config.plugin != plugin);
+        tracing::info!(
+            plugin = %plugin,
+            removed = before - streams.len(),
+            "SSE streams unregistered (deferred after lock contention)"
+        );
+    };
+    match tokio::runtime::Handle::try_current() {
+        Ok(handle) => {
+            handle.spawn(cleanup);
+        }
+        Err(_) => {
+            std::thread::spawn(move || {
+                match tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                {
+                    Ok(runtime) => runtime.block_on(cleanup),
+                    Err(err) => tracing::error!(
+                        ?err,
+                        "failed to start runtime for deferred SSE cleanup"
+                    ),
+                }
+            });
         }
     }
 }
@@ -650,6 +860,175 @@ mod tests {
         rt.block_on(async {
             let server = make_server();
             assert!(server.sse_streams.read().await.is_empty());
+        });
+    }
+
+    fn plugin_stream(plugin: &str) -> SseStreamConfig {
+        SseStreamConfig {
+            plugin: plugin.to_string(),
+            event_types: vec!["create_room".to_string()],
+        }
+    }
+
+    #[test]
+    fn unregister_plugin_removes_routes_and_sse_streams() {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        rt.block_on(async {
+            let server = make_server();
+            server
+                .register_route_sync_for_plugin(
+                    "plugin-a",
+                    "/api/a",
+                    Some("GET"),
+                    Arc::new(|_, _| Ok(json!({"owner": "a"}))),
+                )
+                .unwrap();
+            server
+                .register_route_sync_for_plugin(
+                    "plugin-b",
+                    "/api/b",
+                    None,
+                    Arc::new(|_, _| Ok(json!({"owner": "b"}))),
+                )
+                .unwrap();
+            server
+                .register_sse_stream("/api/a/stream", plugin_stream("plugin-a"))
+                .await;
+            server
+                .register_sse_stream("/api/b/stream", plugin_stream("plugin-b"))
+                .await;
+
+            let own_uri: Uri = "/api/a".parse().unwrap();
+            let other_uri: Uri = "/api/b".parse().unwrap();
+            assert!(server
+                .router
+                .read()
+                .unwrap()
+                .resolve(&Method::GET, &own_uri)
+                .is_some());
+
+            server.unregister_plugin("plugin-a");
+
+            // plugin-a's HTTP route no longer resolves; plugin-b is untouched.
+            assert!(server
+                .router
+                .read()
+                .unwrap()
+                .resolve(&Method::GET, &own_uri)
+                .is_none());
+            assert!(server
+                .router
+                .read()
+                .unwrap()
+                .resolve(&Method::GET, &other_uri)
+                .is_some());
+
+            let streams = server.sse_streams.read().await;
+            assert!(!streams.contains_key("/api/a/stream"));
+            assert!(streams.contains_key("/api/b/stream"));
+        });
+    }
+
+    #[test]
+    fn unregister_plugin_defers_sse_cleanup_under_contention() {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        rt.block_on(async {
+            let server = make_server();
+            server
+                .register_sse_stream("/api/a/stream", plugin_stream("plugin-a"))
+                .await;
+
+            // Hold the registry read lock so the immediate removal cannot run.
+            let guard = server.sse_streams.read().await;
+            server.unregister_plugin("plugin-a");
+            drop(guard);
+
+            for _ in 0..100 {
+                if !server.sse_streams.read().await.contains_key("/api/a/stream") {
+                    return;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            panic!("deferred SSE cleanup did not complete");
+        });
+    }
+
+    #[test]
+    fn stale_sse_registration_is_discarded_after_unregister() {
+        let server = make_server();
+        let stale_epoch = server.sse_epoch("plugin-a");
+        server.bump_sse_epoch("plugin-a");
+
+        assert_eq!(
+            server.try_insert_sse_stream(
+                "/api/a/stream".to_string(),
+                plugin_stream("plugin-a"),
+                stale_epoch,
+            ),
+            Some(false)
+        );
+        assert!(!server
+            .sse_streams
+            .try_read()
+            .unwrap()
+            .contains_key("/api/a/stream"));
+    }
+
+    #[test]
+    fn invalid_method_is_rejected() {
+        let server = make_server();
+        let result = server.register_route_sync_for_plugin(
+            "plugin-a",
+            "/api/x",
+            Some("BAD METHOD"),
+            Arc::new(|_, _| Ok(json!({}))),
+        );
+        assert!(result.is_err());
+        let uri: Uri = "/api/x".parse().unwrap();
+        assert!(server
+            .router
+            .read()
+            .unwrap()
+            .resolve(&Method::GET, &uri)
+            .is_none());
+    }
+
+    #[test]
+    fn handle_bridge_attributes_and_revokes_routes() {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        rt.block_on(async {
+            let server = Arc::new(make_server());
+            let handle = phira_mp_plus_server_api::HttpHandle::new(super::HttpHandleBridge(
+                Arc::clone(&server),
+            ));
+            handle.register_route_for_plugin(
+                "plugin-a",
+                "/api/bridge",
+                Some("POST"),
+                Arc::new(|_, _| Ok(json!({"ok": true}))),
+            );
+
+            let uri: Uri = "/api/bridge".parse().unwrap();
+            assert!(server
+                .router
+                .read()
+                .unwrap()
+                .resolve(&Method::POST, &uri)
+                .is_some());
+            assert!(server
+                .router
+                .read()
+                .unwrap()
+                .resolve(&Method::GET, &uri)
+                .is_none());
+
+            handle.unregister_plugin("plugin-a");
+            assert!(server
+                .router
+                .read()
+                .unwrap()
+                .resolve(&Method::POST, &uri)
+                .is_none());
         });
     }
 }

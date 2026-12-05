@@ -134,6 +134,30 @@ pub trait HttpHandleInner: Send + Sync {
     fn register(&self, path: &str, handler: HttpHandler);
     /// Register a plugin-backed SSE stream.
     fn register_sse(&self, path: &str, plugin: &str, event_types: &[String]);
+
+    /// Register an HTTP route owned by `plugin`, optionally restricted to a
+    /// single HTTP method. The host uses the ownership to revoke the route
+    /// when the plugin is unloaded.
+    ///
+    /// The default implementation keeps older hosts working: it registers the
+    /// route without ownership, so it cannot be revoked automatically.
+    fn register_with_plugin(
+        &self,
+        plugin: &str,
+        path: &str,
+        method: Option<&str>,
+        handler: HttpHandler,
+    ) {
+        let _ = (plugin, method);
+        self.register(path, handler);
+    }
+
+    /// Remove every HTTP route and SSE stream registered by `plugin`.
+    ///
+    /// Hosts that do not track ownership may leave the default no-op.
+    fn unregister_plugin(&self, plugin: &str) {
+        let _ = plugin;
+    }
 }
 
 /// HTTP 服务器句柄（插件通过它注册路由）
@@ -153,8 +177,27 @@ impl HttpHandle {
         self.inner.register(path, handler);
     }
 
+    /// Register a route attributed to `plugin`. `method` limits the route to a
+    /// single HTTP method (`None` matches every method). The route is removed
+    /// automatically when the plugin is unloaded.
+    pub fn register_route_for_plugin(
+        &self,
+        plugin: &str,
+        path: &str,
+        method: Option<&str>,
+        handler: HttpHandler,
+    ) {
+        self.inner
+            .register_with_plugin(plugin, path, method, handler);
+    }
+
     pub fn register_sse_stream(&self, path: &str, plugin: &str, event_types: &[String]) {
         self.inner.register_sse(path, plugin, event_types);
+    }
+
+    /// Remove every HTTP route and SSE stream registered by `plugin`.
+    pub fn unregister_plugin(&self, plugin: &str) {
+        self.inner.unregister_plugin(plugin);
     }
 }
 

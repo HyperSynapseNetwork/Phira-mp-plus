@@ -183,7 +183,7 @@ wasm_runtime:
 | `connection_rate_window` | `u32` | `10` | 连接限速窗口，单位秒。 |
 | `round_data_retention_days` | `u32` | `7` | Touches/Judges 轮次文件保留天数，`0` 表示不清理轮次文件。 |
 | `database_url` | `String` | `""` | PostgreSQL 连接串，格式 `postgres://user:password@host:port/dbname`。留空时使用本地默认连接（Unix socket peer auth）。**生产环境必须填写**；数据库需预先创建（PMP 只执行迁移，不会建库）。 |
-| `table_retention` | `map` | `{}` | 每表保留策略：`{ days?: u32, max_rows?: u64, time_col?: string }`；未配置的表不清理。 |
+| `table_retention` | `map` | `{}` | 每表保留策略：`{ days?: u32, max_rows?: u64, time_col?: string }`；仅支持内置 PMP 表白名单，未配置的表不清理；清理按 `(time_col, 主键)` 分批执行。 |
 | `table_retention.mp_touches` / `table_retention.mp_judges` | `map` | 未设置 | 高频遥测单独配置；未配置时不清理。 |
 | `runtime` | `object` | 见下文 | 持久化内部策略。用于配置 PersistenceWorker。 |
 | `idle` | `object` | 见下文 | 空载调度提示。不得暂停或丢弃权威持久化与可靠插件事件；只允许降低非关键后台活动。 |
