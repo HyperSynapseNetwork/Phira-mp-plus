@@ -131,16 +131,35 @@ pub(crate) type ReadBufMap = Arc<Mutex<HashMap<u64, Vec<u8>>>>;
 /// at cleanup. Plugin totals are derived by summing per-handle values.
 pub(crate) type HandleReadBytesMap = Arc<Mutex<HashMap<u64, usize>>>;
 
+/// Encode raw bytes as lowercase hex (two ASCII characters per byte).
+///
+/// Receive events carry payload bytes as a hex string instead of a JSON array
+/// of numbers, avoiding the large per-element overhead of `serde_json::Value`.
+pub(crate) fn encode_hex(bytes: &[u8]) -> String {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut out = String::with_capacity(bytes.len().saturating_mul(2));
+    for &byte in bytes {
+        out.push(HEX[(byte >> 4) as usize] as char);
+        out.push(HEX[(byte & 0x0f) as usize] as char);
+    }
+    out
+}
+
 /// Approximate byte size of an event payload for byte-budget accounting.
-/// Receive payloads are dominated by the `bytes` array; others are small JSON.
+/// Receive payloads are carried as hex (`2` characters per decoded byte), so
+/// they are charged by `bytes_hex` length. The legacy `bytes` array shape is
+/// charged at `2 * len` to match the hex wire size. Other events are small
+/// JSON.
 fn event_payload_bytes(event_type: &str, payload: &serde_json::Value) -> usize {
     if is_lifecycle(event_type) {
         serde_json::to_vec(payload).map(|v| v.len()).unwrap_or(0)
+    } else if let Some(hex) = payload.get("bytes_hex").and_then(|b| b.as_str()) {
+        hex.len()
     } else {
         payload
             .get("bytes")
             .and_then(|b| b.as_array())
-            .map(|a| a.len())
+            .map(|a| a.len().saturating_mul(2))
             .unwrap_or(0)
     }
 }
@@ -307,9 +326,15 @@ impl PluginEventChannel {
         let is_lifecycle = is_lifecycle(&event_type);
         let handle = extract_handle(&payload).unwrap_or(GLOBAL_HANDLE);
 
-        // Per-event raw bytes bound. A single oversized event cannot be
-        // admitted at all.  Lifecycle oversize means the connection must close.
-        if incoming_bytes > crate::plugin_tcp::quota::MAX_EVENT_RAW_BYTES {
+        // Per-event raw bytes bound. A single oversized receive event cannot
+        // be admitted at all; its encoded footprint is two hex characters per
+        // decoded byte. Lifecycle oversize means the connection must close.
+        let per_event_limit = if is_lifecycle {
+            crate::plugin_tcp::quota::MAX_EVENT_RAW_BYTES
+        } else {
+            crate::plugin_tcp::quota::MAX_EVENT_RAW_BYTES.saturating_mul(2)
+        };
+        if incoming_bytes > per_event_limit {
             self.bump_dropped(is_lifecycle, incoming_bytes);
             if is_lifecycle {
                 tracing::warn!(
@@ -545,12 +570,12 @@ impl PluginEventChannel {
 }
 
 /// Try to merge an incoming `tcp:receive` payload into the newest queued
-/// receive for the same connection (append bytes).  Returns `Some(outcome)`
-/// when the event was fully handled (merged or no-op); `None` when no merge is
-/// possible and the caller must push it as a new event.
+/// receive for the same connection (append its hex payload).  Returns
+/// `Some(outcome)` when the event was fully handled (merged or no-op); `None`
+/// when no merge is possible and the caller must push it as a new event.
 ///
 /// A merge is only performed when the merged event stays within:
-/// * `MAX_EVENT_RAW_BYTES` (per-event raw bound);
+/// * `MAX_EVENT_RAW_BYTES` decoded bytes (hex length <= `2 * MAX_EVENT_RAW_BYTES`);
 /// * `MAX_PENDING_EVENT_BYTES_PER_CONNECTION` (per-handle pending bound);
 /// * `MAX_PENDING_EVENT_BYTES_PER_PLUGIN` (plugin total bound).
 fn try_merge_receive(
@@ -559,20 +584,20 @@ fn try_merge_receive(
     payload: &serde_json::Value,
     incoming_bytes: usize,
 ) -> Option<PushOutcome> {
-    let new_bytes = payload.get("bytes").and_then(|b| b.as_array())?;
-    if new_bytes.is_empty() {
+    let new_hex = payload.get("bytes_hex").and_then(|b| b.as_str())?;
+    if new_hex.is_empty() {
         return Some(PushOutcome::Accepted); // nothing to add — treat as coalesced
     }
     // Read-only checks first.
-    {
+    let last_raw = {
         let conn = state.mailboxes.get(&handle)?;
         let last = conn.events.back()?;
         if !last.event_type.eq_ignore_ascii_case("tcp:receive") {
             return None;
         }
-        let last_bytes = last.payload.get("bytes").and_then(|b| b.as_array())?;
-        let merged_len = last_bytes.len().saturating_add(new_bytes.len());
-        if merged_len > crate::plugin_tcp::quota::MAX_EVENT_RAW_BYTES {
+        let last_hex = last.payload.get("bytes_hex").and_then(|b| b.as_str())?;
+        let merged_len = last_hex.len().saturating_add(new_hex.len());
+        if merged_len > crate::plugin_tcp::quota::MAX_EVENT_RAW_BYTES.saturating_mul(2) {
             return None;
         }
         if conn.pending_bytes.saturating_add(incoming_bytes)
@@ -585,13 +610,25 @@ fn try_merge_receive(
         {
             return None;
         }
-    }
-    // Perform the merge.
+        last.payload
+            .get("raw_len")
+            .and_then(|b| b.as_u64())
+            .unwrap_or((last_hex.len() / 2) as u64)
+    };
+    // Perform the merge. Hex concatenation preserves the original byte order,
+    // so no decoding/re-encoding is needed.
+    let added_raw = payload
+        .get("raw_len")
+        .and_then(|b| b.as_u64())
+        .unwrap_or((new_hex.len() / 2) as u64);
+    let merged_raw = last_raw.saturating_add(added_raw);
     let conn = state.mailboxes.get_mut(&handle)?;
     let last = conn.events.back_mut()?;
-    if let Some(bytes_arr) = last.payload.get_mut("bytes").and_then(|b| b.as_array_mut()) {
-        bytes_arr.extend(new_bytes.iter().cloned());
+    match last.payload.get_mut("bytes_hex") {
+        Some(serde_json::Value::String(hex)) => hex.push_str(new_hex),
+        _ => return None,
     }
+    last.payload["raw_len"] = serde_json::json!(merged_raw);
     conn.pending_bytes += incoming_bytes;
     state.total_bytes += incoming_bytes;
     Some(PushOutcome::Accepted)
@@ -616,12 +653,7 @@ fn evict_receive_events(state: &mut ChannelState, need_bytes: usize, need_count:
                 if !front.event_type.eq_ignore_ascii_case("tcp:receive") {
                     continue;
                 }
-                let size = front
-                    .payload
-                    .get("bytes")
-                    .and_then(|b| b.as_array())
-                    .map(|a| a.len())
-                    .unwrap_or(0);
+                let size = event_payload_bytes(&front.event_type, &front.payload);
                 if best.map_or(true, |(_, b)| size > b) {
                     best = Some((h, size));
                 }
@@ -655,6 +687,21 @@ mod tests {
     use crate::plugin_tcp::quota::{MAX_EVENT_RAW_BYTES, MAX_PENDING_EVENT_BYTES_PER_PLUGIN};
 
     fn receive(handle: u64, bytes: Vec<u8>) -> (String, serde_json::Value) {
+        let raw_len = bytes.len();
+        (
+            "tcp:receive".to_string(),
+            serde_json::json!({
+                "handle": handle,
+                "plugin_id": "p",
+                "bytes_hex": encode_hex(&bytes),
+                "raw_len": raw_len,
+            }),
+        )
+    }
+
+    /// Payload shape emitted before the hex migration; kept only to verify the
+    /// byte-budget compatibility fallback.
+    fn legacy_receive(handle: u64, bytes: Vec<u8>) -> (String, serde_json::Value) {
         (
             "tcp:receive".to_string(),
             serde_json::json!({"handle": handle, "plugin_id": "p", "bytes": bytes}),
@@ -713,9 +760,12 @@ mod tests {
         while let Some((et, payload, got_h)) = next_event(&ch).await {
             assert_eq!(got_h, h, "all events must stay on connection {h}");
             if et == "tcp:receive" {
-                let b = payload.get("bytes").and_then(|v| v.as_array()).unwrap();
-                let nums: Vec<u64> = b.iter().map(|v| v.as_u64().unwrap()).collect();
-                assert_eq!(nums, vec![1, 2, 3], "receive chunks keep byte order");
+                assert_eq!(
+                    payload.get("bytes_hex").and_then(|v| v.as_str()),
+                    Some("010203"),
+                    "receive chunks keep byte order"
+                );
+                assert_eq!(payload.get("raw_len").and_then(|v| v.as_u64()), Some(3));
             }
             order.push(et);
         }
@@ -747,10 +797,16 @@ mod tests {
 
         // A lifecycle event is never silently dropped — it evicts a receive.
         let (et, pl) = lifecycle("tcp:disconnect", 5);
+        let lifecycle_bytes = event_payload_bytes(&et, &pl);
         assert_eq!(ch.push(et, pl), PushOutcome::Accepted);
         assert_eq!(ch.lifecycle_overflow(), 0);
         assert_eq!(ch.pending_count(), 4); // one receive evicted, disconnect added
         assert_eq!(ch.dropped_receive(), 1);
+        assert_eq!(
+            ch.pending_bytes(),
+            3 * 2 + lifecycle_bytes,
+            "eviction must release the hex-encoded receive budget"
+        );
 
         // The disconnect for handle 5 is delivered eventually.
         let mut saw_disconnect_5 = false;
@@ -794,24 +850,136 @@ mod tests {
         assert!(ch.dropped_count() >= 24, "32 pushes, at most 8 fit");
     }
 
+    #[test]
+    fn hex_encoding_is_lowercase_and_two_chars_per_byte() {
+        assert_eq!(encode_hex(&[]), "");
+        assert_eq!(encode_hex(&[0x00, 0x0f, 0xa5, 0xff]), "000fa5ff");
+    }
+
+    #[test]
+    fn receive_budget_charges_hex_length() {
+        let (event_type, payload) = receive(1, vec![0xde, 0xad, 0xbe, 0xef]);
+        assert_eq!(
+            event_payload_bytes(&event_type, &payload),
+            8,
+            "4 raw bytes occupy 8 hex characters"
+        );
+    }
+
+    #[test]
+    fn legacy_bytes_array_budget_matches_hex_footprint() {
+        let ch = PluginEventChannel::new(8);
+        let (event_type, payload) = legacy_receive(1, vec![1, 2, 3]);
+        assert_eq!(
+            event_payload_bytes(&event_type, &payload),
+            6,
+            "legacy arrays are charged at 2x raw length"
+        );
+        assert_eq!(ch.push(event_type, payload), PushOutcome::Accepted);
+        assert_eq!(ch.pending_bytes(), 6);
+    }
+
+    #[test]
+    fn receive_per_event_bound_is_measured_in_hex_bytes() {
+        let ch = PluginEventChannel::new(8);
+        let max_raw = MAX_EVENT_RAW_BYTES;
+
+        // One decoded byte over the raw limit: hex length 2*MAX + 2.
+        let too_big = serde_json::json!({
+            "handle": 1,
+            "plugin_id": "p",
+            "bytes_hex": "00".repeat(max_raw + 1),
+            "raw_len": max_raw + 1,
+        });
+        assert_eq!(
+            ch.push("tcp:receive".into(), too_big),
+            PushOutcome::Dropped
+        );
+        assert_eq!(ch.pending_count(), 0);
+
+        // Exactly at the raw limit is admissible (hex length == 2*MAX).
+        let at_limit = serde_json::json!({
+            "handle": 1,
+            "plugin_id": "p",
+            "bytes_hex": "00".repeat(max_raw),
+            "raw_len": max_raw,
+        });
+        assert_eq!(
+            ch.push("tcp:receive".into(), at_limit),
+            PushOutcome::Accepted
+        );
+        assert_eq!(ch.pending_bytes(), max_raw * 2);
+    }
+
     #[tokio::test]
-    async fn merge_refuses_when_single_event_would_exceed_per_event_bound() {
+    async fn receive_merges_hex_and_tracks_raw_len() {
+        let ch = PluginEventChannel::new(8);
+        let h = 7u64;
+
+        let (et, pl) = receive(h, vec![0x01, 0x02]);
+        assert_eq!(ch.push(et, pl), PushOutcome::Accepted);
+        let (et, pl) = receive(h, vec![0x03, 0x04, 0x05]);
+        assert_eq!(ch.push(et, pl), PushOutcome::Accepted);
+
+        assert_eq!(ch.pending_count(), 1);
+        assert_eq!(ch.pending_bytes(), 10, "5 raw bytes -> 10 hex characters");
+        let (event_type, payload, _) = next_event(&ch).await.expect("merged event");
+        assert_eq!(event_type, "tcp:receive");
+        assert_eq!(payload["bytes_hex"].as_str(), Some("0102030405"));
+        assert_eq!(payload["raw_len"].as_u64(), Some(5));
+    }
+
+    #[tokio::test]
+    async fn merge_refuses_when_merged_hex_exceeds_per_event_bound() {
         let ch = PluginEventChannel::new(8);
         let h = 42u64;
+        let chunk = vec![0u8; MAX_EVENT_RAW_BYTES / 2 + 16];
+        let raw_len = chunk.len();
 
-        // MAX_EVENT_RAW_BYTES/2 + MAX_EVENT_RAW_BYTES/2 + 32 → merging would
-        // exceed MAX_EVENT_RAW_BYTES, so the second chunk must become its own
-        // event instead of a merged mega-event.
-        let big = vec![0u8; MAX_EVENT_RAW_BYTES / 2 + 16];
-        let small = vec![0u8; MAX_EVENT_RAW_BYTES / 2 + 16];
-        let (et, pl) = receive(h, big);
-        assert_eq!(ch.push(et, pl), PushOutcome::Accepted);
-        let (et, pl) = receive(h, small);
+        let (et, pl) = receive(h, chunk.clone());
         assert_eq!(ch.push(et, pl), PushOutcome::Accepted);
 
-        // Two separate receive events (not one merged mega-event).
-        assert_eq!(ch.pending_count(), 2);
+        // Merging would exceed MAX_EVENT_RAW_BYTES decoded bytes, and two
+        // separate events would exceed the per-connection hex budget, so the
+        // second chunk is dropped instead of growing a mega-event.
+        let (et, pl) = receive(h, chunk);
+        assert_eq!(ch.push(et, pl), PushOutcome::Dropped);
+        assert_eq!(ch.dropped_receive(), 1);
+
+        assert_eq!(ch.pending_count(), 1);
+        assert_eq!(ch.pending_bytes(), raw_len * 2);
+        let (_, payload, _) = next_event(&ch).await.expect("first event kept");
+        assert_eq!(payload["raw_len"].as_u64(), Some(raw_len as u64));
+        assert_eq!(
+            payload["bytes_hex"].as_str().map(str::len),
+            Some(raw_len * 2),
+            "the queued event must stay at the original chunk size"
+        );
         assert!(ch.pending_bytes() <= MAX_PENDING_EVENT_BYTES_PER_PLUGIN);
+    }
+
+    #[tokio::test]
+    async fn receive_after_lifecycle_falls_back_to_new_event() {
+        let ch = PluginEventChannel::new(8);
+        let h = 9u64;
+
+        let (et, pl) = receive(h, vec![1]);
+        assert_eq!(ch.push(et, pl), PushOutcome::Accepted);
+        // A lifecycle event between two receives prevents merging.
+        let (et, pl) = lifecycle("tcp:error", h);
+        assert_eq!(ch.push(et, pl), PushOutcome::Accepted);
+        let (et, pl) = receive(h, vec![2]);
+        assert_eq!(ch.push(et, pl), PushOutcome::Accepted);
+
+        assert_eq!(ch.pending_count(), 3);
+        let (_, first, _) = next_event(&ch).await.expect("first receive");
+        assert_eq!(first["bytes_hex"].as_str(), Some("01"));
+        assert_eq!(first["raw_len"].as_u64(), Some(1));
+        let (event_type, _, _) = next_event(&ch).await.expect("lifecycle event");
+        assert_eq!(event_type, "tcp:error");
+        let (_, second, _) = next_event(&ch).await.expect("second receive");
+        assert_eq!(second["bytes_hex"].as_str(), Some("02"));
+        assert_eq!(second["raw_len"].as_u64(), Some(1));
     }
 
     #[test]

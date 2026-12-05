@@ -776,7 +776,7 @@ Cancel a pending timer. No-op if timer already fired or unknown.
 ---
 ### phira-tcp
 
-Plain TCP networking — connect/listen/send/close for WASM plugins.
+Plain TCP networking — connect/listen/send/accept/recv/close/peer-addr for WASM plugins.
 
 #### `connect`
 
@@ -822,6 +822,21 @@ Close a connection or stop a listener by handle.
 **返回值**: `result<_, string>`
 
 **所需 Capability**: `tcp`
+
+#### TCP 事件
+
+宿主通过 `on_api("tcp:event", [event_type, payload])` 派发连接事件，`event_type` 为 `tcp:accept`、`tcp:receive`、`tcp:error` 或 `tcp:disconnect`。
+
+`tcp:receive` 的 `payload` 字段：
+
+| 字段 | 类型 | 说明 |
+|---|---|---|
+| `handle` | `u64` | 连接句柄 |
+| `plugin_id` | `string` | 所属插件 ID |
+| `bytes_hex` | `string` | 小写十六进制编码的负载（每字节 2 个字符） |
+| `raw_len` | `usize` | 解码后的原始字节数 |
+
+插件需先对 `bytes_hex` 做十六进制解码；`recv` 拉取接口仍直接返回 `list<u8>`。
 
 ---
 ### phira-runtime
