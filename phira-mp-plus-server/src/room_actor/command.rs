@@ -51,6 +51,8 @@ pub(super) enum RoomCommandKind {
     SetDegraded,
     /// 赛事模式房间（房间级配置）：开启后禁用 PMP 默认交互行为，交 PPB 编排。
     SetTournament,
+    /// 向房间广播一条系统聊天消息（管理端/状态查询用）。
+    SendChat,
     AddTouches,
     AddJudges,
     SetDisplayName,
@@ -88,6 +90,7 @@ impl RoomCommandKind {
             Self::SetLive => "set_live",
             Self::SetDegraded => "set_degraded",
             Self::SetTournament => "set_tournament",
+            Self::SendChat => "send_chat",
             Self::AddTouches => "add_touches",
             Self::AddJudges => "add_judges",
             Self::SetDisplayName => "set_display_name",
@@ -317,6 +320,14 @@ pub(crate) enum RoomActorCommand {
         tournament: bool,
         reply: oneshot::Sender<RoomCommandResult>,
     },
+    /// 向房间广播一条聊天消息。消息不修改房间状态，但通过 mailbox 串行化，
+    /// 保证与成员变更、房间关闭等命令的顺序一致。
+    SendChat {
+        room_id: String,
+        user: i32,
+        content: String,
+        reply: oneshot::Sender<RoomCommandResult>,
+    },
     #[allow(dead_code)]
     AddTouches {
         room_id: String,
@@ -396,6 +407,7 @@ impl RoomActorCommand {
             Self::SetLive { .. } => RoomCommandKind::SetLive,
             Self::SetDegraded { .. } => RoomCommandKind::SetDegraded,
             Self::SetTournament { .. } => RoomCommandKind::SetTournament,
+            Self::SendChat { .. } => RoomCommandKind::SendChat,
             Self::AddTouches { .. } => RoomCommandKind::AddTouches,
             Self::AddJudges { .. } => RoomCommandKind::AddJudges,
             Self::SetDisplayName { .. } => RoomCommandKind::SetDisplayName,
@@ -432,6 +444,7 @@ impl RoomActorCommand {
             | Self::SetLive { reply, .. }
             | Self::SetDegraded { reply, .. }
             | Self::SetTournament { reply, .. }
+            | Self::SendChat { reply, .. }
             | Self::AddTouches { reply, .. }
             | Self::AddJudges { reply, .. }
             | Self::SetDisplayName { reply, .. }

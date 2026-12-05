@@ -477,12 +477,8 @@ fn server_state_query_dispatch(
             rx.recv_timeout(runtime_state_query_timeout())
                 .unwrap_or(Err("playtime.leaderboard timeout".to_string()))
         }
-        // TODO(Phase2-WorkD): send_room_chat bypasses mailbox — directly
-        // reads state.rooms and calls room.send(). This is a message broadcast
-        // rather than a state mutation, so routing through RoomActorCommand is
-        // not strictly required, but mailbox serialization would improve lock
-        // ordering. Consider adding a mailbox-based chat dispatch or deprecating
-        // this method in favor of plugin-level send_chat.
+        // 聊天广播不修改房间状态，但通过与其它房间命令相同的 mailbox 串行化，
+        // 避免与成员移除/关房交错。
         "send_room_chat" => {
             let room_id = args
                 .first()
@@ -492,25 +488,16 @@ fn server_state_query_dispatch(
                 .get(1)
                 .and_then(|v| v.as_str())
                 .ok_or_else(|| "message required".to_string())?;
-            let rooms = crate::read_lock!(state.rooms);
-            let room = rooms
-                .values()
-                .find(|r| r.id.to_string() == room_id)
-                .ok_or_else(|| format!("room {room_id} not found"))?
-                .clone();
-            drop(rooms);
             let (tx, rx) = std::sync::mpsc::channel();
+            let s = Arc::clone(state);
+            let rid = room_id.to_string();
             let msg = message.to_string();
             spawn_on_runtime(async move {
-                room.send(phira_mp_common::Message::Chat {
-                    user: 0,
-                    content: msg,
-                })
-                .await;
-                let _ = tx.send(());
+                let result = s.room_commands.send_chat(&s, &rid, 0, msg).await;
+                let _ = tx.send(result);
             });
-            rx.recv_timeout(std::time::Duration::from_secs(5)).ok();
-            Ok(serde_json::json!({"ok": true}))
+            rx.recv_timeout(std::time::Duration::from_secs(5))
+                .unwrap_or_else(|_| Err("send_room_chat timeout".to_string()))
         }
         "rooms.by_name" => {
             let room_id = args
