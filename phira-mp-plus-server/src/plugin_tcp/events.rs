@@ -7,7 +7,7 @@ use crate::plugin_tcp::quota::{
     MAX_READ_BUF_PER_CONNECTION, MAX_READ_BUF_PER_PLUGIN, MAX_RATE_BYTES_PER_SEC,
 };
 use crate::plugin_tcp::{
-    ConnectionMap, HandleReadBytesMap, PluginEventChannel, PluginTcpInternal, ReadBufMap,
+    lock, ConnectionMap, HandleReadBytesMap, PluginEventChannel, PluginTcpInternal, ReadBufMap,
 };
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -50,8 +50,8 @@ pub(crate) async fn tcp_connect(
 
     let (data_tx, data_rx) = mpsc::channel::<Vec<u8>>(64);
     let (close_tx, close_rx) = oneshot::channel();
-    conn_map.lock().unwrap().insert(handle, data_tx.clone());
-    read_buf_map.lock().unwrap().insert(handle, Vec::new());
+    lock(&conn_map).insert(handle, data_tx.clone());
+    lock(&read_buf_map).insert(handle, Vec::new());
 
     let remote = addr.to_string();
     let cm = Arc::clone(&conn_map);
@@ -60,7 +60,7 @@ pub(crate) async fn tcp_connect(
     let prb = Arc::clone(&plugin_read_bytes);
     tokio::spawn(async move {
         tcp_read_task(stream, handle, data_rx, close_rx, event_channel, remote, rbm, hrb, internal_tx, plugin_id, prb).await;
-        cm.lock().unwrap().remove(&handle);
+        lock(&cm).remove(&handle);
     });
 
     Ok((data_tx, close_tx))
@@ -283,7 +283,7 @@ async fn tcp_read_task(
                         // Buffer for pull-based recv(), with read buffer limits.
                         // Event delivery goes through a per-plugin bounded queue
                         // (channel), so backpressure is never applied here.
-                        let mut rbm = read_buf_map.lock().unwrap();
+                        let mut rbm = lock(&read_buf_map);
                         let entry = rbm.entry(handle).or_default();
 
                         // Per-connection limit: drop oldest data if at limit
@@ -293,13 +293,13 @@ async fn tcp_read_task(
                             entry.drain(..drain_end);
                             // Track dropped bytes per-handle and per-plugin
                             if !plugin_id.is_empty() && drain_end > 0 {
-                                let mut hrb = handle_read_bytes.lock().unwrap();
+                                let mut hrb = lock(&handle_read_bytes);
                                 if let Some(v) = hrb.get_mut(&handle) {
                                     *v = v.saturating_sub(drain_end);
                                     if *v == 0 { hrb.remove(&handle); }
                                 }
                                 drop(hrb);
-                                let mut prb = plugin_read_bytes.lock().unwrap();
+                                let mut prb = lock(&plugin_read_bytes);
                                 if let Some(total) = prb.get_mut(&plugin_id) {
                                     *total = total.saturating_sub(drain_end);
                                     if *total == 0 { prb.remove(&plugin_id); }
@@ -312,7 +312,7 @@ async fn tcp_read_task(
                         let to_buffer = n.min(room);
                         let actually_buffered = if !plugin_id.is_empty() && to_buffer > 0 {
                             let plugin_total = {
-                                let prb = plugin_read_bytes.lock().unwrap();
+                                let prb = lock(&plugin_read_bytes);
                                 prb.get(&plugin_id).copied().unwrap_or(0)
                             };
                             let plugin_room = MAX_READ_BUF_PER_PLUGIN.saturating_sub(plugin_total);
@@ -324,10 +324,10 @@ async fn tcp_read_task(
                         if actually_buffered > 0 {
                             entry.extend_from_slice(&buf[..actually_buffered]);
                             if !plugin_id.is_empty() {
-                                let mut hrb = handle_read_bytes.lock().unwrap();
+                                let mut hrb = lock(&handle_read_bytes);
                                 *hrb.entry(handle).or_insert(0) += actually_buffered;
                                 drop(hrb);
-                                let mut prb = plugin_read_bytes.lock().unwrap();
+                                let mut prb = lock(&plugin_read_bytes);
                                 *prb.entry(plugin_id.clone()).or_insert(0) += actually_buffered;
                             }
                         }

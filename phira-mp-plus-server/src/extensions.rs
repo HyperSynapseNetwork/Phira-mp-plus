@@ -15,6 +15,35 @@ use tracing::warn;
 /// unbounded growth from distinct tokens authenticating over time.
 const MAX_AUTH_CACHE_ENTRIES: usize = 4096;
 
+/// Owner name used by the built-in server for fields that plugins must not
+/// overwrite (ban status/reason, room black/white lists, ...).
+pub(crate) const HOST_EXTENSION_OWNER: &str = "mp";
+
+/// Who is writing extension data.
+///
+/// Host internals (ban manager, built-in features) may update reserved
+/// fields; external plugins are limited to fields they are allowed to write.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ExtensionWriteOrigin<'a> {
+    /// Server internals.
+    Host,
+    /// An external plugin, identified by its stable plugin name.
+    Plugin(&'a str),
+}
+
+impl ExtensionWriteOrigin<'_> {
+    fn is_host(self) -> bool {
+        matches!(self, Self::Host)
+    }
+
+    fn writer_name(self) -> String {
+        match self {
+            Self::Host => HOST_EXTENSION_OWNER.to_string(),
+            Self::Plugin(name) => name.to_string(),
+        }
+    }
+}
+
 /// 扩展字段注册信息
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ExtensionField {
@@ -52,6 +81,10 @@ pub struct ExtensionDataStore {
     /// 全局扩展数据（key -> value），用于 IP 封禁等跨用户/跨房间设置
     #[serde(default)]
     pub global_data: HashMap<String, String>,
+    /// 全局键的归属（key -> owner），由宿主写入时登记；用于阻止插件
+    /// 覆盖宿主保留的全局数据。
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    pub global_owners: HashMap<String, String>,
 }
 
 impl ExtensionDataStore {
@@ -100,10 +133,32 @@ impl ExtensionDataStore {
         self.user_data.get(&user_id)?.get(key)
     }
 
-    /// 设置用户扩展数据
+    /// 设置用户扩展数据（宿主内部写入）。
     pub fn set_user_extra(&mut self, user_id: i32, key: &str, value: String) -> Result<(), String> {
-        if !self.fields.contains_key(key) {
-            return Err(format!("field '{}' is not registered", key));
+        self.set_user_extra_as(ExtensionWriteOrigin::Host, user_id, key, value)
+    }
+
+    /// 以指定来源设置用户扩展数据。
+    ///
+    /// 由宿主注册（`registered_by == "mp"`）的字段只允许宿主写入；
+    /// 外部插件写入会返回错误，而不是静默覆盖封禁状态等保留数据。
+    pub fn set_user_extra_as(
+        &mut self,
+        origin: ExtensionWriteOrigin<'_>,
+        user_id: i32,
+        key: &str,
+        value: String,
+    ) -> Result<(), String> {
+        let field = self
+            .fields
+            .get(key)
+            .ok_or_else(|| format!("field '{}' is not registered", key))?;
+        if !origin.is_host() && field.registered_by == HOST_EXTENSION_OWNER {
+            return Err(format!(
+                "field '{}' is reserved by the host and cannot be written by plugin '{}'",
+                key,
+                origin.writer_name()
+            ));
         }
         self.user_data
             .entry(user_id)
@@ -117,16 +172,38 @@ impl ExtensionDataStore {
         self.room_data.get(room_id)?.get(key)
     }
 
-    /// 设置房间扩展数据
+    /// 设置房间扩展数据（宿主内部写入）。
     pub fn set_room_extra(
         &mut self,
         room_id: &str,
         key: &str,
         value: String,
     ) -> Result<(), String> {
+        self.set_room_extra_as(ExtensionWriteOrigin::Host, room_id, key, value)
+    }
+
+    /// 以指定来源设置房间扩展数据。
+    ///
+    /// 与用户字段相同，宿主注册的房间字段（如 `blacklist`/`whitelist`）
+    /// 不接受外部插件写入。
+    pub fn set_room_extra_as(
+        &mut self,
+        origin: ExtensionWriteOrigin<'_>,
+        room_id: &str,
+        key: &str,
+        value: String,
+    ) -> Result<(), String> {
         let field_key = format!("room:{}", key);
-        if !self.fields.contains_key(&field_key) {
-            return Err(format!("room field '{}' is not registered", key));
+        let field = self
+            .fields
+            .get(&field_key)
+            .ok_or_else(|| format!("room field '{}' is not registered", key))?;
+        if !origin.is_host() && field.registered_by == HOST_EXTENSION_OWNER {
+            return Err(format!(
+                "room field '{}' is reserved by the host and cannot be written by plugin '{}'",
+                key,
+                origin.writer_name()
+            ));
         }
         self.room_data
             .entry(room_id.to_string())
@@ -158,8 +235,36 @@ impl ExtensionDataStore {
         self.global_data.get(key)
     }
 
-    /// 设置全局扩展数据
+    /// 设置全局扩展数据（宿主内部写入）。
     pub fn set_global(&mut self, key: &str, value: String) -> Result<(), String> {
+        self.set_global_as(ExtensionWriteOrigin::Host, key, value)
+    }
+
+    /// 以指定来源设置全局扩展数据。
+    ///
+    /// 宿主写入过的全局键会被登记为宿主所有，外部插件之后不能覆盖；
+    /// 未登记的键仍允许插件按自身命名空间写入。
+    pub fn set_global_as(
+        &mut self,
+        origin: ExtensionWriteOrigin<'_>,
+        key: &str,
+        value: String,
+    ) -> Result<(), String> {
+        let host_reserved = self
+            .global_owners
+            .get(key)
+            .is_some_and(|owner| owner == HOST_EXTENSION_OWNER);
+        if !origin.is_host() && host_reserved {
+            return Err(format!(
+                "global extension '{}' is reserved by the host and cannot be written by plugin '{}'",
+                key,
+                origin.writer_name()
+            ));
+        }
+        if origin.is_host() {
+            self.global_owners
+                .insert(key.to_string(), HOST_EXTENSION_OWNER.to_string());
+        }
         self.global_data.insert(key.to_string(), value);
         Ok(())
     }
@@ -176,7 +281,12 @@ impl ExtensionDataStore {
 
     /// 移除指定插件注册的所有扩展字段及其数据。
     /// 返回被移除的字段名列表。
+    ///
+    /// 宿主字段（`registered_by == "mp"`）永远不会被插件卸载删除。
     pub fn remove_fields_by_plugin(&mut self, plugin_name: &str) -> Vec<String> {
+        if plugin_name == HOST_EXTENSION_OWNER {
+            return Vec::new();
+        }
         let keys: Vec<String> = self
             .fields
             .iter()
@@ -357,8 +467,34 @@ impl ExtensionManager {
             .cloned()
     }
 
+    /// 宿主内部写入用户扩展数据。
     pub async fn set_user_extra(
         &self,
+        user_id: i32,
+        key: &str,
+        value: String,
+    ) -> Result<(), String> {
+        self.set_user_extra_as(ExtensionWriteOrigin::Host, user_id, key, value)
+            .await
+    }
+
+    /// 外部插件写入用户扩展数据。
+    ///
+    /// 宿主保留字段（封禁状态等）会返回错误。
+    pub async fn set_user_extra_for_plugin(
+        &self,
+        plugin: &str,
+        user_id: i32,
+        key: &str,
+        value: String,
+    ) -> Result<(), String> {
+        self.set_user_extra_as(ExtensionWriteOrigin::Plugin(plugin), user_id, key, value)
+            .await
+    }
+
+    async fn set_user_extra_as(
+        &self,
+        origin: ExtensionWriteOrigin<'_>,
         user_id: i32,
         key: &str,
         value: String,
@@ -368,7 +504,7 @@ impl ExtensionManager {
             .store
             .write()
             .await
-            .set_user_extra(user_id, key, value.clone());
+            .set_user_extra_as(origin, user_id, key, value.clone());
         if result.is_ok() {
             self.enqueue_event(
                 "extensions.user.set",
@@ -393,8 +529,34 @@ impl ExtensionManager {
             .cloned()
     }
 
+    /// 宿主内部写入房间扩展数据。
     pub async fn set_room_extra(
         &self,
+        room_id: &str,
+        key: &str,
+        value: String,
+    ) -> Result<(), String> {
+        self.set_room_extra_as(ExtensionWriteOrigin::Host, room_id, key, value)
+            .await
+    }
+
+    /// 外部插件写入房间扩展数据。
+    ///
+    /// 宿主保留字段（房间黑/白名单等）会返回错误。
+    pub async fn set_room_extra_for_plugin(
+        &self,
+        plugin: &str,
+        room_id: &str,
+        key: &str,
+        value: String,
+    ) -> Result<(), String> {
+        self.set_room_extra_as(ExtensionWriteOrigin::Plugin(plugin), room_id, key, value)
+            .await
+    }
+
+    async fn set_room_extra_as(
+        &self,
+        origin: ExtensionWriteOrigin<'_>,
         room_id: &str,
         key: &str,
         value: String,
@@ -405,7 +567,7 @@ impl ExtensionManager {
             .store
             .write()
             .await
-            .set_room_extra(room_id, key, value.clone());
+            .set_room_extra_as(origin, room_id, key, value.clone());
         if result.is_ok() {
             self.enqueue_event(
                 "extensions.room.set",
@@ -426,8 +588,32 @@ impl ExtensionManager {
         self.store.read().await.get_global(key).cloned()
     }
 
+    /// 宿主内部写入全局扩展数据。
     pub async fn set_global(&self, key: &str, value: String) -> Result<(), String> {
-        self.store.write().await.set_global(key, value)
+        self.set_global_as(ExtensionWriteOrigin::Host, key, value)
+            .await
+    }
+
+    /// 外部插件写入全局扩展数据。
+    ///
+    /// 宿主登记过的全局键（如 IP 封禁列表）会返回错误。
+    pub async fn set_global_for_plugin(
+        &self,
+        plugin: &str,
+        key: &str,
+        value: String,
+    ) -> Result<(), String> {
+        self.set_global_as(ExtensionWriteOrigin::Plugin(plugin), key, value)
+            .await
+    }
+
+    async fn set_global_as(
+        &self,
+        origin: ExtensionWriteOrigin<'_>,
+        key: &str,
+        value: String,
+    ) -> Result<(), String> {
+        self.store.write().await.set_global_as(origin, key, value)
     }
 
     pub async fn list_user_fields(&self) -> Vec<String> {
@@ -482,5 +668,202 @@ impl ExtensionManager {
                 guard.auth_cache.remove(key);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn store_with_fields() -> ExtensionDataStore {
+        let mut store = ExtensionDataStore::new();
+        store
+            .register_user_field("ban-status", "", HOST_EXTENSION_OWNER, "host ban status")
+            .unwrap();
+        store
+            .register_user_field("ban-reason", "", HOST_EXTENSION_OWNER, "host ban reason")
+            .unwrap();
+        store
+            .register_user_field("note", "", "other-plugin", "plugin field")
+            .unwrap();
+        store
+            .register_room_field("blacklist", "[]", HOST_EXTENSION_OWNER, "host room ban list")
+            .unwrap();
+        store
+            .register_room_field("theme", "", "other-plugin", "plugin room field")
+            .unwrap();
+        store
+    }
+
+    #[test]
+    fn plugin_cannot_write_host_user_field() {
+        let mut store = store_with_fields();
+        let error = store
+            .set_user_extra_as(
+                ExtensionWriteOrigin::Plugin("evil"),
+                7,
+                "ban-status",
+                "banned".to_string(),
+            )
+            .expect_err("plugin must not write a host-owned user field");
+        assert!(error.contains("reserved by the host"), "{error}");
+        assert_eq!(store.get_user_extra(7, "ban-status"), None);
+    }
+
+    #[test]
+    fn host_can_write_reserved_user_fields() {
+        let mut store = store_with_fields();
+        store
+            .set_user_extra_as(
+                ExtensionWriteOrigin::Host,
+                7,
+                "ban-status",
+                "banned".to_string(),
+            )
+            .expect("host writes are allowed");
+        assert_eq!(
+            store.get_user_extra(7, "ban-status").map(String::as_str),
+            Some("banned")
+        );
+    }
+
+    #[test]
+    fn plugin_can_write_unreserved_user_fields() {
+        let mut store = store_with_fields();
+        store
+            .set_user_extra_as(
+                ExtensionWriteOrigin::Plugin("other-plugin"),
+                7,
+                "note",
+                "hello".to_string(),
+            )
+            .expect("non-host fields stay plugin-writable");
+        assert_eq!(store.get_user_extra(7, "note").map(String::as_str), Some("hello"));
+    }
+
+    #[test]
+    fn plugin_cannot_write_host_room_field() {
+        let mut store = store_with_fields();
+        let error = store
+            .set_room_extra_as(
+                ExtensionWriteOrigin::Plugin("evil"),
+                "room-1",
+                "blacklist",
+                "[]".to_string(),
+            )
+            .expect_err("plugin must not write a host-owned room field");
+        assert!(error.contains("reserved by the host"), "{error}");
+        assert_eq!(store.get_room_extra("room-1", "blacklist"), None);
+    }
+
+    #[test]
+    fn host_can_write_reserved_room_fields() {
+        let mut store = store_with_fields();
+        store
+            .set_room_extra_as(
+                ExtensionWriteOrigin::Host,
+                "room-1",
+                "blacklist",
+                "[1]".to_string(),
+            )
+            .expect("host writes are allowed");
+        assert_eq!(
+            store.get_room_extra("room-1", "blacklist").map(String::as_str),
+            Some("[1]")
+        );
+    }
+
+    #[test]
+    fn plugin_can_write_unreserved_room_fields() {
+        let mut store = store_with_fields();
+        store
+            .set_room_extra_as(
+                ExtensionWriteOrigin::Plugin("other-plugin"),
+                "room-1",
+                "theme",
+                "dark".to_string(),
+            )
+            .expect("non-host room fields stay plugin-writable");
+        assert_eq!(
+            store.get_room_extra("room-1", "theme").map(String::as_str),
+            Some("dark")
+        );
+    }
+
+    #[test]
+    fn host_owned_global_is_not_plugin_writable() {
+        let mut store = ExtensionDataStore::new();
+        store
+            .set_global_as(
+                ExtensionWriteOrigin::Host,
+                "ip-ban-list",
+                "[]".to_string(),
+            )
+            .expect("host writes are allowed");
+        let error = store
+            .set_global_as(
+                ExtensionWriteOrigin::Plugin("evil"),
+                "ip-ban-list",
+                "[{\"ip\":\"127.0.0.1\"}]".to_string(),
+            )
+            .expect_err("plugin must not overwrite a host-owned global");
+        assert!(error.contains("reserved by the host"), "{error}");
+        assert_eq!(
+            store.get_global("ip-ban-list").map(String::as_str),
+            Some("[]")
+        );
+    }
+
+    #[test]
+    fn plugin_can_write_unowned_global() {
+        let mut store = ExtensionDataStore::new();
+        store
+            .set_global_as(
+                ExtensionWriteOrigin::Plugin("other-plugin"),
+                "other-plugin.cursor",
+                "1".to_string(),
+            )
+            .expect("unowned globals stay plugin-writable");
+        assert_eq!(
+            store.get_global("other-plugin.cursor").map(String::as_str),
+            Some("1")
+        );
+    }
+
+    #[test]
+    fn host_fields_are_never_removed_by_plugin_unload() {
+        let mut store = store_with_fields();
+        assert!(store.remove_fields_by_plugin(HOST_EXTENSION_OWNER).is_empty());
+        assert!(store.fields.contains_key("ban-status"));
+        assert!(store.fields.contains_key("room:blacklist"));
+
+        let removed = store.remove_fields_by_plugin("other-plugin");
+        assert_eq!(removed.len(), 2);
+        assert!(store.fields.contains_key("ban-status"));
+    }
+
+    #[tokio::test]
+    async fn manager_plugin_path_rejects_reserved_user_field() {
+        let manager = ExtensionManager::new_in_memory();
+        manager
+            .register_user_field("ban-status", "", HOST_EXTENSION_OWNER, "host field")
+            .await
+            .unwrap();
+
+        let error = manager
+            .set_user_extra_for_plugin("evil", 1, "ban-status", "banned".to_string())
+            .await
+            .expect_err("plugin-facing manager path must reject reserved fields");
+        assert!(error.contains("reserved by the host"), "{error}");
+        assert_eq!(manager.get_user_extra(1, "ban-status").await, None);
+
+        manager
+            .set_user_extra(1, "ban-status", "banned".to_string())
+            .await
+            .expect("internal manager path must still write reserved fields");
+        assert_eq!(
+            manager.get_user_extra(1, "ban-status").await.as_deref(),
+            Some("banned")
+        );
     }
 }

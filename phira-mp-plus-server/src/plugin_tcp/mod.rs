@@ -43,6 +43,16 @@ pub(crate) use quota::{
     MAX_PENDING_EVENTS_PER_PLUGIN,
 };
 
+/// Lock a standard mutex, recovering the guard when another thread panicked
+/// while holding it. These maps are bookkeeping/quota state: a poisoned lock
+/// must not cascade into a panic of the whole TCP actor (and lose every
+/// plugin's connections).
+pub(crate) fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
 /// Handle used for events that carry no per-connection handle (should be
 /// impossible in practice).  They still get their own FIFO mailbox.
 const GLOBAL_HANDLE: u64 = 0;
@@ -350,7 +360,7 @@ impl PluginEventChannel {
             return PushOutcome::Dropped;
         }
 
-        let mut state = self.state.lock().unwrap();
+        let mut state = lock(&self.state);
 
         // Merge receive chunks into the newest same-connection receive
         // when the merged event respects every budget.
@@ -470,7 +480,7 @@ impl PluginEventChannel {
     /// `PluginEventChannel::release_handle` (or
     /// `PluginEventChannel::remove_connection`) afterwards.
     pub fn claim_handle(&self) -> Option<(u64, Arc<TokioMutex<()>>)> {
-        let mut state = self.state.lock().unwrap();
+        let mut state = lock(&self.state);
         let idx = state.ready.iter().position(|h| {
             !state.active.contains(h) && state.mailboxes.contains_key(h)
         })?;
@@ -484,7 +494,7 @@ impl PluginEventChannel {
     /// caller must hold that mailbox's `lock` (single consumer) — this is not
     /// enforced here, but the dispatch protocol guarantees it.
     pub fn pop_event(&self, handle: u64) -> Option<QueuedEvent> {
-        let mut state = self.state.lock().unwrap();
+        let mut state = lock(&self.state);
         let conn = state.mailboxes.get_mut(&handle)?;
         let evt = conn.events.pop_front()?;
         let freed = event_payload_bytes(&evt.event_type, &evt.payload);
@@ -500,7 +510,7 @@ impl PluginEventChannel {
     /// Release a claimed handle after its event callback completed.  Re-queues
     /// the handle when its mailbox still has events.
     pub fn release_handle(&self, handle: u64) {
-        let mut state = self.state.lock().unwrap();
+        let mut state = lock(&self.state);
         state.active.remove(&handle);
         let re_add = match state.mailboxes.get(&handle) {
             Some(conn) => !conn.events.is_empty(),
@@ -516,7 +526,7 @@ impl PluginEventChannel {
     /// completes (so no residual receive can run concurrently) and when
     /// the plugin closes the connection.
     pub fn remove_connection(&self, handle: u64) {
-        let mut state = self.state.lock().unwrap();
+        let mut state = lock(&self.state);
         state.active.remove(&handle);
         state.ready.retain(|h| *h != handle);
         if let Some(conn) = state.mailboxes.remove(&handle) {
@@ -555,7 +565,7 @@ impl PluginEventChannel {
 
     /// Total payload bytes currently buffered across all mailboxes.
     pub fn pending_bytes(&self) -> usize {
-        self.state.lock().unwrap().total_bytes
+        lock(&self.state).total_bytes
     }
 
     /// Bytes dropped because a byte budget was exceeded.
@@ -565,7 +575,7 @@ impl PluginEventChannel {
 
     /// Number of events currently pending in the per-connection mailboxes.
     pub fn pending_count(&self) -> usize {
-        self.state.lock().unwrap().event_count
+        lock(&self.state).event_count
     }
 }
 
@@ -983,6 +993,23 @@ mod tests {
     }
 
     #[test]
+    fn poisoned_state_lock_is_recovered() {
+        let ch = PluginEventChannel::new(8);
+        // Poison the queue-state mutex exactly like a panicking worker would.
+        let poisoned = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _guard = lock(&ch.state);
+            panic!("poison the channel state for the recovery test");
+        }));
+        assert!(poisoned.is_err(), "the helper guard must be poisoned");
+        assert!(ch.state.is_poisoned());
+
+        // The bookkeeping path must keep working instead of cascading panics.
+        let (event_type, payload) = receive(1, vec![1, 2]);
+        assert_eq!(ch.push(event_type, payload), PushOutcome::Accepted);
+        assert_eq!(ch.pending_count(), 1);
+    }
+
+    #[test]
     fn byte_budget_drops_receive_but_admits_lifecycle() {
         let ch = PluginEventChannel::new(8);
 
@@ -992,7 +1019,7 @@ mod tests {
         // Simulate the rest of the plugin's pending data sitting just under the
         // 4 MiB cap (accounting is guarded by the same queue-state mutex).
         {
-            let mut state = ch.state.lock().unwrap();
+            let mut state = lock(&ch.state);
             state.total_bytes = MAX_PENDING_EVENT_BYTES_PER_PLUGIN - 1;
         }
 

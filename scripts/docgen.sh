@@ -105,7 +105,7 @@ exports = []
 in_world = False
 brace_depth = 0
 for line in wit.split("\n"):
-    if re.match(r'\s*world\s+phira-plugin-v2', line):
+    if re.match(r'\s*world\s+phira-plugin-v3', line):
         in_world = True
         brace_depth = 1
         continue

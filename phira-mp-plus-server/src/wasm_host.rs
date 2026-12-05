@@ -52,6 +52,12 @@ pub struct WasmPluginServices {
     /// Tracks which handler methods each plugin has registered.
     /// Shared with PluginManager — do not write separately.
     pub handler_owners: Arc<Mutex<HashMap<String, Vec<String>>>>,
+    /// Plugin-owned timers (plugin name → timer id → task).
+    ///
+    /// Shared across loaded instances so `PluginManager::remove_plugin` can
+    /// cancel timers even when the plugin host lock is busy (for example while
+    /// a timed-out guest call is still unwinding).
+    timers: Arc<Mutex<HashMap<String, HashMap<String, tokio::task::JoinHandle<()>>>>>,
 }
 
 impl WasmPluginServices {
@@ -72,7 +78,39 @@ impl WasmPluginServices {
             send_chat: Mutex::new(None),
             tcp_callback: Mutex::new(None),
             handler_owners,
+            timers: Arc::new(Mutex::new(HashMap::new())),
         }
+    }
+
+    /// Cancel every pending timer owned by `plugin`.
+    pub fn abort_plugin_timers(&self, plugin: &str) -> usize {
+        let mut registry = self
+            .timers
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let Some(timers) = registry.remove(plugin) else {
+            return 0;
+        };
+        let count = timers.len();
+        for (_, handle) in timers {
+            handle.abort();
+        }
+        count
+    }
+
+    /// Cancel every pending plugin timer (full cleanup / reload).
+    pub fn abort_all_timers(&self) -> usize {
+        let mut registry = self
+            .timers
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let count: usize = registry.values().map(HashMap::len).sum();
+        for (_, timers) in registry.drain() {
+            for (_, handle) in timers {
+                handle.abort();
+            }
+        }
+        count
     }
 
     pub fn set_capabilities(&self, plugin: &str, caps: Vec<String>) {
@@ -94,6 +132,7 @@ impl WasmPluginServices {
         if let Ok(mut api) = self.api_handlers.lock() {
             api.clear();
         }
+        self.abort_all_timers();
     }
 
     pub fn register_plugin_runtime(&self, _name: &str) {
@@ -243,7 +282,7 @@ impl WitPluginComponent {
                 &phira_mp_common::generate_secret_key("node_key", 32)
                     .map_err(|e| format!("node key derivation: {e}"))?,
             )),
-            timers: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
+            timers: Arc::clone(&services.timers),
             timer_callback: Some({
                 // Production wiring: a fired timer becomes an async
                 // `on_api("timer:fired", timer_id)` call into the owning
@@ -399,12 +438,12 @@ impl WitPluginComponent {
             .map_err(|e| format!("instantiate component: {e}"))?;
         let component_handle = wit::PhiraPluginV3::new(&mut store, &instance)
             .map_err(|e| format!("get component handle: {e}"))?;
-        let info = PluginInfo {
-            name: plugin_name.clone(),
-            version: "0.1.0".to_string(),
-            author: "unknown".to_string(),
-            description: "WIT component plugin".to_string(),
-        };
+        let info = PluginInfo::new(
+            plugin_name.clone(),
+            "0.1.0",
+            "unknown",
+            "WIT component plugin",
+        );
         Ok(Self {
             engine,
             component_definition: component,
@@ -436,6 +475,8 @@ impl WitPluginComponent {
             self.instance_id.clone(),
         );
         old_host.clear_instance_registrations();
+        // A discarded instance must not keep firing timers into the server.
+        self.context.abort_plugin_timers(&self.plugin_name);
         let host = crate::wit_host::WitPluginHost::new(
             Arc::clone(&self.context),
             self.plugin_name.clone(),
@@ -491,12 +532,12 @@ impl WitPluginComponent {
             .component
             .call_get_info(&mut self.store)
             .map_err(|e| format!("component get-info trap: {e}"))?;
-        self.info = PluginInfo {
-            name: reported.name,
-            version: reported.version,
-            author: reported.author,
-            description: reported.description,
-        };
+        self.info = PluginInfo::new(
+            reported.name,
+            reported.version,
+            reported.author,
+            reported.description,
+        );
         self.initialized = true;
         Ok(())
     }
@@ -531,6 +572,14 @@ impl WitPluginComponent {
             let _ = self.component.call_cleanup(&mut self.store);
         }
         self.initialized = false;
+    }
+
+    /// Cancel every timer this component registered.
+    ///
+    /// Called on unload/reload before the component is dropped so delayed
+    /// callbacks cannot target a dead plugin instance.
+    pub fn abort_timers(&self) -> usize {
+        self.context.abort_plugin_timers(&self.plugin_name)
     }
 
     pub fn call_on_event(&mut self, event: &PluginEvent) -> Result<i32, String> {
@@ -665,6 +714,16 @@ impl WitPluginComponent {
                 chart_id: *chart_id as u32,
                 chart_name: chart_name.clone(),
             }),
+            // `PluginEvent` is non-exhaustive so the server can add events
+            // without breaking the public API. A host that does not know an
+            // event cannot translate it to the WIT ABI; fail loudly instead of
+            // silently dropping it.
+            other => {
+                return Err(format!(
+                    "plugin event '{}' is not supported by this ABI",
+                    other.kind()
+                ));
+            }
         };
         let result = match self.component.call_on_event(&mut self.store, &wit_event) {
             Ok(result) => result,
@@ -720,6 +779,7 @@ impl WitPluginComponent {
 impl Drop for WitPluginComponent {
     fn drop(&mut self) {
         self.call_cleanup();
+        self.abort_timers();
     }
 }
 
@@ -745,6 +805,42 @@ mod tests {
         assert!(wasm_host_helpers::validate_identifier("").is_err());
         assert!(wasm_host_helpers::validate_identifier("hello world").is_err());
         assert!(wasm_host_helpers::validate_identifier("valid-name.v2").is_ok());
+    }
+
+    #[tokio::test]
+    async fn services_unload_aborts_registered_timers() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let services = WasmPluginServices::new(
+            Arc::new(crate::extensions::ExtensionManager::new_in_memory()),
+            Arc::new(Mutex::new(HashMap::new())),
+            Arc::new(Mutex::new(HashMap::new())),
+            Arc::new(Mutex::new(HashMap::new())),
+        );
+        let fired = Arc::new(AtomicUsize::new(0));
+        let counter = Arc::clone(&fired);
+        let handle = tokio::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_millis(40)).await;
+            counter.fetch_add(1, Ordering::SeqCst);
+        });
+        services
+            .timers
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .insert(
+                "unload-me".to_string(),
+                HashMap::from([("t".to_string(), handle)]),
+            );
+
+        assert_eq!(services.abort_plugin_timers("unload-me"), 1);
+        tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+
+        assert_eq!(fired.load(Ordering::SeqCst), 0);
+        assert!(services
+            .timers
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .is_empty());
     }
 
     // ── WASM component integration tests ──────────────────────────

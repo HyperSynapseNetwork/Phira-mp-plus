@@ -218,9 +218,10 @@ mod wit_trait_impls {
             if let Err(error) = self.require_api_capability("ext") {
                 return error;
             }
+            let plugin_name = self.plugin_name.clone();
             match self.block_on_async(move |ctx| async move {
                 ctx.extensions
-                    .set_user_extra(user_id as i32, &key, value)
+                    .set_user_extra_for_plugin(&plugin_name, user_id as i32, &key, value)
                     .await
             }) {
                 Ok(Ok(())) => types::ApiResult::Ok(types::JsonValue::Null),

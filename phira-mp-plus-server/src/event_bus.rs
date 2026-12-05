@@ -195,6 +195,8 @@ impl MpEvent {
                 PluginEvent::PlayerTouches { .. } => "plugin.player_touches",
                 PluginEvent::PlayerJudges { .. } => "plugin.player_judges",
                 PluginEvent::RoundComplete { .. } => "plugin.round_complete",
+                // `PluginEvent` is non-exhaustive: newer hosts may add events.
+                _ => "plugin.unknown",
             },
             Self::Custom { .. } => "custom",
         }

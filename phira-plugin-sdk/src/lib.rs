@@ -10,7 +10,7 @@
 //! phira_plugin_sdk::wit_bindgen!("phira-plugin-v3");
 //!
 //! struct MyPlugin;
-//! impl PhiraPluginV2 for MyPlugin {
+//! impl PhiraPluginV3 for MyPlugin {
 //!     fn init(&mut self) -> Result<(), String> { Ok(()) }
 //!     fn get_info(&mut self) -> PluginInfo { unimplemented!() }
 //!     fn cleanup(&mut self) {}
