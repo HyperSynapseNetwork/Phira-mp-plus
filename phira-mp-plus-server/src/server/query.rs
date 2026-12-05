@@ -5,8 +5,39 @@
 
 use crate::server::snapshot::build_snapshot;
 use crate::server::PlusServerState;
+use phira_mp_plus_server_api as api;
 use serde_json::Value;
 use std::sync::Arc;
+
+/// Register a plugin HTTP route and report the host's verdict to the caller.
+/// Only an accepted registration may produce `{"ok": true}`.
+fn register_http_route(
+    handle: Option<&api::HttpHandle>,
+    plugin: &str,
+    path: &str,
+    method: Option<&str>,
+    handler: api::HttpHandler,
+) -> Result<Value, String> {
+    let handle = handle.ok_or_else(|| "http not enabled".to_string())?;
+    handle
+        .register_route_for_plugin(plugin, path, method, handler)
+        .map(|()| serde_json::json!({"ok": true, "path": path}))
+        .map_err(|err| format!("http.register_route rejected: {err}"))
+}
+
+/// Register a plugin SSE stream and report the host's verdict to the caller.
+fn register_sse_stream(
+    handle: Option<&api::HttpHandle>,
+    path: &str,
+    plugin: &str,
+    event_types: &[String],
+) -> Result<Value, String> {
+    let handle = handle.ok_or_else(|| "http not enabled".to_string())?;
+    handle
+        .register_sse_stream(path, plugin, event_types)
+        .map(|()| serde_json::json!({"ok": true, "path": path}))
+        .map_err(|err| format!("sse.register_stream rejected: {err}"))
+}
 
 pub(crate) fn runtime_state_query_timeout() -> std::time::Duration {
     crate::runtime_diagnostics::RUNTIME_STATE_QUERY_TIMEOUT
@@ -548,64 +579,61 @@ fn server_state_query_dispatch(
                         let route_owner = plugin_name;
                         let route_path = path.clone();
                         let route_path_for_closure = route_path.clone();
-                        let handler: phira_mp_plus_server_api::HttpHandler =
-                            std::sync::Arc::new(move |body, params| {
-                                let mut args: Vec<serde_json::Value> =
-                                    params.into_iter().map(serde_json::Value::String).collect();
-                                if let Some(json_body) = body {
-                                    args.push(json_body);
-                                }
-                                let call_result = match tokio::runtime::Handle::try_current() {
-                                    Ok(handle) => handle.block_on(pm.call_plugin_api(
-                                        &pn,
-                                        &route_path_for_closure,
-                                        args,
-                                    )),
-                                    Err(_) => futures::executor::block_on(pm.call_plugin_api(
-                                        &pn,
-                                        &route_path_for_closure,
-                                        args,
-                                    )),
-                                };
-                                match call_result {
-                                    Ok(val) => {
-                                        // Plugins cannot set an HTTP status
-                                        // directly. A result carrying
-                                        // `{"http_status": 4xx|5xx, "error": ...}`
-                                        // maps to that status instead of a 200
-                                        // with an error body.
-                                        // Require an accompanying `error`
-                                        // key so business payloads that happen
-                                        // to carry a status-like number are not
-                                        // converted into HTTP failures.
-                                        match val
-                                            .get("http_status")
-                                            .and_then(serde_json::Value::as_u64)
+                        let handler: api::HttpHandler = std::sync::Arc::new(move |body, params| {
+                            let mut args: Vec<serde_json::Value> =
+                                params.into_iter().map(serde_json::Value::String).collect();
+                            if let Some(json_body) = body {
+                                args.push(json_body);
+                            }
+                            let call_result = match tokio::runtime::Handle::try_current() {
+                                Ok(handle) => handle.block_on(pm.call_plugin_api(
+                                    &pn,
+                                    &route_path_for_closure,
+                                    args,
+                                )),
+                                Err(_) => futures::executor::block_on(pm.call_plugin_api(
+                                    &pn,
+                                    &route_path_for_closure,
+                                    args,
+                                )),
+                            };
+                            match call_result {
+                                Ok(val) => {
+                                    // Plugins cannot set an HTTP status
+                                    // directly. A result carrying
+                                    // `{"http_status": 4xx|5xx, "error": ...}`
+                                    // maps to that status instead of a 200
+                                    // with an error body.
+                                    // Require an accompanying `error`
+                                    // key so business payloads that happen
+                                    // to carry a status-like number are not
+                                    // converted into HTTP failures.
+                                    match val.get("http_status").and_then(serde_json::Value::as_u64)
+                                    {
+                                        Some(status)
+                                            if (400..=599).contains(&status)
+                                                && val.get("error").is_some() =>
                                         {
-                                            Some(status)
-                                                if (400..=599).contains(&status)
-                                                    && val.get("error").is_some() =>
-                                            {
-                                                let message = val
-                                                    .get("error")
-                                                    .and_then(serde_json::Value::as_str)
-                                                    .unwrap_or("plugin request failed")
-                                                    .to_string();
-                                                Err((status as u16, message))
-                                            }
-                                            _ => Ok(val),
+                                            let message = val
+                                                .get("error")
+                                                .and_then(serde_json::Value::as_str)
+                                                .unwrap_or("plugin request failed")
+                                                .to_string();
+                                            Err((status as u16, message))
                                         }
+                                        _ => Ok(val),
                                     }
-                                    Err(e) => Err((500, e)),
                                 }
-                            });
-                        handle.register_route_for_plugin(
+                                Err(e) => Err((500, e)),
+                            }
+                        });
+                        register_http_route(
+                            Some(&handle),
                             &route_owner,
                             &route_path,
                             method.as_deref(),
                             handler,
-                        );
-                        Ok(serde_json::json!({"ok": true, "path": &path}))
+                        )
                     }
                     None => Err("http not enabled".to_string()),
                 };
@@ -616,14 +644,8 @@ fn server_state_query_dispatch(
         }
         "sse.register_stream" => {
             let (path, plugin_name, event_types) = parse_sse_stream_registration(args)?;
-            let Some(handle) = state.plugin_manager.http_handle() else {
-                tracing::error!(%path, "sse.register_stream: http not enabled");
-                return Err("http not enabled".to_string());
-            };
-            tracing::info!(%path, plugin = %plugin_name, "sse.register_stream: registering");
-            handle.register_sse_stream(&path, &plugin_name, &event_types);
-            tracing::info!(%path, "sse.register_stream: done");
-            Ok(serde_json::json!({"ok": true, "path": path}))
+            let handle = state.plugin_manager.http_handle();
+            register_sse_stream(handle.as_ref(), &path, &plugin_name, &event_types)
         }
         "user.kick" => {
             let uid = args.get(0).and_then(|v| v.as_i64()).unwrap_or(0) as i32;
@@ -1131,5 +1153,79 @@ mod registration_tests {
             "method": 42,
         })])
         .is_err());
+    }
+}
+
+#[cfg(test)]
+mod registration_dispatch_tests {
+    use super::{register_http_route, register_sse_stream};
+    use crate::plugin_http::{HttpHandleBridge, PluginHttpServer, SseHub};
+    use phira_mp_plus_server_api as api;
+    use serde_json::json;
+    use std::sync::Arc;
+
+    fn server_and_handle() -> (Arc<PluginHttpServer>, api::HttpHandle) {
+        let server = Arc::new(PluginHttpServer::new(
+            0,
+            "127.0.0.1",
+            0,
+            Arc::new(SseHub::new()),
+        ));
+        let handle = api::HttpHandle::new(HttpHandleBridge(Arc::clone(&server)));
+        (server, handle)
+    }
+
+    fn handler() -> api::HttpHandler {
+        Arc::new(|_, _| Ok(json!({"ok": true})))
+    }
+
+    #[test]
+    fn invalid_method_is_returned_as_err_and_installs_no_route() {
+        let (server, handle) = server_and_handle();
+
+        let error = register_http_route(
+            Some(&handle),
+            "plugin-a",
+            "/api/x",
+            Some("BAD METHOD"),
+            handler(),
+        )
+        .unwrap_err();
+
+        assert!(error.contains("invalid HTTP method"), "{error}");
+        assert_eq!(server.route_count(), 0);
+    }
+
+    #[test]
+    fn successful_route_registration_reports_ok() {
+        let (server, handle) = server_and_handle();
+
+        let value =
+            register_http_route(Some(&handle), "plugin-a", "/api/x", Some("GET"), handler())
+                .unwrap();
+
+        assert_eq!(value, json!({"ok": true, "path": "/api/x"}));
+        assert_eq!(server.route_count(), 1);
+    }
+
+    #[tokio::test]
+    async fn rejected_sse_registration_is_returned_as_err() {
+        let (server, handle) = server_and_handle();
+
+        let error = register_sse_stream(Some(&handle), "/api/events", "plugin-a", &[]).unwrap_err();
+
+        assert!(error.contains("reserved"), "{error}");
+        assert_eq!(server.sse_stream_count().await, 0);
+    }
+
+    #[tokio::test]
+    async fn successful_sse_registration_reports_ok() {
+        let (server, handle) = server_and_handle();
+
+        let value =
+            register_sse_stream(Some(&handle), "/api/rooms/listen", "plugin-a", &[]).unwrap();
+
+        assert_eq!(value, json!({"ok": true, "path": "/api/rooms/listen"}));
+        assert_eq!(server.sse_stream_count().await, 1);
     }
 }
