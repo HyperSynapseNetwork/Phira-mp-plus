@@ -112,19 +112,13 @@ pub(super) fn validate_route_path(path: &str) -> Result<String, String> {
         return Err("route path must not be empty".to_string());
     }
     if trimmed.chars().any(char::is_whitespace) {
-        return Err(format!(
-            "route path '{trimmed}' must not contain whitespace"
-        ));
+        return Err(format!("route path '{trimmed}' must not contain whitespace"));
     }
     if trimmed.chars().any(char::is_control) {
-        return Err(format!(
-            "route path '{trimmed}' must not contain control characters"
-        ));
+        return Err(format!("route path '{trimmed}' must not contain control characters"));
     }
     if trimmed.contains('?') || trimmed.contains('#') {
-        return Err(format!(
-            "route path '{trimmed}' must not contain a query or fragment"
-        ));
+        return Err(format!("route path '{trimmed}' must not contain a query or fragment"));
     }
     if trimmed == "/" {
         return Err("route path must not be the root path".to_string());
