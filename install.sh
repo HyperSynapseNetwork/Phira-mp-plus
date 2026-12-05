@@ -176,7 +176,7 @@ usage() {
   --monitors LIST         观战用户 ID，逗号分隔。
   --server-name NAME      服务器显示名（默认 Phira-mp+）。
   --log-retention N       日志保留天数（默认 7）。
-  --shutdown-timeout N    优雅停机预算秒数（默认 20；unit 固定 30）。
+  --shutdown-timeout N    优雅停机预算秒数（1-20，默认 20；unit 固定 30）。
   --auto-update / --no-auto-update
   --force-config          允许覆盖已有 server_config.yml（默认拒绝）。
   --print-config          仅打印生成的 YAML，不写文件。
@@ -1020,6 +1020,12 @@ self_test() {
       --no-service --skip-health --skip-db-check --non-interactive \
       --db-url 'postgres://u:p@127.0.0.1/db'
   }
+  if (run_installer --shutdown-timeout 21 --print-config) >/dev/null 2>&1; then
+    fail 1 "--shutdown-timeout 21 accepted"
+  fi
+  if (run_installer --shutdown-timeout 0 --print-config) >/dev/null 2>&1; then
+    fail 1 "--shutdown-timeout 0 accepted"
+  fi
   before=$(find "$tmp" -type f | wc -l)
   run_installer --print-config >/dev/null
   after=$(find "$tmp" -type f | wc -l)
@@ -1152,6 +1158,9 @@ validate_inputs() {
   valid_id_list "$MONITORS"
   is_uint "$LOG_RETENTION" || fail 2 "invalid --log-retention"
   is_uint "$SHUTDOWN_TIMEOUT" || fail 2 "invalid --shutdown-timeout"
+  if [ "$SHUTDOWN_TIMEOUT" -lt 1 ] || [ "$SHUTDOWN_TIMEOUT" -gt 20 ]; then
+    fail 2 "invalid --shutdown-timeout: $SHUTDOWN_TIMEOUT (1-20)"
+  fi
 }
 
 validate_inputs

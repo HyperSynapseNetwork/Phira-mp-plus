@@ -22,7 +22,10 @@ const ENV_DSN: &str = "postgres://env:envsecret@127.0.0.1:5432/phira_env";
 const FAKE_PG_DUMP: &str = r#"#!/bin/sh
 set -eu
 if [ -n "${PMP_FAKE_PG_DUMP_LOG:-}" ]; then
-  printf '%s\n' "$@" > "$PMP_FAKE_PG_DUMP_LOG"
+  {
+    printf '%s\n' "$@"
+    printf 'PGDATABASE=%s\n' "${PGDATABASE:-}"
+  } > "$PMP_FAKE_PG_DUMP_LOG"
 fi
 mode=${PMP_FAKE_PG_DUMP_MODE:-ok}
 if [ "$mode" = "fail" ]; then
@@ -246,7 +249,11 @@ fn backup_create_succeeds_with_fake_pg_dump_and_verify_counts_files() {
     let args = fs::read_to_string(&fixture.args_log).unwrap();
     assert!(args.contains("--format=custom"), "{args}");
     assert!(args.contains("--no-owner"), "{args}");
-    assert!(args.contains(CONFIG_DSN), "{args}");
+    assert!(!args.contains("--dbname"), "DSN must not be in argv: {args}");
+    assert!(
+        args.contains(&format!("PGDATABASE={CONFIG_DSN}")),
+        "DSN must be passed via PGDATABASE: {args}"
+    );
 
     let verify = run({
         let mut command = fixture.command(&fixture.fake_bin);
@@ -265,6 +272,90 @@ fn backup_create_succeeds_with_fake_pg_dump_and_verify_counts_files() {
         stdout.contains("Backup valid: 7 files"),
         "unexpected verify output: {stdout}"
     );
+}
+
+#[test]
+fn backup_create_succeeds_when_default_data_and_plugins_are_absent() {
+    let fixture = Fixture::new("fresh-install");
+    fs::remove_dir_all(&fixture.data).unwrap();
+    fs::remove_dir_all(&fixture.plugins).unwrap();
+
+    let output = run({
+        let mut command = fixture.command(&fixture.fake_bin);
+        command
+            .args(["backup", "create"])
+            .arg(&fixture.output)
+            .arg("--config")
+            .arg(&fixture.config);
+        command
+    });
+    assert!(
+        output.status.success(),
+        "stderr={}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    let backup_dir = fixture.backup_dir();
+    assert!(backup_dir.join("server_config.yml").is_file());
+    assert!(backup_dir.join("postgres.dump").is_file());
+    assert!(!backup_dir
+        .join("data/persistence-worker.wal.jsonl")
+        .exists());
+    assert!(
+        backup_dir.join("BACKUP.json").is_file(),
+        "metadata is missing"
+    );
+
+    let metadata: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(backup_dir.join("BACKUP.json")).unwrap()).unwrap();
+    for artifact in ["wal", "dead_letter", "extensions", "plugins"] {
+        assert_eq!(
+            metadata["artifacts"][artifact]["status"], "absent",
+            "{artifact} must be recorded as absent"
+        );
+    }
+    assert_eq!(metadata["artifacts"]["plugins"]["files"].as_u64(), Some(0));
+
+    let verify = run({
+        let mut command = fixture.command(&fixture.fake_bin);
+        command
+            .args(["backup", "verify"])
+            .arg(backup_dir.as_os_str());
+        command
+    });
+    assert!(
+        verify.status.success(),
+        "stderr={}",
+        String::from_utf8_lossy(&verify.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&verify.stdout);
+    assert!(
+        stdout.contains("Backup valid: 3 files"),
+        "unexpected verify output: {stdout}"
+    );
+}
+
+#[test]
+fn backup_create_fails_when_a_configured_artifact_is_missing() {
+    let fixture = Fixture::new("configured-missing");
+    fs::write(
+        &fixture.config,
+        format!(
+            "port: 12346\ndatabase_url: \"{CONFIG_DSN}\"\nruntime:\n  persistence_wal_path: data/configured-but-missing.wal\n"
+        ),
+    )
+    .unwrap();
+
+    let output = run({
+        let mut command = fixture.command(&fixture.fake_bin);
+        command
+            .args(["backup", "create"])
+            .arg(&fixture.output)
+            .arg("--config")
+            .arg(&fixture.config);
+        command
+    });
+    assert_failure(&output, "persistence WAL");
 }
 
 #[test]
@@ -290,8 +381,12 @@ fn backup_create_uses_environment_dsn_over_config() {
         String::from_utf8_lossy(&output.stderr)
     );
     let args = fs::read_to_string(&fixture.args_log).unwrap();
-    assert!(args.contains(ENV_DSN), "{args}");
+    assert!(
+        args.contains(&format!("PGDATABASE={ENV_DSN}")),
+        "{args}"
+    );
     assert!(!args.contains(CONFIG_DSN), "{args}");
+    assert!(!args.contains("--dbname"), "DSN must not be in argv: {args}");
 }
 
 #[test]

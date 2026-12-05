@@ -146,19 +146,25 @@ fn backup_create(args: &[String]) -> Result<(), String> {
     let config = backup::read_config_file(&config_path)?;
     let database_url = resolve_database_url(&config)?;
 
-    let (wal_path, dead_letter_path, extensions_path) = data_artifact_paths(&options, &config);
-    let plugins_dir = options
-        .plugins_dir
-        .map(PathBuf::from)
-        .or_else(|| config.plugins_dir.as_deref().map(PathBuf::from))
-        .unwrap_or_else(|| PathBuf::from(backup::DEFAULT_PLUGINS_DIR));
+    if let Some(data_dir) = &options.data_dir {
+        let data_dir = Path::new(data_dir);
+        if !data_dir.is_dir() {
+            return Err(format!(
+                "--data-dir '{}' does not exist or is not a directory",
+                data_dir.display()
+            ));
+        }
+    }
+
+    let (wal, dead_letter, extensions) = data_artifact_paths(&options, &config);
+    let plugins = plugins_artifact(&options, &config);
 
     let report = backup::create_backup(&backup::BackupOptions {
         config_path,
-        wal_path,
-        dead_letter_path,
-        extensions_path,
-        plugins_dir,
+        wal,
+        dead_letter,
+        extensions,
+        plugins,
         output_dir: PathBuf::from(output_dir),
         database_url,
     })?;
@@ -291,32 +297,54 @@ fn resolve_config_path(explicit: Option<&str>) -> Result<PathBuf, String> {
 fn data_artifact_paths(
     options: &Options,
     config: &backup::ConfigPaths,
-) -> (PathBuf, PathBuf, PathBuf) {
+) -> (
+    backup::ArtifactPath,
+    backup::ArtifactPath,
+    backup::ArtifactPath,
+) {
     if let Some(data_dir) = &options.data_dir {
+        // The selected data directory must exist (catch a typo), but its
+        // standard files may legitimately be absent on a fresh installation.
         let data_dir = PathBuf::from(data_dir);
         return (
-            data_dir.join(backup::WAL_FILE_NAME),
-            data_dir.join(backup::DEAD_LETTER_FILE_NAME),
-            data_dir.join(backup::EXTENSIONS_FILE_NAME),
+            backup::ArtifactPath::default_layout(data_dir.join(backup::WAL_FILE_NAME)),
+            backup::ArtifactPath::default_layout(data_dir.join(backup::DEAD_LETTER_FILE_NAME)),
+            backup::ArtifactPath::default_layout(data_dir.join(backup::EXTENSIONS_FILE_NAME)),
         );
     }
-    let wal = config
-        .wal_path
-        .as_deref()
-        .unwrap_or(backup::DEFAULT_WAL_PATH);
-    let dead_letter = config
-        .dead_letter_path
-        .as_deref()
-        .unwrap_or(backup::DEFAULT_DEAD_LETTER_PATH);
-    let extensions = config
-        .extensions_path
-        .as_deref()
-        .unwrap_or(backup::DEFAULT_EXTENSIONS_PATH);
     (
-        PathBuf::from(wal),
-        PathBuf::from(dead_letter),
-        PathBuf::from(extensions),
+        config_artifact(
+            config.wal_path.as_deref(),
+            backup::DEFAULT_WAL_PATH,
+        ),
+        config_artifact(
+            config.dead_letter_path.as_deref(),
+            backup::DEFAULT_DEAD_LETTER_PATH,
+        ),
+        config_artifact(
+            config.extensions_path.as_deref(),
+            backup::DEFAULT_EXTENSIONS_PATH,
+        ),
     )
+}
+
+/// A path present in server_config.yml is an explicit operator decision and
+/// must exist; fall back to the built-in default only when it is unset.
+fn config_artifact(configured: Option<&str>, default: &str) -> backup::ArtifactPath {
+    match configured {
+        Some(path) => backup::ArtifactPath::required(PathBuf::from(path)),
+        None => backup::ArtifactPath::default_layout(PathBuf::from(default)),
+    }
+}
+
+fn plugins_artifact(options: &Options, config: &backup::ConfigPaths) -> backup::ArtifactPath {
+    if let Some(path) = options.plugins_dir.as_deref() {
+        return backup::ArtifactPath::required(PathBuf::from(path));
+    }
+    if let Some(path) = config.plugins_dir.as_deref() {
+        return backup::ArtifactPath::required(PathBuf::from(path));
+    }
+    backup::ArtifactPath::default_layout(PathBuf::from(backup::DEFAULT_PLUGINS_DIR))
 }
 
 fn resolve_database_url(config: &backup::ConfigPaths) -> Result<String, String> {
