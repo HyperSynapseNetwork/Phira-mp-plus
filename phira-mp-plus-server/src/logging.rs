@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 use std::time::Instant;
 use tokio::sync::mpsc;
+use tracing::warn;
 use tracing_appender::non_blocking::WorkerGuard;
 use tracing_subscriber::{fmt, prelude::*, EnvFilter};
 
@@ -453,11 +454,7 @@ impl LogCleanupReport {
 /// - 超过 `retention_days` 天的明文/归档文件 → 删除（0 = 不清理）。
 ///
 /// 返回成功处理数与失败数，失败路径会单独 `warn!` 记录。
-pub fn cleanup_old_logs(
-    log_dir: &Path,
-    file_name: &str,
-    retention_days: u32,
-) -> LogCleanupReport {
+pub fn cleanup_old_logs(log_dir: &Path, file_name: &str, retention_days: u32) -> LogCleanupReport {
     if retention_days == 0 {
         return LogCleanupReport::default();
     }
