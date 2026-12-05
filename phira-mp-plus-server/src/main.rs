@@ -897,6 +897,13 @@ async fn run_benchmark_command(command: Command) -> Result<()> {
     // started by this path.
     let mut config = PlusConfig::default();
     config.normalize()?;
+    if config.database_url.trim().is_empty() {
+        // `validate()` normally requires a database URL at server startup.
+        // The sandbox never connects to this loopback sink; it exists only so
+        // the immutable config snapshot passes validation.
+        config.database_url =
+            "postgres://pmp_benchmark@127.0.0.1:1/pmp_benchmark_sandbox".to_string();
+    }
     config.validate()?;
     let status = Arc::new(CliStatus::new());
     let mut harness = BenchmarkHarness::from_config(config, params, status)
