@@ -117,7 +117,10 @@ pub fn create_backup(options: &BackupOptions) -> Result<BackupReport, String> {
     validate_backup_inputs(options)?;
 
     fs::create_dir_all(&options.output_dir).map_err(|e| {
-        format!("cannot create backup output directory '{}': {e}", options.output_dir.display())
+        format!(
+            "cannot create backup output directory '{}': {e}",
+            options.output_dir.display()
+        )
     })?;
 
     let backup_dir = allocate_backup_dir(&options.output_dir)?;
@@ -144,20 +147,32 @@ fn validate_backup_inputs(options: &BackupOptions) -> Result<(), String> {
 
 fn require_regular_file(path: &Path, role: &str) -> Result<(), String> {
     let metadata = fs::metadata(path).map_err(|e| {
-        format!("required {role} '{}' is missing or unreadable: {e}", path.display())
+        format!(
+            "required {role} '{}' is missing or unreadable: {e}",
+            path.display()
+        )
     })?;
     if !metadata.is_file() {
-        return Err(format!("required {role} '{}' is not a regular file", path.display()));
+        return Err(format!(
+            "required {role} '{}' is not a regular file",
+            path.display()
+        ));
     }
     Ok(())
 }
 
 fn require_directory(path: &Path, role: &str) -> Result<(), String> {
     let metadata = fs::metadata(path).map_err(|e| {
-        format!("required {role} '{}' is missing or unreadable: {e}", path.display())
+        format!(
+            "required {role} '{}' is missing or unreadable: {e}",
+            path.display()
+        )
     })?;
     if !metadata.is_dir() {
-        return Err(format!("required {role} '{}' is not a directory", path.display()));
+        return Err(format!(
+            "required {role} '{}' is not a directory",
+            path.display()
+        ));
     }
     Ok(())
 }
@@ -185,7 +200,10 @@ fn allocate_backup_dir(output_dir: &Path) -> Result<PathBuf, String> {
             }
         }
     }
-    Err(format!("cannot allocate a unique backup directory in '{}'", output_dir.display()))
+    Err(format!(
+        "cannot allocate a unique backup directory in '{}'",
+        output_dir.display()
+    ))
 }
 
 fn create_backup_inner(options: &BackupOptions, backup_dir: &Path) -> Result<BackupReport, String> {
@@ -193,7 +211,11 @@ fn create_backup_inner(options: &BackupOptions, backup_dir: &Path) -> Result<Bac
 
     // Required files are copied under stable names so restore tooling does not
     // need to understand the source layout.
-    copy_required_file(&options.config_path, &backup_dir.join(CONFIG_FILE), "config file")?;
+    copy_required_file(
+        &options.config_path,
+        &backup_dir.join(CONFIG_FILE),
+        "config file",
+    )?;
     entries.push(CONFIG_FILE.to_string());
 
     let data_entries = [
@@ -236,14 +258,17 @@ fn create_backup_inner(options: &BackupOptions, backup_dir: &Path) -> Result<Bac
     entries.push(METADATA_FILE.to_string());
 
     let (file_count, total_size) = write_manifest(backup_dir, &entries)?;
-    Ok(BackupReport { backup_dir: backup_dir.to_path_buf(), file_count, total_size })
+    Ok(BackupReport {
+        backup_dir: backup_dir.to_path_buf(),
+        file_count,
+        total_size,
+    })
 }
 
 fn copy_required_file(source: &Path, destination: &Path, role: &str) -> Result<(), String> {
     if let Some(parent) = destination.parent() {
-        fs::create_dir_all(parent).map_err(|e| {
-            format!("cannot create backup directory '{}': {e}", parent.display())
-        })?;
+        fs::create_dir_all(parent)
+            .map_err(|e| format!("cannot create backup directory '{}': {e}", parent.display()))?;
     }
     fs::copy(source, destination).map_err(|e| {
         format!(
@@ -260,9 +285,19 @@ fn copy_plugins_dir(plugins_dir: &Path, backup_dir: &Path) -> Result<Vec<String>
     let mut pending = vec![(plugins_dir.to_path_buf(), PLUGINS_SUBDIR.to_string())];
     while let Some((directory, relative_prefix)) = pending.pop() {
         let mut children = fs::read_dir(&directory)
-            .map_err(|e| format!("cannot read plugins directory '{}': {e}", directory.display()))?
+            .map_err(|e| {
+                format!(
+                    "cannot read plugins directory '{}': {e}",
+                    directory.display()
+                )
+            })?
             .collect::<Result<Vec<_>, _>>()
-            .map_err(|e| format!("cannot read plugins directory '{}': {e}", directory.display()))?;
+            .map_err(|e| {
+                format!(
+                    "cannot read plugins directory '{}': {e}",
+                    directory.display()
+                )
+            })?;
         children.sort_by_key(std::fs::DirEntry::file_name);
         for entry in children {
             let source = entry.path();
@@ -326,14 +361,23 @@ fn run_pg_dump(database_url: &str, destination: &Path) -> Result<(), String> {
         } else {
             format!(": {stderr}")
         };
-        return Err(format!("pg_dump failed with {}{detail}", describe_exit_status(&output.status)));
+        return Err(format!(
+            "pg_dump failed with {}{detail}",
+            describe_exit_status(&output.status)
+        ));
     }
 
     let metadata = fs::metadata(destination).map_err(|e| {
-        format!("pg_dump reported success but '{}' is missing: {e}", destination.display())
+        format!(
+            "pg_dump reported success but '{}' is missing: {e}",
+            destination.display()
+        )
     })?;
     if metadata.len() == 0 {
-        return Err(format!("pg_dump reported success but '{}' is empty", destination.display()));
+        return Err(format!(
+            "pg_dump reported success but '{}' is empty",
+            destination.display()
+        ));
     }
     Ok(())
 }
@@ -421,8 +465,10 @@ pub fn verify_backup(path: &str) -> Result<VerifyReport, String> {
         total_size += size;
     }
 
-    let listed: std::collections::HashSet<&str> =
-        entries.iter().map(|(relative, _)| relative.as_str()).collect();
+    let listed: std::collections::HashSet<&str> = entries
+        .iter()
+        .map(|(relative, _)| relative.as_str())
+        .collect();
 
     // The manifest is authoritative: a file inside the bundle that is not
     // listed must not silently pass verification.
@@ -430,7 +476,9 @@ pub fn verify_backup(path: &str) -> Result<VerifyReport, String> {
     collect_files(backup_dir, backup_dir, &mut unlisted)?;
     for relative in &unlisted {
         if relative.as_str() != MANIFEST_FILE && !listed.contains(relative.as_str()) {
-            return Err(format!("file in backup is not covered by the manifest: {relative}"));
+            return Err(format!(
+                "file in backup is not covered by the manifest: {relative}"
+            ));
         }
     }
 
@@ -445,7 +493,11 @@ pub fn verify_backup(path: &str) -> Result<VerifyReport, String> {
     }
 
     let file_count = entries.len();
-    Ok(VerifyReport { file_count, total_size, manifest_entries: file_count })
+    Ok(VerifyReport {
+        file_count,
+        total_size,
+        manifest_entries: file_count,
+    })
 }
 
 fn read_manifest(backup_dir: &Path) -> Result<Vec<(String, String)>, String> {
@@ -471,8 +523,7 @@ fn read_manifest(backup_dir: &Path) -> Result<Vec<(String, String)>, String> {
         };
         let expected_hash = expected_hash.trim();
         let relative = relative.trim();
-        if expected_hash.len() != 64
-            || !expected_hash.bytes().all(|byte| byte.is_ascii_hexdigit())
+        if expected_hash.len() != 64 || !expected_hash.bytes().all(|byte| byte.is_ascii_hexdigit())
         {
             return Err(format!(
                 "malformed SHA-256 checksum on manifest line {}",
@@ -526,11 +577,18 @@ fn collect_files(dir: &Path, base: &Path, out: &mut Vec<String>) -> Result<(), S
             collect_files(&path, base, out)?;
         } else if file_type.is_file() {
             let relative = path.strip_prefix(base).map_err(|e| {
-                format!("cannot make '{}' relative to '{}': {e}", path.display(), base.display())
+                format!(
+                    "cannot make '{}' relative to '{}': {e}",
+                    path.display(),
+                    base.display()
+                )
             })?;
             out.push(manifest_path(relative)?);
         } else {
-            return Err(format!("unsupported file type in backup: '{}'", path.display()));
+            return Err(format!(
+                "unsupported file type in backup: '{}'",
+                path.display()
+            ));
         }
     }
     Ok(())
@@ -553,7 +611,10 @@ fn manifest_path(relative: &Path) -> Result<String, String> {
                 parts.push(part);
             }
             _ => {
-                return Err(format!("backup path is not relative: {}", relative.display()));
+                return Err(format!(
+                    "backup path is not relative: {}",
+                    relative.display()
+                ));
             }
         }
     }
@@ -643,16 +704,27 @@ pub fn plan_restore(path: &str, targets: &RestoreTargets) -> Result<RestorePlan,
             let action = target_action(&target);
             (Some(target), action)
         } else {
-            return Err(format!("unknown backup entry cannot be restored: {relative}"));
+            return Err(format!(
+                "unknown backup entry cannot be restored: {relative}"
+            ));
         };
 
         if action == RestoreAction::Overwrite {
             conflicts.extend(target.iter().cloned());
         }
-        entries.push(RestoreEntry { source: relative, target, action });
+        entries.push(RestoreEntry {
+            source: relative,
+            target,
+            action,
+        });
     }
 
-    Ok(RestorePlan { backup_dir, report, entries, conflicts })
+    Ok(RestorePlan {
+        backup_dir,
+        report,
+        entries,
+        conflicts,
+    })
 }
 
 fn target_action(target: &Path) -> RestoreAction {
@@ -797,7 +869,11 @@ mod tests {
 
         assert_eq!(plan.report.file_count, 3);
         assert_eq!(plan.conflicts, vec![config_target]);
-        let config_entry = plan.entries.iter().find(|e| e.source == CONFIG_FILE).unwrap();
+        let config_entry = plan
+            .entries
+            .iter()
+            .find(|e| e.source == CONFIG_FILE)
+            .unwrap();
         assert_eq!(config_entry.action, RestoreAction::Overwrite);
         let data_entry = plan
             .entries

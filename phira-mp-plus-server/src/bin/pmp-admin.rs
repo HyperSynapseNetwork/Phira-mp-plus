@@ -132,9 +132,15 @@ fn run_backup(args: &[String]) -> Result<(), String> {
 fn backup_create(args: &[String]) -> Result<(), String> {
     let options = parse_options(args)?;
     if options.positionals.len() > 1 {
-        return Err(format!("backup create accepts at most one output directory\n\n{USAGE}"));
+        return Err(format!(
+            "backup create accepts at most one output directory\n\n{USAGE}"
+        ));
     }
-    let output_dir = options.positionals.first().cloned().unwrap_or_else(|| ".".to_string());
+    let output_dir = options
+        .positionals
+        .first()
+        .cloned()
+        .unwrap_or_else(|| ".".to_string());
 
     let config_path = resolve_config_path(options.config.as_deref())?;
     let config = backup::read_config_file(&config_path)?;
@@ -158,7 +164,10 @@ fn backup_create(args: &[String]) -> Result<(), String> {
     })?;
 
     println!("Backup created: {}", report.backup_dir.display());
-    println!("  files: {} ({} bytes)", report.file_count, report.total_size);
+    println!(
+        "  files: {} ({} bytes)",
+        report.file_count, report.total_size
+    );
     println!("  database dump: {}", backup::POSTGRES_DUMP_FILE);
     Ok(())
 }
@@ -170,7 +179,9 @@ fn backup_verify(args: &[String]) -> Result<(), String> {
         || options.plugins_dir.is_some()
         || options.dry_run
     {
-        return Err(format!("backup verify does not accept create/restore options\n\n{USAGE}"));
+        return Err(format!(
+            "backup verify does not accept create/restore options\n\n{USAGE}"
+        ));
     }
     let [path] = options.positionals.as_slice() else {
         return Err("usage: pmp-admin backup verify <BACKUP_DIR>".to_string());
@@ -237,14 +248,20 @@ fn print_restore_plan(plan: &backup::RestorePlan) {
                 );
             }
             (backup::RestoreAction::Metadata, _) => {
-                println!("  [metadata] {} (informational, not restored)", entry.source);
+                println!(
+                    "  [metadata] {} (informational, not restored)",
+                    entry.source
+                );
             }
             (_, None) => {
                 println!("  [skip] {}", entry.source);
             }
         }
     }
-    println!("  conflicts: {} existing target(s) would be overwritten", plan.conflicts.len());
+    println!(
+        "  conflicts: {} existing target(s) would be overwritten",
+        plan.conflicts.len()
+    );
     println!("dry run: no files written");
 }
 

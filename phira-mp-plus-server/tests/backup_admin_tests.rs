@@ -89,7 +89,11 @@ impl Fixture {
         fs::create_dir_all(&plugins).unwrap();
         fs::create_dir_all(&fake_bin).unwrap();
         fs::create_dir_all(&empty_bin).unwrap();
-        fs::write(&config, format!("port: 12346\ndatabase_url: \"{CONFIG_DSN}\"\n")).unwrap();
+        fs::write(
+            &config,
+            format!("port: 12346\ndatabase_url: \"{CONFIG_DSN}\"\n"),
+        )
+        .unwrap();
         fs::write(data.join("persistence-worker.wal.jsonl"), b"wal-data").unwrap();
         fs::write(
             data.join("persistence-dead-letter.jsonl"),
@@ -105,7 +109,16 @@ impl Fixture {
         permissions.set_mode(0o755);
         fs::set_permissions(&pg_dump, permissions).unwrap();
 
-        Self { root, config, data, plugins, output, fake_bin, empty_bin, args_log }
+        Self {
+            root,
+            config,
+            data,
+            plugins,
+            output,
+            fake_bin,
+            empty_bin,
+            args_log,
+        }
     }
 
     fn command(&self, path: &Path) -> Command {
@@ -147,7 +160,10 @@ fn assert_failure(output: &Output, needle: &str) {
         String::from_utf8_lossy(&output.stderr),
     );
     let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(stderr.contains(needle), "stderr did not contain {needle:?}: {stderr}");
+    assert!(
+        stderr.contains(needle),
+        "stderr did not contain {needle:?}: {stderr}"
+    );
 }
 
 fn sha256_hex(data: &[u8]) -> String {
@@ -190,7 +206,11 @@ fn backup_create_succeeds_with_fake_pg_dump_and_verify_counts_files() {
             .arg(&fixture.plugins);
         command
     });
-    assert!(output.status.success(), "stderr={}", String::from_utf8_lossy(&output.stderr));
+    assert!(
+        output.status.success(),
+        "stderr={}",
+        String::from_utf8_lossy(&output.stderr)
+    );
     assert!(String::from_utf8_lossy(&output.stdout).contains("Backup created:"));
 
     let backup_dir = fixture.backup_dir();
@@ -217,7 +237,10 @@ fn backup_create_succeeds_with_fake_pg_dump_and_verify_counts_files() {
         "pg_dump output must not be empty"
     );
     let metadata = fs::read_to_string(backup_dir.join("BACKUP.json")).unwrap();
-    assert!(!metadata.contains("secret"), "metadata must not persist the database URL");
+    assert!(
+        !metadata.contains("secret"),
+        "metadata must not persist the database URL"
+    );
 
     let args = fs::read_to_string(&fixture.args_log).unwrap();
     assert!(args.contains("--format=custom"), "{args}");
@@ -231,9 +254,16 @@ fn backup_create_succeeds_with_fake_pg_dump_and_verify_counts_files() {
             .arg(backup_dir.as_os_str());
         command
     });
-    assert!(verify.status.success(), "stderr={}", String::from_utf8_lossy(&verify.stderr));
+    assert!(
+        verify.status.success(),
+        "stderr={}",
+        String::from_utf8_lossy(&verify.stderr)
+    );
     let stdout = String::from_utf8_lossy(&verify.stdout);
-    assert!(stdout.contains("Backup valid: 7 files"), "unexpected verify output: {stdout}");
+    assert!(
+        stdout.contains("Backup valid: 7 files"),
+        "unexpected verify output: {stdout}"
+    );
 }
 
 #[test]
@@ -253,7 +283,11 @@ fn backup_create_uses_environment_dsn_over_config() {
             .arg(&fixture.plugins);
         command
     });
-    assert!(output.status.success(), "stderr={}", String::from_utf8_lossy(&output.stderr));
+    assert!(
+        output.status.success(),
+        "stderr={}",
+        String::from_utf8_lossy(&output.stderr)
+    );
     let args = fs::read_to_string(&fixture.args_log).unwrap();
     assert!(args.contains(ENV_DSN), "{args}");
     assert!(!args.contains(CONFIG_DSN), "{args}");
@@ -371,7 +405,11 @@ fn verify_reports_exact_file_count_for_three_files() {
         .arg(backup.as_os_str())
         .output()
         .unwrap();
-    assert!(output.status.success(), "stderr={}", String::from_utf8_lossy(&output.stderr));
+    assert!(
+        output.status.success(),
+        "stderr={}",
+        String::from_utf8_lossy(&output.stderr)
+    );
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(
         stdout.contains("Backup valid: 3 files"),
@@ -450,7 +488,11 @@ fn restore_dry_run_lists_targets_without_writing() {
         .arg(target_root.join("plugins"))
         .output()
         .unwrap();
-    assert!(output.status.success(), "stderr={}", String::from_utf8_lossy(&output.stderr));
+    assert!(
+        output.status.success(),
+        "stderr={}",
+        String::from_utf8_lossy(&output.stderr)
+    );
     let stdout = String::from_utf8_lossy(&output.stdout);
     for needle in [
         "[overwrite]",
