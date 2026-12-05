@@ -19,6 +19,18 @@ const MAX_AUTH_CACHE_ENTRIES: usize = 4096;
 /// overwrite (ban status/reason, room black/white lists, ...).
 pub(crate) const HOST_EXTENSION_OWNER: &str = "mp";
 
+/// Registry prefix for room fields. The registry uses `room:<key>` keys while
+/// per-room values are stored under the bare `<key>` in `room_data`.
+const ROOM_FIELD_PREFIX: &str = "room:";
+
+fn room_field_registry_key(key: &str) -> String {
+    format!("{ROOM_FIELD_PREFIX}{key}")
+}
+
+fn room_field_data_key(field_key: &str) -> Option<&str> {
+    field_key.strip_prefix(ROOM_FIELD_PREFIX)
+}
+
 /// Who is writing extension data.
 ///
 /// Host internals (ban manager, built-in features) may update reserved
@@ -123,8 +135,9 @@ impl ExtensionDataStore {
         registered_by: &str,
         description: &str,
     ) -> Result<(), String> {
-        // Room fields use the same registry but prefixed
-        let room_key = format!("room:{}", key);
+        // Room fields use the same registry but prefixed. Values are stored
+        // under the bare key; see `room_field_data_key`.
+        let room_key = room_field_registry_key(key);
         self.register_user_field(&room_key, default_value, registered_by, description)
     }
 
@@ -193,7 +206,7 @@ impl ExtensionDataStore {
         key: &str,
         value: String,
     ) -> Result<(), String> {
-        let field_key = format!("room:{}", key);
+        let field_key = room_field_registry_key(key);
         let field = self
             .fields
             .get(&field_key)
@@ -225,8 +238,8 @@ impl ExtensionDataStore {
     pub fn list_registered_room_fields(&self) -> Vec<String> {
         self.fields
             .keys()
-            .filter(|k| k.starts_with("room:"))
-            .map(|k| k.trim_start_matches("room:").to_string())
+            .filter_map(|k| room_field_data_key(k))
+            .map(str::to_string)
             .collect()
     }
 
@@ -295,13 +308,16 @@ impl ExtensionDataStore {
             .collect();
         for key in &keys {
             self.fields.remove(key);
-            // 清理所有用户数据中该字段的值
+            // User fields are stored under their registry key. Room fields
+            // are stored under the bare key in `room_data`, so the registry
+            // prefix must be stripped before removing the value.
             for user_data in self.user_data.values_mut() {
                 user_data.remove(key);
             }
-            // 清理所有房间数据中该字段的值
-            for room_data in self.room_data.values_mut() {
-                room_data.remove(key);
+            if let Some(data_key) = room_field_data_key(key) {
+                for room_data in self.room_data.values_mut() {
+                    room_data.remove(data_key);
+                }
             }
         }
         keys
@@ -848,6 +864,69 @@ mod tests {
         let removed = store.remove_fields_by_plugin("other-plugin");
         assert_eq!(removed.len(), 2);
         assert!(store.fields.contains_key("ban-status"));
+    }
+
+    #[test]
+    fn plugin_unload_removes_room_values_but_keeps_host_room_values() {
+        let mut store = store_with_fields();
+        store
+            .set_room_extra_as(
+                ExtensionWriteOrigin::Plugin("other-plugin"),
+                "room-1",
+                "theme",
+                "dark".to_string(),
+            )
+            .expect("plugin room field is writable");
+        store
+            .set_room_extra("room-1", "blacklist", "[7]".to_string())
+            .expect("host room field is writable");
+
+        let removed = store.remove_fields_by_plugin("other-plugin");
+        assert!(removed.contains(&"room:theme".to_string()), "{removed:?}");
+
+        assert_eq!(
+            store.get_room_extra("room-1", "theme"),
+            None,
+            "unloading a plugin must remove its room values"
+        );
+        assert_eq!(
+            store
+                .get_room_extra("room-1", "blacklist")
+                .map(String::as_str),
+            Some("[7]"),
+            "host room fields must survive plugin unload"
+        );
+        assert!(store.fields.contains_key("room:blacklist"));
+        assert!(!store.fields.contains_key("room:theme"));
+    }
+
+    #[tokio::test]
+    async fn manager_unload_clears_plugin_room_values_but_keeps_host_values() {
+        let manager = ExtensionManager::new_in_memory();
+        manager
+            .register_room_field("theme", "", "other-plugin", "plugin room field")
+            .await
+            .unwrap();
+        manager
+            .register_room_field("blacklist", "[]", HOST_EXTENSION_OWNER, "host ban list")
+            .await
+            .unwrap();
+        manager
+            .set_room_extra_for_plugin("other-plugin", "room-1", "theme", "dark".to_string())
+            .await
+            .expect("plugin room field is writable");
+        manager
+            .set_room_extra("room-1", "blacklist", "[7]".to_string())
+            .await
+            .expect("host room field is writable");
+
+        let removed = manager.remove_fields_by_plugin("other-plugin").await;
+        assert!(removed.contains(&"room:theme".to_string()), "{removed:?}");
+        assert_eq!(manager.get_room_extra("room-1", "theme").await, None);
+        assert_eq!(
+            manager.get_room_extra("room-1", "blacklist").await.as_deref(),
+            Some("[7]")
+        );
     }
 
     #[tokio::test]

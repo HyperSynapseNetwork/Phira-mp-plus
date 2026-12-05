@@ -122,6 +122,26 @@ pub struct PluginMeta {
     pub enabled: bool,
 }
 
+/// A lock-free handle that can interrupt a running guest call.
+///
+/// WASM plugins implement this with a Wasmtime epoch increment. The handle is
+/// intentionally independent from the plugin host mutex: a timed-out call may
+/// still hold that mutex while the timeout path runs.
+#[derive(Clone)]
+pub struct PluginInterruptHandle(Arc<dyn Fn() + Send + Sync>);
+
+impl PluginInterruptHandle {
+    pub fn new(handler: impl Fn() + Send + Sync + 'static) -> Self {
+        Self(Arc::new(handler))
+    }
+
+    /// Request cancellation. Must be safe to call repeatedly and from any
+    /// thread, including while the guest holds the plugin host lock.
+    pub fn interrupt(&self) {
+        (self.0)();
+    }
+}
+
 pub trait PluginHost: Send {
     fn meta(&self) -> &PluginMeta;
     fn meta_mut(&mut self) -> &mut PluginMeta;
@@ -131,6 +151,11 @@ pub trait PluginHost: Send {
     ///
     /// Hosts without timers may keep the default no-op.
     fn abort_timers(&self) {}
+    /// Return a handle that can stop an in-flight guest call at the next safe
+    /// interruption point. Hosts that cannot interrupt return `None`.
+    fn interrupt_handle(&self) -> Option<PluginInterruptHandle> {
+        None
+    }
     fn trigger_event(&mut self, event: &PluginEvent) -> Result<Vec<String>, String>;
     fn call_api(
         &mut self,
@@ -151,6 +176,9 @@ struct PluginSlotInner {
     /// Current number of in-flight executions.
     inflight: AtomicUsize,
     quarantined: AtomicBool,
+    /// Lock-free epoch interrupt captured while the host object is still
+    /// accessible. Timeout handling must not block on the host mutex.
+    interrupt: Option<PluginInterruptHandle>,
 }
 
 /// Plugin API/event calls are serialized behind the host mutex: there is no
@@ -192,12 +220,14 @@ impl Drop for PluginExecutionPermit<'_> {
 impl PluginSlotInner {
     fn new(host: Box<dyn PluginHost>, instance_id: String) -> PluginSlot {
         let meta = host.meta().clone();
+        let interrupt = host.interrupt_handle();
         Arc::new(Self {
             host: Mutex::new(host),
             meta_cache: StdRwLock::new(meta),
             instance_id,
             inflight: AtomicUsize::new(0),
             quarantined: AtomicBool::new(false),
+            interrupt,
         })
     }
 
@@ -251,6 +281,12 @@ impl PluginSlotInner {
 
     fn quarantine(&self) {
         self.quarantined.store(true, Ordering::Release);
+        // A quarantined plugin must stop executing, not merely reject new
+        // calls. WASM hosts translate this into an epoch increment so the
+        // guest traps at its next epoch check.
+        if let Some(interrupt) = &self.interrupt {
+            interrupt.interrupt();
+        }
     }
 
     fn clear_quarantine(&self) {
@@ -288,6 +324,54 @@ impl PluginSlotInner {
     }
 }
 
+/// One-shot interruption gate used while a plugin is still initializing and
+/// therefore has no `PluginSlotInner` yet.
+#[cfg(feature = "plugin-system")]
+#[derive(Clone, Default)]
+struct InitInterruptGate {
+    inner: Arc<InitInterruptInner>,
+}
+
+#[cfg(feature = "plugin-system")]
+#[derive(Default)]
+struct InitInterruptInner {
+    handle: StdRwLock<Option<PluginInterruptHandle>>,
+    interrupted: AtomicBool,
+}
+
+#[cfg(feature = "plugin-system")]
+impl InitInterruptGate {
+    fn attach(&self, handle: PluginInterruptHandle) {
+        *self
+            .inner
+            .handle
+            .write()
+            .unwrap_or_else(|e| e.into_inner()) = Some(handle);
+    }
+
+    fn interrupt(&self) {
+        self.inner.interrupted.store(true, Ordering::Release);
+        if let Some(handle) = self
+            .inner
+            .handle
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+        {
+            handle.interrupt();
+        }
+    }
+
+    fn was_interrupted(&self) -> bool {
+        self.inner.interrupted.load(Ordering::Acquire)
+    }
+
+    fn handle(&self) -> PluginInterruptHandle {
+        let gate = self.clone();
+        PluginInterruptHandle::new(move || gate.interrupt())
+    }
+}
+
 #[cfg(feature = "plugin-system")]
 pub mod wasm {
     use super::*;
@@ -299,6 +383,9 @@ pub mod wasm {
         runtime: WasmRuntimeConfig,
         instance_id: String,
         component_instance: Option<wasm_host::WitPluginComponent>,
+        /// Kept across instance recreation so a timeout can interrupt the
+        /// guest engine while the component is still being initialized.
+        init_interrupt: InitInterruptGate,
     }
 
     impl WasmPlugin {
@@ -320,6 +407,7 @@ pub mod wasm {
                 runtime,
                 instance_id,
                 component_instance: None,
+                init_interrupt: InitInterruptGate::default(),
             }
         }
     }
@@ -339,6 +427,16 @@ pub mod wasm {
                 self.runtime.clone(),
                 self.instance_id.clone(),
             )?;
+            // Arm the gate before guest code runs. If the loader deadline
+            // already fired while the component was being compiled, do not
+            // start guest execution at all.
+            self.init_interrupt.attach(component.interrupt_handle());
+            if self.init_interrupt.was_interrupted() {
+                return Err(format!(
+                    "plugin init exceeded {} ms",
+                    self.runtime.init_timeout_ms
+                ));
+            }
             component.call_init()?;
             self.meta.info = component.info.clone();
             self.component_instance = Some(component);
@@ -375,6 +473,12 @@ pub mod wasm {
             if let Some(component) = self.component_instance.as_ref() {
                 component.abort_timers();
             }
+        }
+
+        fn interrupt_handle(&self) -> Option<PluginInterruptHandle> {
+            // The gate stays valid across `recreate_instance`; the component
+            // engine is attached before `init()` starts guest code.
+            Some(self.init_interrupt.handle())
         }
 
         fn trigger_event(&mut self, event: &PluginEvent) -> Result<Vec<String>, String> {
@@ -801,6 +905,7 @@ impl PluginManager {
             ));
             let init_timeout =
                 std::time::Duration::from_millis(self.runtime.init_timeout_ms.max(1));
+            let init_interrupt = plugin.interrupt_handle();
             let plugin = match tokio::time::timeout(
                 init_timeout,
                 tokio::task::spawn_blocking(move || {
@@ -820,6 +925,12 @@ impl PluginManager {
                     return Err(format!("plugin loader task failed: {error}"));
                 }
                 Err(_) => {
+                    // The blocking task cannot be aborted, so make the guest
+                    // trap at its next epoch check as soon as it starts (or
+                    // immediately, if it is already executing guest code).
+                    if let Some(interrupt) = init_interrupt {
+                        interrupt.interrupt();
+                    }
                     self.wasm_services.remove_capabilities(&instance_id);
                     return Err(format!(
                         "plugin init exceeded {} ms",
@@ -985,7 +1096,7 @@ impl PluginManager {
         let timeout = std::time::Duration::from_millis(self.runtime.call_timeout_ms.max(1));
         let call_slot = Arc::clone(&slot);
         let execution_timeout = timeout;
-        let task = tokio::task::spawn_blocking(move || {
+        let mut task = tokio::task::spawn_blocking(move || {
             let execution_deadline = std::time::Instant::now() + execution_timeout;
             let _execution = call_slot
                 .wait_for_execution_until(execution_deadline)
@@ -1000,11 +1111,19 @@ impl PluginManager {
                 .unwrap_or_else(|e| e.into_inner())
                 .call_api(&method, &args)
         });
-        match tokio::time::timeout(timeout, task).await {
+        match tokio::time::timeout(timeout, &mut task).await {
             Ok(Ok(result)) => result,
             Ok(Err(error)) => Err(format!("plugin API task failed: {error}")),
             Err(_) => {
+                // `spawn_blocking` cannot be aborted. `quarantine` increments
+                // the Wasmtime epoch, which makes the guest trap at its next
+                // epoch check instead of continuing to mutate state.
                 slot.quarantine();
+                // Give the guest a bounded window to observe the interrupt so
+                // a caller that sees the timeout error cannot race a write
+                // that is still about to happen.
+                let _ =
+                    tokio::time::timeout(std::time::Duration::from_millis(500), &mut task).await;
                 Err(format!(
                     "plugin API exceeded {} ms and the plugin was quarantined",
                     self.runtime.call_timeout_ms
@@ -1337,4 +1456,152 @@ impl Clone for CliCommand {
 pub struct PluginEventResult {
     pub plugin_name: String,
     pub responses: Vec<String>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicBool, AtomicUsize};
+
+    /// Host double that blocks in guest-code position until its interrupt
+    /// handle is fired. It lets the manager timeout path be tested without a
+    /// real component or network access.
+    struct BlockingHost {
+        meta: PluginMeta,
+        cancelled: Arc<AtomicBool>,
+        calls: Arc<AtomicUsize>,
+        finished: Arc<AtomicBool>,
+    }
+
+    impl BlockingHost {
+        fn block_until_interrupted(&self) {
+            while !self.cancelled.load(Ordering::Acquire) {
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+            self.finished.store(true, Ordering::Release);
+        }
+    }
+
+    impl PluginHost for BlockingHost {
+        fn meta(&self) -> &PluginMeta {
+            &self.meta
+        }
+        fn meta_mut(&mut self) -> &mut PluginMeta {
+            &mut self.meta
+        }
+        fn init(&mut self) -> Result<(), String> {
+            Ok(())
+        }
+        fn cleanup(&mut self) {}
+        fn interrupt_handle(&self) -> Option<PluginInterruptHandle> {
+            let cancelled = Arc::clone(&self.cancelled);
+            Some(PluginInterruptHandle::new(move || {
+                cancelled.store(true, Ordering::Release);
+            }))
+        }
+        fn trigger_event(&mut self, _event: &PluginEvent) -> Result<Vec<String>, String> {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            self.block_until_interrupted();
+            Ok(Vec::new())
+        }
+        fn call_api(
+            &mut self,
+            _method: &str,
+            _args: &[serde_json::Value],
+        ) -> Result<serde_json::Value, String> {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            self.block_until_interrupted();
+            Err("interrupted by timeout".to_string())
+        }
+    }
+
+    fn blocking_slot(
+        cancelled: &Arc<AtomicBool>,
+        calls: &Arc<AtomicUsize>,
+        finished: &Arc<AtomicBool>,
+    ) -> PluginSlot {
+        let meta = PluginMeta {
+            info: PluginInfo::new("blocking", "0.1.0", "test", "blocking host"),
+            path: "blocking.wasm".to_string(),
+            state: PluginState::Enabled,
+            enabled: true,
+        };
+        PluginSlotInner::new(
+            Box::new(BlockingHost {
+                meta,
+                cancelled: Arc::clone(cancelled),
+                calls: Arc::clone(calls),
+                finished: Arc::clone(finished),
+            }),
+            "blocking@1".to_string(),
+        )
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn api_timeout_interrupts_guest_and_blocks_later_calls() {
+        let runtime = WasmRuntimeConfig {
+            call_timeout_ms: 50,
+            ..WasmRuntimeConfig::default()
+        };
+        let manager = PluginManager::new(
+            "",
+            Arc::new(crate::extensions::ExtensionManager::new_in_memory()),
+            runtime,
+        );
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let calls = Arc::new(AtomicUsize::new(0));
+        let finished = Arc::new(AtomicBool::new(false));
+        let slot = blocking_slot(&cancelled, &calls, &finished);
+        manager.plugins.write().await.push(Arc::clone(&slot));
+
+        let error = manager
+            .call_plugin_api("blocking", "slow", Vec::new())
+            .await
+            .expect_err("blocked call must hit the timeout");
+        assert!(error.contains("exceeded"), "{error}");
+        assert!(
+            cancelled.load(Ordering::Acquire),
+            "timeout must interrupt the running guest"
+        );
+
+        for _ in 0..100 {
+            if finished.load(Ordering::Acquire) {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        assert!(
+            finished.load(Ordering::Acquire),
+            "interrupted call must leave the guest promptly"
+        );
+        assert!(slot.is_quarantined());
+
+        let calls_after_timeout = calls.load(Ordering::SeqCst);
+        assert_eq!(calls_after_timeout, 1);
+
+        let error = manager
+            .call_plugin_api("blocking", "slow", Vec::new())
+            .await
+            .expect_err("a quarantined plugin must reject new calls");
+        assert!(error.contains("Quarantined"), "{error}");
+        assert_eq!(
+            calls.load(Ordering::SeqCst),
+            calls_after_timeout,
+            "quarantined plugin must not execute another call"
+        );
+
+        let results = manager
+            .trigger(&PluginEvent::UserConnect {
+                user_id: 1,
+                user_name: "test".to_string(),
+                user_ip: "127.0.0.1".to_string(),
+            })
+            .await;
+        assert!(results.is_empty());
+        assert_eq!(
+            calls.load(Ordering::SeqCst),
+            calls_after_timeout,
+            "quarantined plugin must not receive later events"
+        );
+    }
 }
