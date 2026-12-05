@@ -52,7 +52,7 @@ libc = "0.2"
 tikv-jemallocator = "0.6"
 
 [features]
-default = ["postgres", "wit-bindgen"]
+default = ["postgres", "wit-bindgen", "sentry"]
 sentry = ["dep:sentry"]
 plugin-system = ["dep:wasmtime"]
 # WIT/component-model bindgen.  JSON bridge removed (MIGRATION_PHASE=2),
