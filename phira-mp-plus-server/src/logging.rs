@@ -229,8 +229,20 @@ const SENSITIVE_REDACTIONS: &[SecretPattern] = &[
         replacement: "token=[REDACTED]",
         line_value: false,
     },
+    // JSON-escaped `token=` (`token\u003d`). Some JSON encoders escape `=` this
+    // way, so the plain pattern above would miss the secret entirely.
+    SecretPattern {
+        key: "token\\u003d",
+        replacement: "token=[REDACTED]",
+        line_value: false,
+    },
     SecretPattern {
         key: "password=",
+        replacement: "password=[REDACTED]",
+        line_value: false,
+    },
+    SecretPattern {
+        key: "password\\u003d",
         replacement: "password=[REDACTED]",
         line_value: false,
     },
@@ -258,6 +270,19 @@ const SENSITIVE_REDACTIONS: &[SecretPattern] = &[
     SecretPattern {
         key: "x-phira-token:",
         replacement: "x-phira-token: [REDACTED]",
+        line_value: true,
+    },
+    // JSON-escaped `authorization:` / `token:` (`authorization\u003a`,
+    // `x-phira-token\u003a`). Keep this after the plain header patterns; the
+    // cursor still picks the earliest match, but the order documents intent.
+    SecretPattern {
+        key: "authorization\\u003a",
+        replacement: "authorization: [REDACTED]",
+        line_value: true,
+    },
+    SecretPattern {
+        key: "token\\u003a",
+        replacement: "token: [REDACTED]",
         line_value: true,
     },
     // Bare scheme token
@@ -623,7 +648,7 @@ pub struct LogGuard {
 /// newer sentry-tracing releases in favour of the split span/log layers, but
 /// the pinned 0.49 line only ships this entry point; keep the narrow allow
 /// instead of silently dropping the integration.
-#[cfg(feature = "sentry")]
+#[cfg(all(feature = "sentry", debug_assertions))]
 #[allow(deprecated)]
 fn sentry_tracing_layer() -> sentry::integrations::tracing::SentryLayer<tracing_subscriber::Registry>
 {
@@ -644,30 +669,34 @@ pub fn init(
     // Initialise Sentry BEFORE the subscriber so its tracing layer is part of
     // the registry it will observe; the previous order installed logging first
     // and the integration never saw the emitted events.
-    #[cfg(feature = "sentry")]
-    let (sentry_guard, sentry_layer) = {
-        let configured = std::env::var("SENTRY_DSN")
-            .ok()
-            .map(|value| value.trim().to_string())
-            .filter(|value| !value.is_empty())
-            .or_else(|| {
-                sentry_dsn
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|value| !value.is_empty())
-                    .map(str::to_string)
-            });
-        match configured {
-            Some(dsn) => {
-                let mut opts = sentry::ClientOptions::default();
-                opts.release = sentry::release_name!();
-                // Never ship user identifiers/IPs by default.
-                opts.send_default_pii = false;
-                let guard = sentry::init((dsn, opts));
-                (Some(guard), Some(sentry_tracing_layer()))
-            }
-            None => (None, None),
+    //
+    // Sentry is debug-build-only. The caller (`main`) has already applied the
+    // DSN/consent/TTY gate; release builds skip this block at compile time even
+    // when the `sentry` feature is enabled, so no network side effects exist.
+    #[cfg(all(feature = "sentry", debug_assertions))]
+    let (sentry_guard, sentry_layer) = match sentry_dsn {
+        Some(dsn) => {
+            let mut opts = sentry::ClientOptions::default();
+            // The six-axis `server` version is the authoritative release name.
+            opts.release = Some(std::borrow::Cow::Owned(
+                crate::version_info::server_version(),
+            ));
+            // Sentry only runs in debug builds, so this is always `debug`.
+            opts.environment = Some(std::borrow::Cow::Borrowed("debug"));
+            // Never ship user identifiers/IPs by default.
+            opts.send_default_pii = false;
+            let guard = sentry::init((dsn, opts));
+            (Some(guard), Some(sentry_tracing_layer()))
         }
+        None => (None, None),
+    };
+    #[cfg(all(feature = "sentry", not(debug_assertions)))]
+    let (sentry_guard, sentry_layer): (
+        Option<sentry::ClientInitGuard>,
+        Option<sentry::integrations::tracing::SentryLayer<tracing_subscriber::Registry>>,
+    ) = {
+        let _ = sentry_dsn;
+        (None, None)
     };
     #[cfg(not(feature = "sentry"))]
     let sentry_layer: Option<tracing_subscriber::layer::Identity> = {
@@ -851,6 +880,45 @@ mod redaction_tests {
         let redacted = super::redact_line(query);
         assert!(redacted.contains("token=[REDACTED]&x=1"));
         serde_json::from_str::<serde_json::Value>(&redacted).expect("valid JSON after redaction");
+    }
+
+    #[test]
+    fn json_escaped_equals_key_is_redacted() {
+        // Negative control: raw JSON encodes `=` as `\u003d`, which the plain
+        // `token=` pattern does not match. Without the escaped pattern the
+        // secret below leaked verbatim.
+        let line =
+            r#"{"level":"INFO","fields":{"message":"token\u003dabc123&next\u003d1"},"target":"x"}"#;
+        let redacted = super::redact_line(line);
+        assert!(!redacted.contains("abc123"), "{redacted}");
+        assert!(redacted.contains("token=[REDACTED]"), "{redacted}");
+        serde_json::from_str::<serde_json::Value>(&redacted).expect("valid JSON after redaction");
+    }
+
+    #[test]
+    fn json_escaped_colon_header_is_redacted() {
+        // `authorization\u003a` is the JSON-escaped form of `authorization:`.
+        let line = r#"{"level":"INFO","fields":{"message":"authorization\u003a Bearer abc.def"},"target":"x"}"#;
+        let redacted = super::redact_line(line);
+        assert!(!redacted.contains("abc.def"), "{redacted}");
+        assert!(redacted.contains("authorization: [REDACTED]"), "{redacted}");
+        serde_json::from_str::<serde_json::Value>(&redacted).expect("valid JSON after redaction");
+
+        let token =
+            r#"{"level":"INFO","fields":{"message":"x-phira-token\u003a qqq"},"target":"x"}"#;
+        let redacted = super::redact_line(token);
+        assert!(!redacted.contains("qqq"), "{redacted}");
+        assert!(redacted.contains("token: [REDACTED]"), "{redacted}");
+        serde_json::from_str::<serde_json::Value>(&redacted).expect("valid JSON after redaction");
+    }
+
+    #[test]
+    fn escaped_patterns_stay_bounded_and_idempotent() {
+        let input = r"token\u003dsecret ".repeat(1000);
+        let output = redact_sensitive(&input);
+        assert!(output.len() < input.len() + 16 * 1000);
+        assert!(!output.contains("secret"));
+        assert_eq!(redact_sensitive(&output), output);
     }
 
     #[test]
