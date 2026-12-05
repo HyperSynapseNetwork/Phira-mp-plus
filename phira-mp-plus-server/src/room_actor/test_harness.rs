@@ -323,6 +323,7 @@ pub enum TestRoomCommand {
     CancelReady { user_id: i32 },
     EnterReadyPhase,
     StartRoom,
+    CancelStart,
     HostStart { user_id: i32 },
     SetTournament { tournament: bool },
     KickUser { target_id: i32 },
@@ -527,6 +528,10 @@ impl RoomHarness {
                 reply: reply_sender(),
             },
             TestRoomCommand::StartRoom => RoomActorCommand::StartRoom {
+                room_id,
+                reply: reply_sender(),
+            },
+            TestRoomCommand::CancelStart => RoomActorCommand::CancelStart {
                 room_id,
                 reply: reply_sender(),
             },
