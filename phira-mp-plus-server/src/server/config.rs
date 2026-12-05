@@ -1262,11 +1262,16 @@ mod tests {
 
     #[test]
     fn shutdown_budget_must_stay_below_the_external_stop_timeout() {
-        let default = PlusConfig::default();
+        let database_url = "postgres://pmp:pmp@localhost/pmp".to_string();
+        let default = PlusConfig {
+            database_url: database_url.clone(),
+            ..Default::default()
+        };
         assert_eq!(default.graceful_shutdown_timeout_secs, 20);
         assert!(default.validate().is_ok());
         assert!(PlusConfig {
             graceful_shutdown_timeout_secs: 20,
+            database_url: database_url.clone(),
             ..Default::default()
         }
         .validate()
@@ -1275,6 +1280,7 @@ mod tests {
         for too_long in [21, 30, 300] {
             let error = PlusConfig {
                 graceful_shutdown_timeout_secs: too_long,
+                database_url: database_url.clone(),
                 ..Default::default()
             }
             .validate()
