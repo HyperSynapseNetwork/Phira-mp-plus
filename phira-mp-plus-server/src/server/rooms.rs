@@ -202,6 +202,13 @@ impl PlusServerState {
         if control.host_id.is_some() {
             return control.host_id == Some(user.id);
         }
+        if control.system_host {
+            // An explicit system-host setting (admin `room host <id> ?`) is
+            // respected by non-join paths. Normal joins do not take this
+            // branch: AddUser promotes the first ordinary player and clears
+            // system_host before join_room reads the snapshot.
+            return false;
+        }
         if !announce {
             // The actor AddUser promotes the first ordinary player in a
             // hostless room without broadcasting. Never call set_host here —
