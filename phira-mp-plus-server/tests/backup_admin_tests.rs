@@ -462,20 +462,22 @@ fn backup_create_fails_when_pg_dump_writes_an_empty_dump() {
 }
 
 #[test]
-fn backup_create_fails_when_required_extensions_are_missing() {
-    let fixture = Fixture::new("missing-extensions");
-    fs::remove_file(fixture.data.join("extensions.json")).unwrap();
+fn backup_create_fails_when_a_configured_extensions_path_is_missing() {
+    let fixture = Fixture::new("configured-missing-extensions");
+    fs::write(
+        &fixture.config,
+        format!(
+            "port: 12346\ndatabase_url: \"{CONFIG_DSN}\"\nextensions_file: data/configured-but-missing.json\n"
+        ),
+    )
+    .unwrap();
     let output = run({
         let mut command = fixture.command(&fixture.fake_bin);
         command
             .args(["backup", "create"])
             .arg(&fixture.output)
             .arg("--config")
-            .arg(&fixture.config)
-            .arg("--data-dir")
-            .arg(&fixture.data)
-            .arg("--plugins-dir")
-            .arg(&fixture.plugins);
+            .arg(&fixture.config);
         command
     });
     assert_failure(&output, "extensions data");
