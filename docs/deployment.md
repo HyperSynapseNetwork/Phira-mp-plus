@@ -519,12 +519,14 @@ WAL 提供本地节点持久性，不是复制。它无法在宿主机文件系�
 pmp-admin backup create /path/to/backup/dir
 ```
 
-备份内容：
+备份内容（必需项缺失时备份失败）：
 - `server_config.yml`
-- `data/persistence-worker.wal.jsonl`、`data/persistence-dead-letter.jsonl`、`data/extensions.json`（存在时）
-- `MANIFEST.sha256`（SHA-256 校验清单）
+- `data/persistence-worker.wal.jsonl`、`data/persistence-dead-letter.jsonl`、`data/extensions.json`
+- `plugins/`
+- `postgres.dump`（`pg_dump --format=custom --no-owner`）
+- `BACKUP.json`、`MANIFEST.sha256`
 
-备份是本地文件副本，不包含 PostgreSQL 逻辑 dump，也不包含 `plugins/`；数据库和插件目录需另行备份。
+`backup create` 要求 PATH 中有 `pg_dump`；Docker 镜像已包含 `postgresql-client`。
 
 #### 验证备份
 
@@ -534,9 +536,13 @@ pmp-admin backup verify /path/to/backup/dir
 
 #### 恢复
 
-手动将备份文件解压到目标目录，重启 PMP。
+当前仅支持 `--dry-run`：
 
-> 注意：当前备份不含自动恢复机制。需确保目标目录配置与备份时一致。
+```bash
+pmp-admin restore --dry-run /path/to/backup/dir
+```
+
+该命令只列出将恢复的文件和将被覆盖的目标，不写入。完整恢复需手动解包文件并导入 `postgres.dump`。
 
 ### 启动恢复
 
@@ -638,7 +644,7 @@ cp phira-mp-plus-server.bak /usr/local/bin/
 systemctl restart pmp
 
 # 2. 如需恢复数据
-手动将备份解压回目标目录后重启 PMP（pmp-admin 仅提供 `backup create` / `backup verify`）
+手动将备份解压回目标目录后重启 PMP（pmp-admin 提供 `backup create` / `backup verify` 与 `restore --dry-run`）
 ```
 
 #### 迁移注意事项

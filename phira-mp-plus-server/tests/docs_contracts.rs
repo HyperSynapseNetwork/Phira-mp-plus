@@ -464,6 +464,30 @@ fn api_overview_matches_wit_interface_counts() {
 }
 
 #[test]
+fn backup_docs_list_required_artifacts_and_dry_run_restore() {
+    let content = read_doc_required("deployment.md");
+    for artifact in [
+        "server_config.yml",
+        "persistence-worker.wal.jsonl",
+        "persistence-dead-letter.jsonl",
+        "extensions.json",
+        "plugins/",
+        "postgres.dump",
+        "pg_dump",
+        "restore --dry-run",
+    ] {
+        assert!(
+            content.contains(artifact),
+            "deployment.md backup section missing '{artifact}'"
+        );
+    }
+    assert!(
+        !content.contains("不包含 PostgreSQL 逻辑 dump"),
+        "deployment.md must not claim the backup omits the PostgreSQL dump"
+    );
+}
+
+#[test]
 fn config_schema_drops_invented_fields() {
     let schema =
         std::fs::read_to_string(workspace_root().join("docs/operations/config-schema.json"))
