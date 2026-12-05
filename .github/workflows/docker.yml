@@ -20,9 +20,47 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_DB: phira_mp_plus
+          POSTGRES_USER: pmp
+          POSTGRES_PASSWORD: pmp
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U pmp -d phira_mp_plus"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - name: Build image
         run: docker build -t phira-mp-plus:ci .
       - name: Inspect image
         run: docker image inspect phira-mp-plus:ci >/dev/null
+      - name: Smoke run with PostgreSQL
+        run: |
+          set -euo pipefail
+          cat > ci-server-config.yml <<'YAML'
+          port: 12346
+          http_port: 12347
+          http_bind_address: 0.0.0.0
+          database_url: "postgres://pmp:pmp@host.docker.internal:5432/phira_mp_plus"
+          cli_enabled: false
+          YAML
+          docker run -d --name pmp-ci             --add-host=host.docker.internal:host-gateway             -p 12346:12346 -p 12347:12347             -v "$PWD/ci-server-config.yml:/etc/pmp/server_config.yml:ro"             phira-mp-plus:ci
+          for attempt in $(seq 1 60); do
+            if curl -fsS http://127.0.0.1:12347/health/live >/dev/null               && curl -fsS http://127.0.0.1:12347/health/ready >/dev/null; then
+              echo "container is live and ready"
+              exit 0
+            fi
+            sleep 2
+          done
+          docker logs pmp-ci || true
+          echo "::error::container did not become ready within 120s"
+          exit 1
+      - name: Stop container
+        if: always()
+        run: docker rm -f pmp-ci || true
