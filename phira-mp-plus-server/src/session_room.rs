@@ -309,7 +309,7 @@ pub async fn create_room(
         Some(Arc::clone(&user.server.plugin_manager)),
         Arc::downgrade(&user.server),
         max_users,
-        Some(Arc::clone(&user.server.round_store)),
+        Some(Arc::clone(&user.server.round_store) as Arc<dyn crate::round_store::RoundStoreBackend>),
         Some(user.id),
         user.server.config.play_history_cache_size,
         user.server.config.chat_history_limit,

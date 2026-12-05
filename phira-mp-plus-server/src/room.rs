@@ -210,7 +210,7 @@ pub struct Room {
     /// 历史游玩记录（不持久化，房间解散即清除）
     pub play_history: crate::play_history::PlayHistoryStore,
     /// 轮次数据持久化存储。
-    pub round_store: Option<Arc<crate::round_store::RoundStore>>,
+    pub round_store: Option<Arc<dyn crate::round_store::RoundStoreBackend>>,
 
     /// 房间创建时间戳（Unix 毫秒）
     pub created_at: i64,
@@ -245,7 +245,7 @@ impl Room {
         plugin_manager: Option<Arc<PluginManager>>,
         server: Weak<crate::server::PlusServerState>,
         max_users: usize,
-        round_store: Option<Arc<crate::round_store::RoundStore>>,
+        round_store: Option<Arc<dyn crate::round_store::RoundStoreBackend>>,
         creator_id: Option<i32>,
         play_history_cap: usize,
         chat_history_cap: usize,
@@ -277,7 +277,7 @@ impl Room {
         plugin_manager: Option<Arc<PluginManager>>,
         server: Weak<crate::server::PlusServerState>,
         max_users: usize,
-        round_store: Option<Arc<crate::round_store::RoundStore>>,
+        round_store: Option<Arc<dyn crate::round_store::RoundStoreBackend>>,
         play_history_cap: usize,
         chat_history_cap: usize,
     ) -> Self {
