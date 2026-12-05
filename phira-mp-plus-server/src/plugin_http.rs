@@ -4,6 +4,7 @@ mod router;
 mod sse;
 mod websocket;
 
+use crate::persistence::PersistenceHealth;
 use crate::plugin::PluginManager;
 use crate::server::PlusServerState;
 use axum::{
@@ -22,7 +23,7 @@ use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::convert::Infallible;
 use std::sync::{Arc, Mutex as StdMutex, RwLock as StdRwLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tokio::sync::{broadcast, RwLock};
 use tokio_stream::wrappers::errors::BroadcastStreamRecvError;
 use tokio_stream::wrappers::BroadcastStream;
@@ -220,6 +221,7 @@ impl PluginHttpServer {
             server_state: Arc::clone(&server),
             ws_gate: Arc::new(tokio::sync::Semaphore::new(64)),
             sse_gate: Arc::new(tokio::sync::Semaphore::new(128)),
+            readiness_cache: ReadinessProbeCache::default(),
         });
 
         // Build Router<()> with all routes. Health endpoints are registered
@@ -426,6 +428,77 @@ pub(super) struct HttpAppState {
     ws_gate: Arc<tokio::sync::Semaphore>,
     /// Bounds concurrent SSE streams.
     sse_gate: Arc<tokio::sync::Semaphore>,
+    /// Short-TTL cache for the PostgreSQL dependency probe. Only
+    /// `/health/ready` reads it; business queries never do.
+    readiness_cache: ReadinessProbeCache,
+}
+
+/// Maximum wait for the PostgreSQL readiness probe before reporting not-ready.
+const READINESS_PG_PROBE_TIMEOUT: Duration = Duration::from_millis(750);
+/// How long a PostgreSQL readiness result is reused. This bounds both probe
+/// load on the pool and the delay before a recovered database looks ready.
+const READINESS_PG_CACHE_TTL: Duration = Duration::from_secs(1);
+
+#[derive(Debug, Clone, Copy)]
+struct PostgresProbeResult {
+    checked_at: Instant,
+    healthy: bool,
+}
+
+/// Serialized probe cache: concurrent readiness checks share one in-flight
+/// probe and reuse its result for the TTL instead of each hitting PostgreSQL.
+#[derive(Debug, Default)]
+struct ReadinessProbeCache {
+    postgres: tokio::sync::Mutex<Option<PostgresProbeResult>>,
+}
+
+/// Whether a probe result may still be reused at `now`.
+fn cache_is_fresh(checked_at: Instant, now: Instant, ttl: Duration) -> bool {
+    now.saturating_duration_since(checked_at) < ttl
+}
+
+impl ReadinessProbeCache {
+    /// Return a cached result when it is younger than `ttl`, otherwise run the
+    /// probe once and cache its outcome (success or failure).
+    async fn postgres_ready<F, Fut>(&self, ttl: Duration, probe: F) -> bool
+    where
+        F: FnOnce() -> Fut,
+        Fut: std::future::Future<Output = bool>,
+    {
+        let mut cached = self.postgres.lock().await;
+        let now = Instant::now();
+        if let Some(result) = *cached {
+            if cache_is_fresh(result.checked_at, now, ttl) {
+                return result.healthy;
+            }
+        }
+        let healthy = probe().await;
+        *cached = Some(PostgresProbeResult {
+            checked_at: Instant::now(),
+            healthy,
+        });
+        healthy
+    }
+}
+
+impl HttpAppState {
+    /// Readiness-only PostgreSQL check with a short TTL.
+    async fn postgres_ready(&self) -> bool {
+        let db_manager = &self.server_state.db_manager;
+        self.readiness_cache
+            .postgres_ready(READINESS_PG_CACHE_TTL, || async {
+                let crate::db::DbManager::Pg(pool) = db_manager;
+                matches!(
+                    tokio::time::timeout(
+                        READINESS_PG_PROBE_TIMEOUT,
+                        sqlx::query_scalar::<_, i32>("select 1").fetch_one(pool),
+                    )
+                    .await,
+                    Ok(Ok(_))
+                )
+            })
+            .await
+    }
 }
 
 /// CORS is restricted to explicitly configured origins; an empty list keeps the
@@ -451,30 +524,23 @@ async fn health_live() -> Response {
 
 /// GET /health/ready — true readiness check with dependency verification.
 async fn health_ready(Extension(state): Extension<Arc<HttpAppState>>) -> Response {
-    let mut issues: Vec<String> = Vec::new();
-
-    // Check Supervisor not degraded
-    if crate::supervisor_actor::is_degraded() {
-        issues.push("supervisor is degraded".to_string());
-    }
-    if state
+    let shutting_down = state
         .server_state
         .shutting_down
-        .load(std::sync::atomic::Ordering::Acquire)
-    {
-        issues.push("server is shutting down".to_string());
-    }
-    // A short PostgreSQL probe: readiness must fail when the authoritative
-    // store is unreachable, not just when the supervisor reports problems.
-    let crate::db::DbManager::Pg(pool) = &state.server_state.db_manager;
-    let probe = tokio::time::timeout(
-        std::time::Duration::from_millis(750),
-        sqlx::query_scalar::<_, i32>("select 1").fetch_one(pool),
-    )
-    .await;
-    if !matches!(probe, Ok(Ok(_))) {
-        issues.push("postgres is unavailable".to_string());
-    }
+        .load(std::sync::atomic::Ordering::Acquire);
+    // Skip the database probe during shutdown: readiness is already failing and
+    // the pool should not be touched while the process drains.
+    let postgres_ready = if shutting_down {
+        None
+    } else {
+        Some(state.postgres_ready().await)
+    };
+    let issues = readiness_issues(
+        crate::supervisor_actor::is_degraded(),
+        shutting_down,
+        &state.server_state.persistence_worker.health(),
+        postgres_ready,
+    );
 
     if issues.is_empty() {
         (StatusCode::OK, Json(serde_json::json!({"status": "ready"}))).into_response()
@@ -488,6 +554,56 @@ async fn health_ready(Extension(state): Extension<Arc<HttpAppState>>) -> Respons
         )
             .into_response()
     }
+}
+
+/// Combine dependency state into the readiness issue list.
+///
+/// `postgres_ready` is `None` when the probe was intentionally skipped (for
+/// example during shutdown); `Some(false)` adds a PostgreSQL issue.
+fn readiness_issues(
+    supervisor_degraded: bool,
+    shutting_down: bool,
+    persistence: &PersistenceHealth,
+    postgres_ready: Option<bool>,
+) -> Vec<String> {
+    let mut issues: Vec<String> = Vec::new();
+
+    if supervisor_degraded {
+        issues.push("supervisor is degraded".to_string());
+    }
+    if shutting_down {
+        issues.push("server is shutting down".to_string());
+    }
+    if persistence.degraded {
+        issues.push("persistence worker is degraded".to_string());
+    }
+    if persistence.wal_fatal {
+        issues.push("persistence WAL is in a fatal state".to_string());
+    } else if persistence.wal_degraded {
+        let reasons = if persistence.wal_degraded_reasons.is_empty() {
+            "unknown".to_string()
+        } else {
+            persistence.wal_degraded_reasons.join(", ")
+        };
+        issues.push(format!("persistence WAL is degraded ({reasons})"));
+    }
+    if !persistence.replay_drained {
+        issues.push("persistence WAL replay has not drained".to_string());
+    }
+    if persistence.closed {
+        issues.push("persistence worker is closed".to_string());
+    }
+    if persistence.pending_acks > persistence.pending_acks_limit {
+        issues.push(format!(
+            "persistence ACK backlog is {} (limit {})",
+            persistence.pending_acks, persistence.pending_acks_limit
+        ));
+    }
+    if postgres_ready == Some(false) {
+        issues.push("postgres is unavailable".to_string());
+    }
+
+    issues
 }
 
 /// Loopback-only Prometheus metrics. The HTTP server binds loopback by
@@ -1044,6 +1160,143 @@ mod tests {
                 .unwrap()
                 .resolve(&Method::POST, &uri)
                 .is_none());
+        });
+    }
+
+    fn ready_persistence() -> PersistenceHealth {
+        PersistenceHealth {
+            degraded: false,
+            wal_degraded: false,
+            wal_fatal: false,
+            wal_degraded_reasons: Vec::new(),
+            pending_acks: 0,
+            pending_acks_limit: 1024,
+            replay_drained: true,
+            closed: false,
+        }
+    }
+
+    #[test]
+    fn readiness_accepts_healthy_dependencies() {
+        assert!(readiness_issues(false, false, &ready_persistence(), Some(true)).is_empty());
+    }
+
+    #[test]
+    fn readiness_reports_persistence_degradation_and_ack_backlog() {
+        let mut health = ready_persistence();
+        health.degraded = true;
+        health.wal_degraded = true;
+        health.wal_degraded_reasons = vec!["ack"];
+        health.pending_acks = 1025;
+
+        let issues = readiness_issues(false, false, &health, Some(true));
+        assert!(issues.iter().any(|issue| issue.contains("worker is degraded")));
+        assert!(issues
+            .iter()
+            .any(|issue| issue.contains("WAL is degraded (ack)")));
+        assert!(issues
+            .iter()
+            .any(|issue| issue.contains("ACK backlog is 1025 (limit 1024)")));
+    }
+
+    #[test]
+    fn readiness_ack_threshold_is_exclusive() {
+        let mut health = ready_persistence();
+        health.pending_acks = health.pending_acks_limit;
+        assert!(readiness_issues(false, false, &health, Some(true)).is_empty());
+
+        health.pending_acks += 1;
+        let issues = readiness_issues(false, false, &health, Some(true));
+        assert_eq!(issues.len(), 1);
+        assert!(issues[0].contains("ACK backlog"));
+    }
+
+    #[test]
+    fn readiness_reports_fatal_wal_postgres_and_shutdown() {
+        let mut health = ready_persistence();
+        health.wal_fatal = true;
+
+        let issues = readiness_issues(false, false, &health, Some(false));
+        assert!(issues.iter().any(|issue| issue.contains("fatal")));
+        assert!(issues.iter().any(|issue| issue.contains("postgres")));
+
+        // Shutdown skips the PG probe but must still report not-ready.
+        let issues = readiness_issues(false, true, &health, None);
+        assert!(issues.iter().any(|issue| issue.contains("shutting down")));
+        assert!(!issues.iter().any(|issue| issue.contains("postgres")));
+    }
+
+    #[test]
+    fn readiness_requires_replay_to_drain() {
+        let mut health = ready_persistence();
+        health.replay_drained = false;
+        let issues = readiness_issues(false, false, &health, Some(true));
+        assert_eq!(issues.len(), 1);
+        assert!(issues[0].contains("replay has not drained"));
+    }
+
+    #[test]
+    fn cache_freshness_uses_ttl_boundary() {
+        let now = Instant::now();
+        let ttl = Duration::from_secs(1);
+        assert!(cache_is_fresh(now, now, ttl));
+        assert!(cache_is_fresh(now, now + Duration::from_millis(999), ttl));
+        assert!(!cache_is_fresh(now, now + ttl, ttl));
+        assert!(!cache_is_fresh(now, now, Duration::ZERO));
+    }
+
+    #[test]
+    fn postgres_probe_cache_reuses_results_within_ttl() {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        rt.block_on(async {
+            let cache = ReadinessProbeCache::default();
+            let calls = std::sync::atomic::AtomicUsize::new(0);
+
+            assert!(cache
+                .postgres_ready(Duration::from_secs(60), || async {
+                    calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    true
+                })
+                .await);
+            assert!(cache
+                .postgres_ready(Duration::from_secs(60), || async {
+                    calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    true
+                })
+                .await);
+            assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+
+            // TTL 0 forces a fresh probe even though a result is cached.
+            assert!(cache
+                .postgres_ready(Duration::ZERO, || async {
+                    calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    true
+                })
+                .await);
+            assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 2);
+        });
+    }
+
+    #[test]
+    fn postgres_probe_cache_reuses_failures_too() {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        rt.block_on(async {
+            let cache = ReadinessProbeCache::default();
+            let calls = std::sync::atomic::AtomicUsize::new(0);
+
+            assert!(!cache
+                .postgres_ready(Duration::from_secs(60), || async {
+                    calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    false
+                })
+                .await);
+            assert!(!cache
+                .postgres_ready(Duration::from_secs(60), || async {
+                    calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    false
+                })
+                .await);
+            assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
         });
     }
 }
