@@ -89,10 +89,12 @@ _phira._tcp.example.com. 300 IN SRV 0 5 12346 game.example.com.
 
 - 默认读取项目当前工作目录下的 `server_config.yml`。
 - 可用 `--config <FILE>` 指定其他 YAML 配置文件。
-- 配置文件不存在时使用内置默认值；配置文件存在但 YAML 解析失败或校验不通过时直接拒绝启动。
+- 配置文件不存在时自动生成完整模板；生成需要创建父目录并写盘。父目录不可创建、目标不可写、写盘后被截断或生成内容无法被 `config reload` 解析时，启动直接失败并返回非零退出码，错误信息包含具体路径与权限提示；不会静默降级为默认配置。
+- 配置文件存在但 YAML 解析失败或校验不通过时直接拒绝启动。
 - YAML 可以只写需要覆盖的字段，其余字段使用结构体默认值；未知字段会被忽略。
 - 只有显式提供的命令行参数才覆盖 YAML：`--port`、`--http-port`、`--forwarded-http-port`、`--monitor`、`--plugins-dir`、`--ext-file`、`--no-cli`。未提供的 CLI 参数不会再用其默认值覆盖 YAML。
 - `config reload` 仍遵循同一优先级：显式 `--monitor` 不会被 YAML 重载覆盖；运行时或数据库维护的管理员/压测凭据在 YAML 与持久化文件均未声明时保持不变。
+- CLI `config reload` 与 OpenUDS `server.config_reload` 共用同一实现：先完整读取/解析/规范化/校验，全部成功后才提交到运行时；失败保留当前配置，两者失败语义一致（不会因为运行时锁被短暂持有而返回“忙”）。
 - `phira_api_endpoint` 在启动和重载时会去除首尾空白及末尾 `/`，并校验必须为 HTTP(S) URL。
 - `RUST_LOG`、`NO_COLOR`、`TERM`、`STY`、`TMUX` 等环境变量只影响日志或终端显示，不会覆盖业务配置项。
 - 敏感凭据：`PM_DATABASE_URL` / `PM_DATABASE_URL_FILE`（数据库）、`HSN_SECRET_KEY`（与 HSN 监控代理共享的密钥，未设置时使用进程内临时值）。
@@ -179,7 +181,7 @@ wasm_runtime:
 | `http_port` | `u16` | `12347` | PMP HTTP/SSE/WebSocket 端口 |
 | `cors_allow_origins` | `Vec<String>` | `[]` | 允许跨域调用 HTTP API 的浏览器 Origin（如 `https://hns.example`）；默认同源 only。 |
 | `http_bind_address` | `String` | `127.0.0.1` | HTTP/SSE/WebSocket 监听地址。默认仅本机；直接对外需显式改为 `0.0.0.0` 或具体网卡地址。 |
-| `monitors` | `Vec<i32>` | `[]` | Phira 用户 ID 白名单，允许用 room monitor 协议旁观的用户。 |
+| `monitors` | `Vec<i32>` | `[]` | Phira 用户 ID 白名单，允许用 room monitor 协议旁观的用户；可通过 `config reload` 热更新，重载后下一次 `JoinRoom{monitor:true}` 立即按新名单判定（白名单 Normal 账号兼容官方 `TeamFlos/phira-monitor`）。 |
 | `phira_api_endpoint` | `String` | `https://phira.5wyxi.com` | 全局 Phira API 地址。认证默认访问它；房间未配置覆盖时，查谱面、查成绩也访问它。 |
 | `plugins_dir` | `String` | `plugins` | WASM 插件目录。服务端启动时会自动创建。 |
 | `extensions_file` | `String?` | `data/extensions.json` | 扩展数据持久化 JSON 路径。 |
@@ -216,7 +218,7 @@ Release 必须同时发布 `SHA256SUMS`（或 `SHA256SUMS.txt`），且包含所
 
 | 配置项 | 类型 | 默认值 | 说明 |
 |---|---:|---:|---|
-| `auto_update.enabled` | `bool` | `false` | 自动更新总开关。可通过 CLI `update auto on\|off` 运行时切换。 |
+| `auto_update.enabled` | `bool` | `false` | 自动更新总开关。可通过 CLI `update auto on\|off` 运行时切换；`config reload` 会按 YAML 重新应用该值（随后检查器下一轮即生效）。 |
 | `auto_update.check_interval_secs` | `u64` | `3600` | 检查新版本间隔（秒）。 |
 | `auto_update.min_idle_minutes` | `u64` | `10` | 无在线玩家达到此分钟数才允许自动更新。 |
 | `auto_update.github_repo` | `String` | `HyperSynapseNetwork/Phira-mp-plus` | 更新来源 GitHub 仓库（owner/repo）。 |
@@ -272,9 +274,17 @@ auto_update:
 config reload
 ```
 
-命令会重新读取启动时 `--config` 指定的同一文件，而不是固定读取当前目录下的 `server_config.yml`。聊天开关和 monitor 列表可立即生效；YAML 或对应持久化文件明确提供的管理员/压测凭据也会同步。显式 `--monitor` 仍保持最高优先级，未由 YAML 或持久化源声明的数据库/运行时动态列表不会被误清空。
+命令会重新读取启动时 `--config` 指定的同一文件，而不是固定读取当前目录下的 `server_config.yml`。CLI 与 OpenUDS `server.config_reload` 走同一实现。
 
-端口、目录、数据库、连接限流以及持久化内部策略需要重启服务端。配置或相关持久化列表读取、解析或校验失败时保留当前运行配置并返回明确错误，不会用空列表覆盖现有状态；未知字段会被忽略。
+立即生效的字段：
+
+- `chat_enabled`、`phira_api_endpoint`
+- `monitors`（含 monitor 白名单入房判定）
+- `connection_rate_limit` / `connection_rate_window`（限流桶保留，仅更新限额）
+- `auto_update.enabled` / `check_interval_secs` / `min_idle_minutes` / `github_repo`（后台检查器每轮重新读取 `LiveConfig`）
+- `admin_phira_ids`：YAML 显式声明时同步；YAML 为空时读取 `data/admin-phira-ids.json`；两者都未声明则保留当前运行时管理员列表
+
+显式 `--monitor` 仍保持最高优先级，不会被 YAML 重载覆盖。端口、目录、数据库、`runtime`/持久化内部策略仍需重启服务端。配置或相关持久化列表读取、解析或校验失败时保留当前运行配置并返回明确错误，不会用空列表覆盖现有状态；未知字段会被忽略。
 
 ### 有序关闭语义
 

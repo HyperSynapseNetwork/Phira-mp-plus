@@ -197,9 +197,8 @@ async fn main() -> Result<()> {
     // 检查失败只记 warn（静默降级），不影响启动。
     {
         let state = Arc::clone(&server.state);
-        let cfg = state.config.auto_update.clone();
         phira_mp_plus_server::supervisor_actor::spawn_named("auto-update-checker", async move {
-            phira_mp_plus_server::auto_update::run_checker(state, cfg).await;
+            phira_mp_plus_server::auto_update::run_checker(state).await;
         });
     }
 
@@ -842,8 +841,13 @@ fn print_startup_guidance(stage: &str, err_text: &str) {
 
 fn load_config(path: &str) -> Result<(PlusConfig, ConfigLoad)> {
     if !Path::new(path).exists() {
-        // 首次启动 —— 生成完整配置文件，只激活最小必要项，其余全部注释
-        let generated = generate_default_config(path);
+        // 首次启动 —— 生成完整配置文件，只激活最小必要项，其余全部注释。
+        // 写入失败（只读目录、父路径是文件、磁盘满等）必须启动失败：
+        // 静默降级会让运维以为配置已生效，而 `config reload` 永远读不到它。
+        let generated = generate_default_config(path).map_err(|e| {
+            print_startup_guidance("生成默认配置", &e.to_string());
+            e
+        })?;
         println!("{}", generated);
         return Ok((PlusConfig::default(), ConfigLoad::Missing));
     }
@@ -853,7 +857,11 @@ fn load_config(path: &str) -> Result<(PlusConfig, ConfigLoad)> {
 }
 
 /// 生成完整配置文件，最小化激活、其余注释，方便运维按需开启。
-fn generate_default_config(path: &str) -> String {
+///
+/// Returns an error (instead of silently continuing) when the parent directory
+/// cannot be created, the file cannot be written, or the bytes that landed on
+/// disk cannot be read back and parsed by `config reload`.
+fn generate_default_config(path: &str) -> Result<String> {
     let content = r##"# Phira-mp+ 配置文件
 # 首次启动自动生成。只激活了最小必要配置，其余选项全部注释并按需开启。
 # 修改后重启或 CLI 执行 config reload 使变更生效。
@@ -968,11 +976,46 @@ cli_enabled: true
 # server_name: "My Phira Server"
 
 "##;
-    if let Some(parent) = std::path::Path::new(path).parent() {
-        let _ = std::fs::create_dir_all(parent);
+    let target = Path::new(path);
+    if let Some(parent) = target.parent() {
+        // `Path::new("server_config.yml").parent()` is `Some("")`; creating ""
+        // fails with ENOENT, so only create a real parent directory.
+        if !parent.as_os_str().is_empty() {
+            std::fs::create_dir_all(parent).map_err(|e| {
+                anyhow!(
+                    "无法创建配置目录 {}: {e}（请检查路径是否存在，以及运行用户对该目录的写权限）",
+                    parent.display()
+                )
+            })?;
+        }
     }
-    let _ = std::fs::write(path, content);
-    content.to_string()
+    std::fs::write(target, content).map_err(|e| {
+        anyhow!(
+            "无法写入配置文件 {}: {e}（请检查父目录是否存在、运行用户是否有写权限，或用 --config 指定可写路径）",
+            target.display()
+        )
+    })?;
+    // Fail closed: the file `config reload` reads back must be parseable. A
+    // partial/failed write would otherwise only surface on the next reload.
+    let written = std::fs::read_to_string(target).map_err(|e| {
+        anyhow!(
+            "配置文件写入后无法读回 {}: {e}（请检查文件权限）",
+            target.display()
+        )
+    })?;
+    if written != content {
+        return Err(anyhow!(
+            "配置文件写入内容不完整 {}（磁盘写入被截断，请检查磁盘空间与文件系统）",
+            target.display()
+        ));
+    }
+    PlusConfig::from_yaml(path).map_err(|e| {
+        anyhow!(
+            "生成的配置文件无法被 config reload 解析 {}: {e}（请检查目录权限或磁盘状态）",
+            target.display()
+        )
+    })?;
+    Ok(content.to_string())
 }
 
 #[cfg(test)]
@@ -1009,5 +1052,134 @@ mod durability_tests {
                 "{stage:?} must be visible in the failure summary"
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod config_generation_tests {
+    use super::generate_default_config;
+    use phira_mp_plus_server::server::PlusConfig;
+    use std::path::{Path, PathBuf};
+
+    fn temp_dir(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "pmp-config-{tag}-{}-{}",
+            std::process::id(),
+            uuid::Uuid::new_v4()
+        ));
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        dir
+    }
+
+    #[test]
+    fn generated_config_is_written_readable_and_reloadable() {
+        let dir = temp_dir("ok");
+        let path = dir.join("nested").join("server_config.yml");
+        let path_str = path.to_string_lossy().to_string();
+
+        let content = generate_default_config(&path_str).expect("generation must succeed");
+        assert!(path.is_file(), "config file must exist on disk");
+        assert_eq!(
+            std::fs::read_to_string(&path).expect("read back"),
+            content,
+            "the file `config reload` reads must equal what startup generated"
+        );
+
+        // `config reload` parses the same path; parsing must not fail.
+        let parsed = PlusConfig::from_yaml(&path_str).expect("generated YAML must parse");
+        assert!(parsed.monitors.is_empty());
+        assert_eq!(parsed.port, 12346);
+        assert_eq!(parsed.plugins_dir, "plugins");
+    }
+
+    #[test]
+    fn unwritable_target_path_fails_closed_with_path_and_permission_hint() {
+        // A directory at the target path makes `fs::write` fail deterministically
+        // (EISDIR) even when the test runs as root; chmod-based read-only dirs do
+        // not stop root.
+        let dir = temp_dir("isdir");
+        let path = dir.join("server_config.yml");
+        std::fs::create_dir(&path).expect("create conflicting directory");
+        let path_str = path.to_string_lossy().to_string();
+
+        let err = generate_default_config(&path_str).expect_err("write into a directory must fail");
+        let msg = err.to_string();
+        assert!(msg.contains(&path_str), "error must name the path: {msg}");
+        assert!(
+            msg.contains("写权限"),
+            "error must hint at permissions: {msg}"
+        );
+    }
+
+    #[test]
+    fn parent_directory_that_is_a_file_fails_closed() {
+        // create_dir_all(parent) fails with ENOTDIR regardless of uid.
+        let dir = temp_dir("parent-file");
+        let parent = dir.join("not-a-dir");
+        std::fs::write(&parent, b"occupied").expect("create parent file");
+        let path = parent.join("server_config.yml");
+        let parent_str = parent.to_string_lossy().to_string();
+
+        let err = generate_default_config(&path.to_string_lossy())
+            .expect_err("parent file must fail create_dir_all");
+        let msg = err.to_string();
+        assert!(
+            msg.contains(&parent_str),
+            "error must name the parent path: {msg}"
+        );
+        assert!(
+            msg.contains("权限"),
+            "error must hint at permissions: {msg}"
+        );
+        assert!(!Path::new(&path).exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn read_only_parent_directory_fails_closed_for_non_root() {
+        use std::os::unix::fs::PermissionsExt;
+
+        // Root bypasses mode bits; the EISDIR/ENOTDIR tests above still cover
+        // the error path there. On the CI runner (non-root) this exercises the
+        // real "unwritable parent directory" case.
+        if unsafe { libc::geteuid() } == 0 {
+            eprintln!("skipping read-only-directory assertion: running as root");
+            return;
+        }
+
+        let dir = temp_dir("readonly");
+        let readonly = dir.join("readonly");
+        std::fs::create_dir(&readonly).expect("create parent");
+        std::fs::set_permissions(&readonly, std::fs::Permissions::from_mode(0o500))
+            .expect("chmod parent");
+        let path = readonly.join("server_config.yml");
+        let path_str = path.to_string_lossy().to_string();
+
+        let result = generate_default_config(&path_str);
+        // Restore so the temp tree can be cleaned up.
+        let _ = std::fs::set_permissions(&readonly, std::fs::Permissions::from_mode(0o700));
+
+        let err = result.expect_err("read-only parent must fail config generation");
+        let msg = err.to_string();
+        assert!(msg.contains(&path_str), "error must name the path: {msg}");
+        assert!(
+            msg.contains("写权限"),
+            "error must hint at permissions: {msg}"
+        );
+    }
+
+    #[test]
+    fn bare_filename_does_not_require_a_parent_directory() {
+        // `Path::new("server_config.yml").parent()` is Some(""); generation must
+        // not try to create "" (the old code silently ignored that failure).
+        let dir = temp_dir("bare");
+        let previous = std::env::current_dir().expect("cwd");
+        std::env::set_current_dir(&dir).expect("chdir temp");
+        let result = generate_default_config("server_config.yml");
+        std::env::set_current_dir(&previous).expect("restore cwd");
+
+        let content = result.expect("bare filename must be generated");
+        assert!(!content.is_empty());
+        assert!(dir.join("server_config.yml").is_file());
     }
 }

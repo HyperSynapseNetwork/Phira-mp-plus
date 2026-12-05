@@ -18,7 +18,7 @@ use std::sync::Arc;
 use std::time::Duration;
 use tracing::{debug, info, warn};
 
-use crate::server::config::AutoUpdateConfig;
+use crate::server::config::LiveConfig;
 use crate::server::PlusServerState;
 
 /// 已成功应用过的 Release tag（进程级），避免同一版本反复下载替换。
@@ -722,6 +722,36 @@ pub async fn apply(state: &Arc<PlusServerState>, force: bool) -> Result<String> 
     ))
 }
 
+/// Settings the background checker reads from the live configuration.
+///
+/// The checker re-resolves these every cycle, so `config reload` changes to
+/// `auto_update.enabled` / `check_interval_secs` take effect without a restart.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct CheckerSettings {
+    pub enabled: bool,
+    pub interval_secs: u64,
+}
+
+pub(crate) fn checker_settings(live: &LiveConfig) -> CheckerSettings {
+    CheckerSettings {
+        enabled: live.auto_update.enabled,
+        // Never spin: clamp a too-small YAML value to one minute.
+        interval_secs: live.auto_update.check_interval_secs.max(60),
+    }
+}
+
+/// Flip the runtime auto-update switch.
+///
+/// Both the `LiveConfig` value (what the checker actually reads) and the
+/// `AtomicBool` mirror (used by the CLI status view and narrow handles) are
+/// updated together so they cannot drift.
+pub async fn set_enabled(state: &PlusServerState, enabled: bool) {
+    state
+        .auto_update_enabled
+        .store(enabled, std::sync::atomic::Ordering::Release);
+    state.live_config.write().await.auto_update.enabled = enabled;
+}
+
 /// 后台检查器：启动时检查一次，之后按配置间隔定期检查。
 ///
 /// `enabled`/`check_interval_secs` 每次循环重新读取 `live_config`，
@@ -729,18 +759,22 @@ pub async fn apply(state: &Arc<PlusServerState>, force: bool) -> Result<String> 
 ///
 /// 检测到新版本时只做预约（写入 `pending_update`，幂等），不立即更新；
 /// 同一循环内调用 `try_execute_pending`，满足空闲条件时执行预约更新。
-pub async fn run_checker(state: Arc<PlusServerState>, config: AutoUpdateConfig) {
-    check_once(&state, config.enabled).await;
+pub async fn run_checker(state: Arc<PlusServerState>) {
+    let initial = checker_settings(&state.live_config.read().await);
+    check_once(&state, initial.enabled).await;
     try_execute_pending(&state).await;
     loop {
         let interval_secs = {
             let lc = state.live_config.read().await;
-            lc.auto_update.check_interval_secs.max(60)
+            checker_settings(&lc).interval_secs
         };
         tokio::time::sleep(Duration::from_secs(interval_secs)).await;
-        let enabled = state
-            .auto_update_enabled
-            .load(std::sync::atomic::Ordering::Acquire);
+        // Re-read after sleeping: a reload that flips `enabled` mid-interval
+        // must affect the very next check (UDS-04).
+        let enabled = {
+            let lc = state.live_config.read().await;
+            checker_settings(&lc).enabled
+        };
         check_once(&state, enabled).await;
         try_execute_pending(&state).await;
     }

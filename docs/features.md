@@ -106,7 +106,7 @@
 **插件**：`plugin list/enable/disable/remove/reload/info/call`（WASM 插件可动态注册 CLI 命令）
 **扩展**：`extension list/get`
 **杂项**：`roomcreation on|off`
-> `roomcreation` / `update auto` / `connections` 是**运行时开关**（config reload 不重置，YAML 对应项仅启动时生效）——语义统一：运行时开关 = reload 免疫。
+> `roomcreation` / `connections` 是**运行时开关**（config reload 不重置，YAML 对应项仅启动时生效）——语义统一：运行时开关 = reload 免疫。`update auto` 不是 reload 免疫：它同时写 `live_config.auto_update.enabled`，`config reload` 会按 YAML 重新应用。
 **基准**：`benchmark run <fixed|ramp>`（进程内沙箱压测：独立内存 users/rooms/插件/事件总线/round store 与配额，生产用户、房间、PostgreSQL、插件零污染；详见 cli.md）
 **运行时**：`runtime`（一次打印 registry/phira/events/schema/persistence/latency 全部分区）
 **WAL/死信**：`wal inspect`、`dead-letter list/replay`
