@@ -60,7 +60,7 @@ body:
     id: logs
     attributes:
       label: 日志与配置
-      description: 粘贴相关日志或脱敏后的配置片段。请删除数据库密码、`auth_token`、Sentry DSN、玩家 IP 等敏感信息。
+      description: 粘贴相关日志或脱敏后的配置片段。请删除数据库密码、`auth_token`、玩家 IP 等敏感信息。
       render: shell
 
   - type: checkboxes

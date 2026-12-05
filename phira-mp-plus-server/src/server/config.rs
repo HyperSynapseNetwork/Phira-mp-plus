@@ -382,10 +382,6 @@ pub struct PlusConfig {
     pub config_path: String,
     #[serde(default = "default_true")]
     pub cli_enabled: bool,
-    /// Sentry error monitoring DSN. Set to a valid Sentry DSN to enable
-    /// automatic error and panic capture. Leave empty or omit to disable.
-    #[serde(default)]
-    pub sentry_dsn: Option<String>,
     #[serde(default)]
     pub max_rooms: Option<usize>,
     #[serde(default)]
@@ -534,7 +530,6 @@ impl Default for PlusConfig {
             ready_countdown_secs: default_ready_countdown_secs(),
             playing_timeout_offset_secs: default_playing_timeout_offset_secs(),
             room_creation_enabled: default_room_creation_enabled(),
-            sentry_dsn: None,
         }
     }
 }
@@ -569,7 +564,6 @@ impl PlusConfig {
         // operators can still diff the rest of the config safely.
         if let Some(obj) = value.as_object_mut() {
             mask_secret_field(obj, "database_url");
-            mask_secret_field(obj, "sentry_dsn");
             if let Some(openuds) = obj.get_mut("openuds").and_then(|v| v.as_object_mut()) {
                 mask_secret_field(openuds, "auth_token");
             }
@@ -1644,15 +1638,14 @@ mod tests {
     }
 
     #[test]
-    fn redacted_config_hides_openuds_token_and_sentry_dsn() {
+    fn redacted_config_hides_openuds_token() {
         let mut config = PlusConfig {
             database_url: "postgres://user:db-secret@localhost/db".to_string(),
-            sentry_dsn: Some("https://sentry-secret@example.invalid/1".to_string()),
             ..Default::default()
         };
         config.openuds.auth_token = "uds-secret-token".to_string();
         let redacted = config.redacted_string();
-        for secret in ["db-secret", "sentry-secret", "uds-secret-token"] {
+        for secret in ["db-secret", "uds-secret-token"] {
             assert!(
                 !redacted.contains(secret),
                 "redacted config leaked '{secret}': {redacted}"

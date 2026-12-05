@@ -95,7 +95,7 @@ _phira._tcp.example.com. 300 IN SRV 0 5 12346 game.example.com.
 - `config reload` 仍遵循同一优先级：显式 `--monitor` 不会被 YAML 重载覆盖；运行时或数据库维护的管理员/压测凭据在 YAML 与持久化文件均未声明时保持不变。
 - `phira_api_endpoint` 在启动和重载时会去除首尾空白及末尾 `/`，并校验必须为 HTTP(S) URL。
 - `RUST_LOG`、`NO_COLOR`、`TERM`、`STY`、`TMUX` 等环境变量只影响日志或终端显示，不会覆盖业务配置项。
-- 敏感凭据：`PM_DATABASE_URL` / `PM_DATABASE_URL_FILE`（数据库）、`SENTRY_DSN`（错误上报）、`HSN_SECRET_KEY`（与 HSN 监控代理共享的密钥，未设置时使用进程内临时值）。
+- 敏感凭据：`PM_DATABASE_URL` / `PM_DATABASE_URL_FILE`（数据库）、`HSN_SECRET_KEY`（与 HSN 监控代理共享的密钥，未设置时使用进程内临时值）。
 
 ### 最小可用配置
 
@@ -131,9 +131,6 @@ graceful_shutdown_timeout_secs: 20
 monitors:
   - 2
 phira_api_endpoint: "https://phira.5wyxi.com"
-
-# ---- 错误监控 ----
-# sentry_dsn: "https://examplePublicKey@o0.ingest.sentry.io/0"
 
 # ---- 压测 ----
 # 压测使用 Real 模式（需要 Phira token）。
@@ -201,7 +198,6 @@ wasm_runtime:
 | `table_retention.mp_touches` / `table_retention.mp_judges` | `map` | 未设置 | 高频遥测单独配置；未配置时不清理。 |
 | `runtime` | `object` | 见下文 | 持久化内部策略。用于配置 PersistenceWorker。 |
 | `idle` | `object` | 见下文 | 空载调度提示。不得暂停或丢弃权威持久化与可靠插件事件；只允许降低非关键后台活动。 |
-| `sentry_dsn` | `String?` | 未设置 | Sentry 错误监控 DSN。设置有效的 Sentry DSN 可启用自动错误和 Panic 捕获，留空或省略则不启用。 |
 | `server_name` | `String?` | 未设置 | 服务器展示名称，可用于欢迎语等场景。 |
 | `admin_phira_ids` | `Vec<i32>` | `[]` | 游戏内管理员 Phira ID。管理员可在创建房间弹窗输入 `_命令` 执行 CLI 命令。 |
 | `filtered_player_ids` | `Vec<i32>` | `[]` | 全局过滤玩家（如测试站 Bot）：不计游玩时长/排行榜/房间历史/领域事件，只计入在线数与访问人次；自动更新空闲判定剔除；已有数据启动时自动清除。 |

@@ -212,9 +212,3 @@ admin_phira_ids: []
 # 全局过滤玩家（如测试站 Bot）：不计游玩时长/排行榜/房间历史/领域事件，
 # 只计入在线数与访问人次；自动更新空闲判定也剔除。已有数据启动时自动清除。
 # filtered_player_ids: []
-
-# ---- Sentry 错误监控 ----
-# 将 sentry_dsn 设为有效的 Sentry DSN 以启用 panic/error 自动上报。
-# 留空或注释掉即禁用。
-# sentry_dsn: "https://<public-key>@<org>.ingest.sentry.io/<project-id>"
-# 也可用环境变量 SENTRY_DSN 覆盖（环境变量优先），默认 send_default_pii=false。

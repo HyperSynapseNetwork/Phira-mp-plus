@@ -28,7 +28,6 @@
     "server_name": { "oneOf": [{ "type": "null" }, { "type": "string" }], "default": null },
     "plugins_dir": { "type": "string", "minLength": 1, "default": "plugins" },
     "extensions_file": { "oneOf": [{ "type": "null" }, { "type": "string" }], "default": "data/extensions.json" },
-    "sentry_dsn": { "oneOf": [{ "type": "null" }, { "type": "string" }], "default": null },
     "chat_enabled": { "type": "boolean", "default": true },
     "cli_enabled": { "type": "boolean", "default": true },
     "table_retention": {
