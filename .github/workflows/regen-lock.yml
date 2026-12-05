@@ -1,0 +1,30 @@
+name: Regenerate Lock
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  regenerate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+      - uses: actions-rust-lang/setup-rust-toolchain@166cdcfd11aee3cb47222f9ddb555ce30ddb9659 # v1
+      - name: Regenerate Cargo.lock
+        run: cargo metadata --format-version 1 > /dev/null
+      - name: Commit if changed
+        run: |
+          if git diff --quiet -- Cargo.lock; then
+            echo "Cargo.lock is already up to date"
+            exit 0
+          fi
+          git diff --stat -- Cargo.lock
+          git config user.name "github-actions"
+          git config user.email "actions@github.com"
+          git add Cargo.lock
+          git commit -m "chore: regenerate Cargo.lock [skip ci]"
+          git push
