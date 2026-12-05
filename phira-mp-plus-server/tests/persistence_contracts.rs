@@ -459,6 +459,83 @@ async fn retention_trim_keeps_newest_rows_and_skips_unknown_tables() {
 }
 
 #[tokio::test]
+async fn retention_trim_handles_composite_primary_keys() {
+    let Some(database) = IsolatedPgDatabase::create("pmp_retention_composite").await else {
+        return;
+    };
+    let manager = phira_mp_plus_server::db::DbManager::new(&database.url)
+        .await
+        .expect("migrate isolated composite retention database");
+    let phira_mp_plus_server::db::DbManager::Pg(pool) = &manager;
+
+    // 300 tied timestamps; `(round_uuid, user_id)` must break the tie in the
+    // same order as the retention cursor.
+    sqlx::query(
+        "INSERT INTO mp_round_results
+             (round_uuid, user_id, room_id, score, accuracy, payload, created_at, updated_at)
+         SELECT 'round-' || (g % 10)::text, g, 'room', 0, 0, '{}'::jsonb, 1000, 1000
+         FROM generate_series(1, 300) AS g",
+    )
+    .execute(pool)
+    .await
+    .expect("insert tied composite-key rows");
+
+    // Cap 100 trims to 80 kept rows, so the first retained row is rank 220.
+    let (expected_round, expected_user): (String, i32) = sqlx::query_as(
+        "SELECT round_uuid, user_id FROM mp_round_results
+         ORDER BY created_at ASC NULLS FIRST, round_uuid ASC, user_id ASC
+         OFFSET 220 LIMIT 1",
+    )
+    .fetch_one(pool)
+    .await
+    .expect("read the expected retained boundary");
+
+    let mut retention = std::collections::HashMap::new();
+    retention.insert(
+        "mp_round_results".to_string(),
+        phira_mp_plus_server::server::config::TableRetention {
+            max_rows: Some(100),
+            days: None,
+            time_col: Some("created_at".to_string()),
+        },
+    );
+    manager.cleanup_expired(&retention).await;
+
+    let total: i64 = sqlx::query_scalar("SELECT count(*) FROM mp_round_results")
+        .fetch_one(pool)
+        .await
+        .expect("count retained composite rows");
+    assert_eq!(total, 80, "row cap 100 must trim down to 80% (80 rows)");
+
+    let survived_older: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM mp_round_results
+         WHERE (round_uuid, user_id::bigint) < ($1, $2::bigint)",
+    )
+    .bind(&expected_round)
+    .bind(expected_user as i64)
+    .fetch_one(pool)
+    .await
+    .expect("count rows older than the retained prefix");
+    assert_eq!(
+        survived_older, 0,
+        "no row older than the retained prefix may survive a composite-key trim"
+    );
+
+    let boundary_kept: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM mp_round_results WHERE round_uuid = $1 AND user_id = $2",
+    )
+    .bind(&expected_round)
+    .bind(expected_user)
+    .fetch_one(pool)
+    .await
+    .expect("count the boundary row");
+    assert_eq!(boundary_kept, 1, "the boundary row must be retained");
+
+    drop(manager);
+    database.destroy().await;
+}
+
+#[tokio::test]
 async fn room_snapshot_stale_sequence_does_not_overwrite_newer_payload() {
     let Some(database) = IsolatedPgDatabase::create("pmp_snapshot").await else {
         return;
