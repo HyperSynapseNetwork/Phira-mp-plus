@@ -230,8 +230,8 @@ impl DbManager {
 
     /// 将表清理到最大行数上限（保留最新 `target` 行，删更旧的全部）。
     ///
-    /// 先用一次有序定位找到保留区的最后一行，再以该行为 keyset 边界分批
-    /// 删除更旧的行。删除过程中不再重复执行 OFFSET 扫描。
+    /// 从最旧一行开始，以 `(time_col, primary key)` 游标分批推进：每批只
+    /// 扫描游标之后的候选行，不使用 OFFSET，也不会重复扫描已删除区间。
     async fn trim_table_to_cap(
         &self,
         pool: &sqlx::PgPool,
@@ -250,89 +250,97 @@ impl DbManager {
                 return;
             }
         };
-        if count <= 0 || (count as u64) <= cap {
+        let target = std::cmp::max((cap as f64 * 0.8) as i64, 1);
+        let mut remaining = count - target;
+        if remaining <= 0 {
             return;
         }
-        let target = std::cmp::max((cap as f64 * 0.8) as i64, 1);
-        let columns = column_list_with_time(time_col, spec);
-        let newest_first = ordered_columns(time_col, spec.primary_key, true);
-        let boundary_sql =
-            format!("SELECT {columns} FROM {table} ORDER BY {newest_first} OFFSET $1 LIMIT 1");
-        let boundary = match sqlx::query(&boundary_sql)
-            // `target` is the number of rows to keep; the last kept row is at
-            // zero-based offset `target - 1`.
-            .bind(target - 1)
-            .fetch_optional(pool)
-            .await
-        {
-            Ok(Some(row)) => row,
-            Ok(None) => return,
-            Err(e) => {
-                tracing::warn!(%table, error = %e, "table row-cap boundary lookup failed");
-                return;
-            }
-        };
 
         use sqlx::Row;
-        let threshold_time: Option<i64> = match boundary.try_get(0) {
-            Ok(value) => value,
-            Err(e) => {
-                tracing::warn!(%table, %time_col, error = %e, "table row-cap boundary time unreadable");
-                return;
-            }
-        };
-        let (filter, mut values) = older_than_filter(time_col, spec, threshold_time);
-        for (index, column) in spec.primary_key.iter().enumerate() {
-            let value = match column.kind {
-                RetentionKeyKind::Integer => boundary
-                    .try_get::<i64, _>(index + 1)
-                    .map(RetentionKeyValue::Integer),
-                RetentionKeyKind::Text => boundary
-                    .try_get::<String, _>(index + 1)
-                    .map(RetentionKeyValue::Text),
-            };
-            match value {
-                Ok(value) => values.push(value),
-                Err(e) => {
-                    tracing::warn!(
-                        %table, key = column.name, error = %e,
-                        "table row-cap boundary key unreadable"
-                    );
-                    return;
-                }
-            }
-        }
-
-        // Oldest-first batching removes the rows proven older than the kept
-        // prefix; the condition is a keyset range so each batch only scans
-        // rows that are still candidates.
         let oldest_first = ordered_columns(time_col, spec.primary_key, false);
-        let delete_sql = format!(
-            "DELETE FROM {table} WHERE ctid IN (\
-             SELECT ctid FROM {table} WHERE {filter} \
-             ORDER BY {oldest_first} LIMIT ${})",
-            values.len() + 1
-        );
+        let cursor_columns = cursor_column_list(time_col, spec);
+        let cursor_keys = cursor_key_select_list(spec);
+        let cursor_order = cursor_order_clause(spec);
+        let mut cursor: Option<RetentionCursor> = None;
+        let mut deleted_total: i64 = 0;
         let max_batches =
             ((count as u64 / RETENTION_BATCH_SIZE as u64) + 8).min(RETENTION_MAX_BATCHES as u64);
+
         for _ in 0..max_batches {
-            let mut query = sqlx::query(&delete_sql);
+            if remaining <= 0 {
+                break;
+            }
+            let batch = RETENTION_BATCH_SIZE.min(remaining);
+            let (filter, values) = after_cursor_filter(time_col, spec, cursor.as_ref(), 1);
+            let where_clause = if filter.is_empty() {
+                String::new()
+            } else {
+                format!("WHERE {filter}")
+            };
+            let limit_index = values.len() + 1;
+            let sql = format!(
+                "WITH doomed AS MATERIALIZED (                 SELECT ctid, {cursor_columns} FROM {table} {where_clause}                  ORDER BY {oldest_first} LIMIT ${limit_index}),                  removed AS (                 DELETE FROM {table} t USING doomed d WHERE t.ctid = d.ctid)                 SELECT (SELECT count(*) FROM doomed) AS __pmp_deleted,                  d.__pmp_time, {cursor_keys}                  FROM doomed d ORDER BY {cursor_order} LIMIT 1"
+            );
+
+            let mut query = sqlx::query(&sql);
             for value in &values {
                 query = match value {
                     RetentionKeyValue::Integer(value) => query.bind(*value),
                     RetentionKeyValue::Text(value) => query.bind(value.as_str()),
                 };
             }
-            match query.bind(RETENTION_BATCH_SIZE).execute(pool).await {
-                Ok(result) if result.rows_affected() > 0 => continue,
-                Ok(_) => break,
+            let row = match query.bind(batch).fetch_optional(pool).await {
+                Ok(Some(row)) => row,
+                Ok(None) => break,
                 Err(e) => {
                     tracing::warn!(%table, %cap, error = %e, "table row-cap trim failed");
                     return;
                 }
+            };
+            let deleted: i64 = match row.try_get("__pmp_deleted") {
+                Ok(value) => value,
+                Err(e) => {
+                    tracing::warn!(%table, error = %e, "table row-cap deleted count unreadable");
+                    return;
+                }
+            };
+            if deleted <= 0 {
+                break;
             }
+            remaining = remaining.saturating_sub(deleted);
+            deleted_total += deleted;
+            let time: Option<i64> = match row.try_get("__pmp_time") {
+                Ok(value) => value,
+                Err(e) => {
+                    tracing::warn!(%table, %time_col, error = %e, "table row-cap cursor time unreadable");
+                    return;
+                }
+            };
+            let mut keys = Vec::with_capacity(spec.primary_key.len());
+            for (index, column) in spec.primary_key.iter().enumerate() {
+                let name = format!("__pmp_key_{index}");
+                let value = match column.kind {
+                    RetentionKeyKind::Integer => row
+                        .try_get::<i64, _>(name.as_str())
+                        .map(RetentionKeyValue::Integer),
+                    RetentionKeyKind::Text => row
+                        .try_get::<String, _>(name.as_str())
+                        .map(RetentionKeyValue::Text),
+                };
+                match value {
+                    Ok(value) => keys.push(value),
+                    Err(e) => {
+                        tracing::warn!(
+                            %table, key = column.name, error = %e,
+                            "table row-cap cursor key unreadable"
+                        );
+                        return;
+                    }
+                }
+            }
+            cursor = Some(RetentionCursor { time, keys });
         }
-        tracing::info!(%table, %cap, target, "table trimmed to row cap");
+        tracing::info!(%table, %cap, target, deleted = deleted_total, "table trimmed to row cap");
     }
 }
 
@@ -359,9 +367,16 @@ struct RetentionTableSpec {
     time_columns: &'static [&'static str],
 }
 
+#[derive(Clone)]
 enum RetentionKeyValue {
     Integer(i64),
     Text(String),
+}
+
+/// 行数上限清理的游标：最后一条已删除行的 `(time_col, primary key)`。
+struct RetentionCursor {
+    time: Option<i64>,
+    keys: Vec<RetentionKeyValue>,
 }
 
 /// Tables eligible for configured retention.
@@ -613,9 +628,29 @@ fn ordered_columns(
     columns.join(", ")
 }
 
-fn column_list_with_time(time_col: &str, spec: &RetentionTableSpec) -> String {
-    std::iter::once(time_col.to_string())
-        .chain(spec.primary_key.iter().map(key_expression))
+fn cursor_column_list(time_col: &str, spec: &RetentionTableSpec) -> String {
+    std::iter::once(format!("{time_col} AS __pmp_time"))
+        .chain(
+            spec.primary_key
+                .iter()
+                .enumerate()
+                .map(|(index, column)| format!("{} AS __pmp_key_{index}", key_expression(column))),
+        )
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+fn cursor_key_select_list(spec: &RetentionTableSpec) -> String {
+    (0..spec.primary_key.len())
+        .map(|index| format!("d.__pmp_key_{index}"))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// 反序排序用于取一批游标行的最后一行；与 oldest-first 的逆序一致。
+fn cursor_order_clause(spec: &RetentionTableSpec) -> String {
+    std::iter::once("__pmp_time DESC NULLS LAST".to_string())
+        .chain((0..spec.primary_key.len()).map(|index| format!("__pmp_key_{index} DESC")))
         .collect::<Vec<_>>()
         .join(", ")
 }
@@ -642,30 +677,41 @@ fn placeholders(start: usize, count: usize) -> String {
         .join(", ")
 }
 
-/// Build the keyset predicate selecting rows strictly older than the boundary
-/// row in `(time_col, primary key) DESC NULLS LAST` order.
-fn older_than_filter(
+/// Build the keyset predicate selecting rows strictly after the cursor in
+/// oldest-first order (`time_col ASC NULLS FIRST, primary key ASC`).
+///
+/// An empty filter means "start from the oldest row"; the caller still applies
+/// `ORDER BY` and `LIMIT`, so the first page stays a bounded index scan.
+fn after_cursor_filter(
     time_col: &str,
     spec: &RetentionTableSpec,
-    threshold_time: Option<i64>,
+    cursor: Option<&RetentionCursor>,
+    start_index: usize,
 ) -> (String, Vec<RetentionKeyValue>) {
+    let Some(cursor) = cursor else {
+        return (String::new(), Vec::new());
+    };
     let key_tuple = primary_key_tuple(spec);
-    match threshold_time {
+    match cursor.time {
         Some(threshold) => {
-            let key_placeholders = placeholders(2, spec.primary_key.len());
+            let key_placeholders = placeholders(start_index + 1, spec.primary_key.len());
+            let mut values = Vec::with_capacity(cursor.keys.len() + 1);
+            values.push(RetentionKeyValue::Integer(threshold));
+            values.extend(cursor.keys.iter().cloned());
             (
                 format!(
-                    "({time_col} < $1 OR {time_col} IS NULL OR \
-                     ({time_col} = $1 AND {key_tuple} < ({key_placeholders})))"
+                    "({time_col} > ${start_index} OR                      ({time_col} = ${start_index} AND {key_tuple} > ({key_placeholders})))"
                 ),
-                vec![RetentionKeyValue::Integer(threshold)],
+                values,
             )
         }
         None => {
-            let key_placeholders = placeholders(1, spec.primary_key.len());
+            let key_placeholders = placeholders(start_index, spec.primary_key.len());
             (
-                format!("({time_col} IS NULL AND {key_tuple} < ({key_placeholders}))"),
-                Vec::new(),
+                format!(
+                    "(({time_col} IS NULL AND {key_tuple} > ({key_placeholders}))                      OR {time_col} IS NOT NULL)"
+                ),
+                cursor.keys.clone(),
             )
         }
     }
@@ -833,23 +879,48 @@ mod tests {
     }
 
     #[test]
-    fn retention_filter_is_a_keyset_range_without_offset() {
+    fn retention_cursor_is_a_keyset_range_without_offset() {
         let spec = super::retention_spec("mp_events").expect("mp_events is allowlisted");
-        let (filter, values) = super::older_than_filter("created_at", spec, Some(42));
-        assert!(filter.contains("created_at < $1"));
-        assert!(filter.contains("created_at IS NULL"));
-        assert!(filter.contains("sequence::bigint < ($2)"));
-        assert!(!filter.contains("OFFSET"));
-        assert_eq!(values.len(), 1);
 
-        let (filter, values) = super::older_than_filter("created_at", spec, None);
-        assert!(filter.contains("created_at IS NULL"));
-        assert!(filter.contains("sequence::bigint < ($1)"));
+        // The first page has no lower bound; ORDER BY + LIMIT keeps it bounded.
+        let (filter, values) = super::after_cursor_filter("created_at", spec, None, 1);
+        assert!(filter.is_empty());
         assert!(values.is_empty());
 
+        let cursor = super::RetentionCursor {
+            time: Some(42),
+            keys: vec![super::RetentionKeyValue::Integer(7)],
+        };
+        let (filter, values) = super::after_cursor_filter("created_at", spec, Some(&cursor), 1);
+        assert!(filter.contains("created_at > $1"));
+        assert!(filter.contains("sequence::bigint > ($2)"));
+        assert!(!filter.contains("OFFSET"));
+        assert_eq!(values.len(), 2);
+
+        // NULL timestamps sort first; the cursor must cover the remaining NULL
+        // rows and then every non-NULL row.
+        let null_cursor = super::RetentionCursor {
+            time: None,
+            keys: vec![super::RetentionKeyValue::Integer(7)],
+        };
+        let (filter, values) =
+            super::after_cursor_filter("created_at", spec, Some(&null_cursor), 1);
+        assert!(filter.contains("created_at IS NULL"));
+        assert!(filter.contains("created_at IS NOT NULL"));
+        assert!(filter.contains("sequence::bigint > ($1)"));
+        assert_eq!(values.len(), 1);
+
         let composite = super::retention_spec("mp_round_results").expect("allowlisted");
-        let (filter, _) = super::older_than_filter("created_at", composite, Some(7));
-        assert!(filter.contains("(round_uuid, user_id::bigint) < ($2, $3)"));
+        let composite_cursor = super::RetentionCursor {
+            time: Some(7),
+            keys: vec![
+                super::RetentionKeyValue::Text("room-a".to_string()),
+                super::RetentionKeyValue::Integer(3),
+            ],
+        };
+        let (filter, _) =
+            super::after_cursor_filter("created_at", composite, Some(&composite_cursor), 1);
+        assert!(filter.contains("(round_uuid, user_id::bigint) > ($2, $3)"));
     }
 
     /// Verify the migrator resolves and finds migration files.
