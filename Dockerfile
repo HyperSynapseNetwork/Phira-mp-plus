@@ -42,6 +42,11 @@ RUN cargo build --locked --release --workspace 2>/dev/null || true
 # Now copy the real source and build the actual binary.
 COPY . .
 
+# Cargo compares mtimes; the stub sources were just written, while a fresh
+# checkout can carry older timestamps. Touch real sources so the stub artifacts
+# are rebuilt instead of being reused.
+RUN find . -path ./target -prune -o -name '*.rs' -exec touch {} +
+
 RUN cargo build --locked --release --workspace && \
     cp target/release/phira-mp-plus-server /build/pmp-server && \
     # Strip debug symbols for smaller image
