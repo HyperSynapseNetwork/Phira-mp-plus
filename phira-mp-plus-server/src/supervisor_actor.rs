@@ -676,7 +676,7 @@ mod tests {
         let (dropped_tx, dropped_rx) = std::sync::mpsc::channel();
         let blocking = tokio::task::spawn_blocking(move || {
             let _ = started_tx.send(());
-            std::thread::sleep(Duration::from_millis(200));
+            std::thread::sleep(Duration::from_millis(500));
         });
         started_rx.await.expect("blocking task started");
 
@@ -724,7 +724,7 @@ mod tests {
             .expect("later task should be dropped after the earlier stage is awaited");
         assert_eq!(dropped, "sessions");
         assert!(
-            started_at.elapsed() >= Duration::from_millis(150),
+            started_at.elapsed() >= Duration::from_millis(250),
             "later stage was aborted before the earlier stage finished"
         );
     }
@@ -732,9 +732,10 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn shutdown_reports_deadline_exhaustion_instead_of_attempt_count() {
         let (started_tx, started_rx) = tokio::sync::oneshot::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
         let blocking = tokio::task::spawn_blocking(move || {
             let _ = started_tx.send(());
-            std::thread::sleep(Duration::from_millis(200));
+            let _ = release_rx.recv();
         });
         started_rx.await.expect("blocking task started");
 
@@ -755,6 +756,7 @@ mod tests {
         assert_eq!(report.timed_out, vec!["persistence".to_string()]);
         assert!(!report.is_clean());
         assert!(report.failure_summary().contains("timed out"));
+        drop(release_tx);
     }
 
     #[test]
