@@ -575,7 +575,7 @@ impl RoomHarness {
                 }
             }
         };
-        let ctx = RoomCommandContext::new(&self.lifecycle, &mut self.actor.state);
+        let ctx = RoomCommandContext::new(&self.lifecycle, &mut self.actor);
         RoomCommandHandler::execute_with_actor(ctx, &cmd).await
     }
 
