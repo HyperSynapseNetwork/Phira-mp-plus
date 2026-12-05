@@ -47,7 +47,7 @@ fn has_message(messages: &[Message], expected: Message) -> bool {
 
 #[tokio::test]
 async fn zero_players_with_monitor_never_enters_playing() {
-    let mut harness = RoomHarness::new("test-zero-players", &[], &[(10, "monitor")]);
+    let mut harness = RoomHarness::new("t-zero-players", &[], &[(10, "monitor")]);
     harness.set_chart(7, "chart-7");
 
     let started = harness.execute(TestRoomCommand::StartRoom).await;
@@ -91,7 +91,7 @@ async fn zero_players_with_monitor_never_enters_playing() {
 
 #[tokio::test]
 async fn monitor_ready_is_noop_and_player_ready_starts_normal_room() {
-    let mut harness = RoomHarness::new("test-monitor-ready", &[(1, "player")], &[(10, "monitor")]);
+    let mut harness = RoomHarness::new("t-monitor-ready", &[(1, "player")], &[(10, "monitor")]);
     harness.set_host(None);
     harness.set_chart(3, "chart-3");
 
@@ -142,7 +142,7 @@ async fn monitor_ready_is_noop_and_player_ready_starts_normal_room() {
 #[tokio::test]
 async fn tournament_ready_set_waits_for_explicit_admin_start() {
     let mut harness =
-        RoomHarness::new("test-tournament-ready", &[(1, "p1"), (2, "p2")], &[]);
+        RoomHarness::new("t-tour-ready", &[(1, "p1"), (2, "p2")], &[]);
     harness.set_host(Some(1));
     harness.set_chart(11, "tournament-chart");
     harness.set_tournament(true);
@@ -194,7 +194,7 @@ async fn tournament_ready_set_waits_for_explicit_admin_start() {
 #[tokio::test]
 async fn kicking_tournament_host_releases_control_to_system_host() {
     let mut harness =
-        RoomHarness::new("test-tournament-kick", &[(1, "p1"), (2, "p2")], &[]);
+        RoomHarness::new("t-tour-kick", &[(1, "p1"), (2, "p2")], &[]);
     harness.set_host(Some(1));
     harness.set_chart(12, "chart-12");
     harness.set_tournament(true);
@@ -225,7 +225,7 @@ async fn kicking_tournament_host_releases_control_to_system_host() {
 
 #[tokio::test]
 async fn failed_round_open_reverts_to_wait_for_ready_and_can_retry() {
-    let mut harness = RoomHarness::new("test-round-open-retry", &[(1, "player")], &[]);
+    let mut harness = RoomHarness::new("t-round-retry", &[(1, "player")], &[]);
     harness.set_host(None);
     harness.set_chart(21, "chart-21");
     harness.set_lifecycle(wait_for_ready(&[], false));
@@ -288,7 +288,7 @@ async fn failed_round_open_reverts_to_wait_for_ready_and_can_retry() {
 
 #[tokio::test]
 async fn force_start_with_all_players_unready_ends_round_immediately() {
-    let mut harness = RoomHarness::new("test-force-start-abort", &[(1, "p1"), (2, "p2")], &[]);
+    let mut harness = RoomHarness::new("t-force-abort", &[(1, "p1"), (2, "p2")], &[]);
     harness.set_host(None);
     harness.set_chart(31, "chart-31");
     harness.set_lifecycle(wait_for_ready(&[], false));
@@ -326,7 +326,7 @@ async fn force_start_with_all_players_unready_ends_round_immediately() {
 
 #[tokio::test]
 async fn rejected_set_host_and_kick_leave_state_unchanged() {
-    let mut harness = RoomHarness::new("test-rejected-commands", &[(1, "p1"), (2, "p2")], &[]);
+    let mut harness = RoomHarness::new("t-rejected", &[(1, "p1"), (2, "p2")], &[]);
     harness.set_host(Some(1));
     harness.set_chart(41, "chart-41");
 
