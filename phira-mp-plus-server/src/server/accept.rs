@@ -1,7 +1,7 @@
 //! PlusServer::accept() — TCP listener accept loop.
 
-use std::sync::Arc;
 use std::sync::atomic::Ordering;
+use std::sync::Arc;
 use tracing::{trace, warn};
 use uuid::Uuid;
 
@@ -24,9 +24,14 @@ impl PlusServer {
         let ip_str = ip.to_string();
         // Use dedicated proxy rate limiter for trusted proxy peers to avoid
         // throttling HAProxy/LB traffic before the forwarded client IP is known.
-        let is_trusted_proxy = self.state.config.proxy_allow_cidr.as_ref().map_or(false, |cidr| {
-            crate::server::proxy_protocol::ip_matches_any_cidr(&ip, cidr)
-        });
+        let is_trusted_proxy = self
+            .state
+            .config
+            .proxy_allow_cidr
+            .as_ref()
+            .map_or(false, |cidr| {
+                crate::server::proxy_protocol::ip_matches_any_cidr(&ip, cidr)
+            });
         let limiter = if is_trusted_proxy {
             &self.state.proxy_connection_limiter
         } else {
@@ -69,8 +74,7 @@ impl PlusServer {
             // against the dedicated proxy_connection_limiter (higher limit);
             // the forwarded client IP is checked here against the normal
             // connection_limiter so both are independently rate‑limited.
-            const PROXY_HDR_TIMEOUT: std::time::Duration =
-                std::time::Duration::from_secs(3);
+            const PROXY_HDR_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(3);
             const PROXY_MAX_HDR: usize = 16384;
 
             let cidr = state.config.proxy_allow_cidr.as_deref();
@@ -128,8 +132,14 @@ impl PlusServer {
                 Ok(Ok(n)) => {
                     let p = &prefix[..n];
                     const METHODS: [&[u8]; 8] = [
-                        b"GET ", b"POST ", b"HEAD ", b"PUT ",
-                        b"DELETE ", b"OPTIONS ", b"PATCH ", b"CONNECT ",
+                        b"GET ",
+                        b"POST ",
+                        b"HEAD ",
+                        b"PUT ",
+                        b"DELETE ",
+                        b"OPTIONS ",
+                        b"PATCH ",
+                        b"CONNECT ",
                     ];
                     let http1 = METHODS.iter().any(|method| p.starts_with(method));
                     let http2 = p.starts_with(b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n");
@@ -166,13 +176,7 @@ impl PlusServer {
 
             let session = match tokio::time::timeout(
                 std::time::Duration::from_secs(auth_timeout),
-                crate::session::Session::new(
-                    id,
-                    addr,
-                    stream,
-                    Arc::clone(&state),
-                    session_permit,
-                ),
+                crate::session::Session::new(id, addr, stream, Arc::clone(&state), session_permit),
             )
             .await
             {
@@ -255,7 +259,11 @@ impl PlusServer {
                 // `insert(id, session)` 结束。
                 let active_wait = session.active_notify.notified();
                 match tokio::time::timeout(active_wait_timeout, active_wait).await {
-                    Ok(()) if session.activation_state.load(std::sync::atomic::Ordering::Acquire) == 1 => {}
+                    Ok(())
+                        if session
+                            .activation_state
+                            .load(std::sync::atomic::Ordering::Acquire)
+                            == 1 => {}
                     Ok(()) => {
                         session.stream.close();
                         return;
@@ -272,16 +280,14 @@ impl PlusServer {
                                 .provisional_sessions
                                 .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                             warn!(%ip, %id, "session never reached Active; not publishing");
-                            let generation =
-                                session.bound_generation.get().copied().unwrap_or(0);
+                            let generation = session.bound_generation.get().copied().unwrap_or(0);
                             // 重连失败：恢复被取代的旧绑定，旧连接继续存活。
-                            let previous = session
-                                .previous_binding
-                                .get()
-                                .and_then(|(weak, previous_generation)| {
+                            let previous = session.previous_binding.get().and_then(
+                                |(weak, previous_generation)| {
                                     weak.upgrade()
                                         .map(|previous| (previous, *previous_generation))
-                                });
+                                },
+                            );
                             if let Some((previous, previous_generation)) = previous {
                                 let _ = session
                                     .user
@@ -313,25 +319,37 @@ impl PlusServer {
                                     .clear_session_if_matches(session.id, generation)
                                     .await;
                                 if session.newly_created.get().copied().unwrap_or(false) {
-                                    let registration_guard = if session.user.id >= 0 {
-                                        Some(state.user_registration_gate.lock().await)
-                                    } else {
-                                        None
-                                    };
-                                    let mut users = state.users.write().await;
-                                    if users
-                                        .get(&session.user.id)
-                                        .is_some_and(|current| {
-                                            Arc::ptr_eq(current, &session.user)
-                                        })
+                                    // Removal is authorized only while this auth is
+                                    // still the newest accepted generation. A
+                                    // concurrent reconnect C may be accepted (even
+                                    // before its set_session); its registration must
+                                    // survive this timeout cleanup.
+                                    if let Some(captured) =
+                                        session.accepted_generation.get().copied()
                                     {
-                                        users.remove(&session.user.id);
+                                        let registration_guard = if session.user.id >= 0 {
+                                            Some(state.user_registration_gate.lock().await)
+                                        } else {
+                                            None
+                                        };
+                                        let binding_state =
+                                            session.user.auth_binding_state(Some(session.id)).await;
+                                        if crate::session::rollback_may_remove_registration(
+                                            captured,
+                                            session.user.latest_auth_admission(),
+                                            binding_state,
+                                        ) {
+                                            let mut users = state.users.write().await;
+                                            if users.get(&session.user.id).is_some_and(|current| {
+                                                Arc::ptr_eq(current, &session.user)
+                                            }) {
+                                                users.remove(&session.user.id);
+                                            }
+                                            drop(users);
+                                            state.note_user_offline().await;
+                                        }
+                                        drop(registration_guard);
                                     }
-                                    drop(users);
-                                    if session.user.id >= 0 {
-                                        state.note_user_offline().await;
-                                    }
-                                    drop(registration_guard);
                                 }
                             }
                             session.stream.close();
