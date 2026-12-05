@@ -3240,11 +3240,13 @@ impl Session {
                             )
                             .await;
                             // NOTE: Do NOT send ChangeHost(true) after JoinRoom(Ok) here.
-                            // For the join-first-host case, join_room defers the
-                            // ChangeHost(true) packet to the post-response compat queue
-                            // (bound to the origin, after JoinRoom(Ok) is flushed). Sending
-                            // it here would duplicate the message and can arrive out of
-                            // order (before JoinRoom(Ok)), confusing the client.
+                            // The AddUser handler promotes the first ordinary player in
+                            // a hostless room without broadcasting; join_room reads that
+                            // promotion back and defers the single ChangeHost(true) to
+                            // the post-response compat queue (bound to the origin, after
+                            // JoinRoom(Ok) is flushed). Sending it here would duplicate
+                            // the message and can arrive out of order (before
+                            // JoinRoom(Ok)), confusing the client.
                         } else if no_response.is_none() && !is_join_room {
                             // A None result that is neither NoResponseExpected nor
                             // JoinRoom's internally-delivered response is a silent

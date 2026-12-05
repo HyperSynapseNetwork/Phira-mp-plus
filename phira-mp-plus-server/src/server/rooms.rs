@@ -161,24 +161,23 @@ impl PlusServerState {
         Ok(result)
     }
 
-    /// 如果房间没有真实房主或系统 `?` 房主，让指定普通玩家成为房主。
+    /// 如果房间没有真实房主，让指定普通玩家成为房主。
     ///
     /// After actor cutover, host is always managed via actor snapshot and
     /// mailbox commands. Host is set at actor init (player-created rooms from
-    /// `creator_id`) or via SetHost (admin). The AddUser handler never assigns
-    /// host to a joiner — empty/system-hosted rooms keep `host_id = None`
-    /// (host -1). This function serves as an additional safety net for paths
-    /// (like force_move) that bypass AddUser.
+    /// `creator_id`), by the `AddUser` handler (first ordinary player in a
+    /// hostless room), or via SetHost (admin). This function serves as a
+    /// safety net for paths (like force_move) that bypass the join path.
     ///
     /// `announce` controls whether a first-host assignment broadcasts
     /// `ChangeHost(true)` inline (via the actor SetHost handler). The JOIN path
-    /// passes `announce=false`: the actor AddUser already promoted the joiner,
-    /// so this returns whether the user is the host WITHOUT calling set_host —
-    /// the caller (join_room) defers the `ChangeHost(true)` packet to the
-    /// post-response compat queue so it can never arrive before JoinRoom(Ok)
-    /// or reach a new session after a reconnect. Non-join paths (leave_room
-    /// host reassign, force_move) pass `announce=true` and keep the immediate
-    /// set_host broadcast.
+    /// passes `announce=false`: the actor `AddUser` already promoted the
+    /// joiner, so this ONLY reports whether the user is the host without
+    /// calling set_host — the caller (join_room) defers the single
+    /// `ChangeHost(true)` packet to the post-response compat queue so it can
+    /// never arrive before JoinRoom(Ok) or reach a new session after a
+    /// reconnect. Non-join paths (force_move) pass `announce=true` and keep
+    /// the immediate set_host broadcast.
     pub async fn assign_room_host_if_missing(
         &self,
         room: &Arc<crate::room::Room>,
@@ -203,14 +202,12 @@ impl PlusServerState {
         if control.host_id.is_some() {
             return control.host_id == Some(user.id);
         }
-        if control.system_host {
-            return false;
-        }
         if !announce {
-            // The actor AddUser promotes the first non-monitor joiner
-            // without broadcasting. Never call set_host here — the inline
-            // ChangeHost(true) would arrive before JoinRoom(Ok). Report the
-            // promoted state so the caller schedules the compensation instead.
+            // The actor AddUser promotes the first ordinary player in a
+            // hostless room without broadcasting. Never call set_host here —
+            // the inline ChangeHost(true) would arrive before JoinRoom(Ok).
+            // Report the promoted state so the caller schedules the deferred
+            // ChangeHost(true) instead.
             return control.host_id == Some(user.id);
         }
         tracing::info!(

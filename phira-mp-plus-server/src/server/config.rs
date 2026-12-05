@@ -952,7 +952,9 @@ fn default_plugins_dir() -> String {
     "plugins".to_string()
 }
 fn default_monitors() -> Vec<i32> {
-    vec![2]
+    // DEC-06: no default monitor whitelist. Normal accounts may only join as
+    // read-only monitors when an operator explicitly configures their id.
+    Vec::new()
 }
 fn default_true() -> bool {
     true
@@ -1158,7 +1160,10 @@ mod tests {
         .unwrap();
         assert_eq!(config.port, 12346);
         assert_eq!(config.http_port, 12347);
-        assert_eq!(config.monitors, vec![2]);
+        assert!(
+            config.monitors.is_empty(),
+            "DEC-06: the default monitor whitelist must be empty"
+        );
         assert_eq!(
             config.extensions_file.as_deref(),
             Some("data/extensions.json")
@@ -1185,6 +1190,14 @@ mod tests {
         .expect("unknown/stale fields must be ignored, not rejected");
         // 未知字段被忽略；已知字段（chat_enabled）走默认值 true。
         assert!(config.chat_enabled);
+    }
+
+    #[test]
+    fn default_monitor_whitelist_is_empty() {
+        // DEC-06: no built-in monitor id. Operators must opt in explicitly.
+        assert!(PlusConfig::default().monitors.is_empty());
+        let partial: PlusConfig = serde_yaml::from_str("chat_enabled: true\n").unwrap();
+        assert!(partial.monitors.is_empty());
     }
 
     #[test]

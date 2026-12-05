@@ -41,9 +41,10 @@ graceful_shutdown_timeout_secs: 20
 
 # ---- 认证 / Phira API ----
 
-# 允许旁观的 Phira 用户 ID 列表
-monitors:
-  - 2
+# 允许以只读旁观身份加入的 Phira 用户 ID 列表（默认空）。
+# 普通账号携带 JoinRoom{monitor:true} 时只有在此列表中的 ID 才会被接受；
+# GameMonitor 认证使用独立的负 ID 身份，不受此列表限制。
+monitors: []
 
 # 全局 Phira API 端点。认证默认使用它；房间未设置覆盖时，查谱面、查成绩也使用它。
 # 单个房间可用 `room set <房间ID> phira_api_endpoint <url>` 临时覆盖，设置后立即生效。

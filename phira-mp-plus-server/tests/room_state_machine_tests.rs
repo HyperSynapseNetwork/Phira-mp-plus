@@ -18,9 +18,15 @@
 //!   (the observable "no dirty state" invariant the Uncertain delivery path
 //!   relies on; Uncertain itself is decided by the mailbox in `session_room`).
 
-use phira_mp_common::{Message, ServerCommand};
-use phira_mp_plus_server::room::InternalRoomState;
+use phira_mp_common::{Message, RoomId, ServerCommand};
+use phira_mp_plus_server::benchmark::sandbox::BenchmarkSandbox;
+use phira_mp_plus_server::l10n::Language;
+use phira_mp_plus_server::room::{InternalRoomState, Room};
 use phira_mp_plus_server::room_actor::test_harness::{RoomHarness, TestRoomCommand};
+use phira_mp_plus_server::server::config::PlusConfig;
+use phira_mp_plus_server::session::User;
+use std::sync::atomic::Ordering;
+use std::sync::{Arc, Weak};
 
 fn wait_for_ready(started: &[i32], admin_started: bool) -> InternalRoomState {
     InternalRoomState::WaitForReady {
@@ -401,4 +407,280 @@ async fn rejected_set_host_and_kick_leave_state_unchanged() {
     assert!(good_host.is_ok());
     assert_eq!(harness.actor.state.control.host_id, Some(2));
     assert!(!harness.actor.state.control.system_host);
+}
+
+#[tokio::test]
+async fn last_player_leave_keeps_room_alive_while_monitor_online() {
+    let mut harness = RoomHarness::new("t-monitor-keepalive", &[(1, "p1")], &[(10, "monitor")]);
+    harness.set_host(Some(1));
+
+    let kicked = harness
+        .execute(TestRoomCommand::KickUser { target_id: 1 })
+        .await;
+    assert!(
+        kicked.is_ok(),
+        "kicking the last player must succeed, got {:?}",
+        kicked.error_message()
+    );
+    assert!(
+        !harness.lifecycle().room_removed(),
+        "DEC-03: an online monitor must keep the room alive after the last player leaves"
+    );
+    assert_eq!(harness.actor.state.members.users, Vec::<i32>::new());
+    assert_eq!(
+        harness.actor.state.members.monitors,
+        vec![10],
+        "the monitor identity must remain in the room"
+    );
+    assert_eq!(
+        harness.actor.state.control.host_id, None,
+        "DEC-05: an offline player must not stay host"
+    );
+    assert!(
+        harness.actor.state.control.system_host,
+        "host control must fall back to the system host (-1)"
+    );
+
+    // The now-empty room is dropped when its last monitor leaves.
+    let monitor_left = harness
+        .execute(TestRoomCommand::RemoveUser { user_id: 10 })
+        .await;
+    assert!(
+        monitor_left.is_ok(),
+        "monitor leave should succeed, got {:?}",
+        monitor_left.error_message()
+    );
+    assert!(
+        harness.lifecycle().room_removed(),
+        "DEC-03: a monitor leaving an already-empty room must trigger cleanup"
+    );
+}
+
+#[tokio::test]
+async fn monitor_leave_does_not_accrue_playtime_or_delete_players() {
+    let mut harness = RoomHarness::new("t-monitor-playtime", &[(1, "p1")], &[(10, "monitor")]);
+    harness.set_host(Some(1));
+
+    let monitor_left = harness
+        .execute(TestRoomCommand::RemoveUser { user_id: 10 })
+        .await;
+    assert!(monitor_left.is_ok());
+    assert!(
+        !harness.lifecycle().room_removed(),
+        "the player is still in the room"
+    );
+    assert_eq!(
+        harness.lifecycle().playtime_leaves(),
+        0,
+        "DEC-04: monitor leave must not accrue playtime"
+    );
+    assert_eq!(harness.actor.state.members.users, vec![1]);
+    assert_eq!(harness.actor.state.members.monitors, Vec::<i32>::new());
+    assert_eq!(harness.actor.state.control.host_id, Some(1));
+
+    let player_left = harness
+        .execute(TestRoomCommand::RemoveUser { user_id: 1 })
+        .await;
+    assert!(player_left.is_ok());
+    assert!(
+        harness.lifecycle().room_removed(),
+        "the room drops once both identities are gone"
+    );
+    assert_eq!(
+        harness.lifecycle().playtime_leaves(),
+        1,
+        "a player leave still accrues playtime"
+    );
+}
+
+#[tokio::test]
+async fn player_and_game_monitor_with_same_account_id_coexist() {
+    // GameMonitor connections use the negative id (-n); the ordinary player
+    // keeps n. Kicking one identity must not remove the other.
+    let mut harness = RoomHarness::new("t-game-monitor-id", &[(1, "p1")], &[(-1, "gm")]);
+    harness.set_host(Some(1));
+
+    let monitor_kicked = harness
+        .execute(TestRoomCommand::KickUser { target_id: -1 })
+        .await;
+    assert!(
+        monitor_kicked.is_ok(),
+        "kicking the GameMonitor should succeed, got {:?}",
+        monitor_kicked.error_message()
+    );
+    assert_eq!(
+        harness.actor.state.members.users,
+        vec![1],
+        "the ordinary player must survive the monitor kick"
+    );
+    assert_eq!(harness.actor.state.members.monitors, Vec::<i32>::new());
+    assert_eq!(harness.actor.state.control.host_id, Some(1));
+    assert!(!harness.lifecycle().room_removed());
+
+    let player_kicked = harness
+        .execute(TestRoomCommand::KickUser { target_id: 1 })
+        .await;
+    assert!(player_kicked.is_ok());
+    assert!(
+        harness.lifecycle().room_removed(),
+        "the room is empty and must be dropped"
+    );
+}
+
+#[tokio::test]
+async fn monitor_cannot_be_promoted_to_host() {
+    let mut harness = RoomHarness::new("t-monitor-host", &[(1, "p1")], &[(10, "monitor")]);
+    harness.set_host(Some(1));
+
+    let rejected = harness
+        .execute(TestRoomCommand::SetHost {
+            target_id: Some(10),
+        })
+        .await;
+    assert_eq!(
+        rejected.error_message().as_deref(),
+        Some("target is not a room member"),
+        "DEC-05: only ordinary online players may hold host"
+    );
+    assert_eq!(harness.actor.state.control.host_id, Some(1));
+    assert!(!harness.actor.state.control.system_host);
+}
+
+#[tokio::test]
+async fn first_player_joining_empty_room_becomes_host() {
+    let sandbox = BenchmarkSandbox::from_config(PlusConfig::default())
+        .expect("benchmark sandbox for room identity test");
+    let state = Arc::clone(sandbox.state());
+    let player = Arc::new(User::new(
+        1,
+        "first-player".to_string(),
+        Language::default(),
+        Arc::clone(&state),
+        None,
+    ));
+    let mut harness = RoomHarness::new("t-first-host", &[], &[]);
+    assert_eq!(harness.actor.state.control.host_id, None);
+    // Simulate a restored persistent empty room / server-created empty room:
+    // hostless with the system host (-1) active.
+    harness.actor.state.control.system_host = true;
+
+    // A monitor joining the hostless empty room must not take host.
+    let monitor = Arc::new(User::new(
+        -1,
+        "game-monitor".to_string(),
+        Language::default(),
+        Arc::clone(&state),
+        None,
+    ));
+    let monitor_added = harness.execute_add_user(Arc::clone(&monitor), true).await;
+    assert!(monitor_added.is_ok());
+    assert_eq!(
+        harness.actor.state.control.host_id, None,
+        "DEC-05: a monitor must never become host"
+    );
+
+    let added = harness.execute_add_user(Arc::clone(&player), false).await;
+    assert!(
+        added.is_ok(),
+        "AddUser should accept the first player, got {:?}",
+        added.error_message()
+    );
+    assert_eq!(
+        harness.actor.state.control.host_id,
+        Some(1),
+        "DEC-05: the first ordinary player in a hostless room becomes host"
+    );
+    assert!(!harness.actor.state.control.system_host);
+    assert_eq!(harness.actor.state.members.monitors, vec![-1]);
+}
+
+#[tokio::test]
+async fn real_room_on_user_leave_keeps_monitor_only_rooms_alive_until_monitor_leaves() {
+    let sandbox = BenchmarkSandbox::from_config(PlusConfig::default())
+        .expect("benchmark sandbox for room identity test");
+    let state = Arc::clone(sandbox.state());
+    let room_id: RoomId = "t-real-room-leave"
+        .to_string()
+        .try_into()
+        .expect("valid room id");
+    let room = Room::new_empty(room_id, None, Weak::new(), 100, None, 16, 16);
+    let player = Arc::new(User::new(
+        1,
+        "p1".to_string(),
+        Language::default(),
+        Arc::clone(&state),
+        None,
+    ));
+    let monitor = Arc::new(User::new(
+        -1,
+        "gm".to_string(),
+        Language::default(),
+        state,
+        None,
+    ));
+    monitor.monitor.store(true, Ordering::SeqCst);
+
+    assert!(room.add_user(Arc::downgrade(&player), false).await);
+    assert!(room.add_user(Arc::downgrade(&monitor), true).await);
+    assert!(
+        !room.on_user_leave(&player).await,
+        "DEC-03: the room survives the last player while a monitor is online"
+    );
+    assert!(
+        room.on_user_leave(&monitor).await,
+        "DEC-03: the monitor leaving the now-empty room triggers cleanup"
+    );
+
+    let monitor_only_id: RoomId = "t-real-room-monitor-only"
+        .to_string()
+        .try_into()
+        .expect("valid room id");
+    let monitor_only = Room::new_empty(monitor_only_id, None, Weak::new(), 100, None, 16, 16);
+    let solo_monitor = Arc::new(User::new(
+        -2,
+        "gm2".to_string(),
+        Language::default(),
+        Arc::clone(sandbox.state()),
+        None,
+    ));
+    solo_monitor.monitor.store(true, Ordering::SeqCst);
+    assert!(
+        monitor_only
+            .add_user(Arc::downgrade(&solo_monitor), true)
+            .await
+    );
+    assert!(
+        monitor_only.on_user_leave(&solo_monitor).await,
+        "a monitor-only room is dropped when its last monitor leaves"
+    );
+}
+
+#[tokio::test]
+async fn host_transfers_to_remaining_online_player_on_leave() {
+    let mut harness = RoomHarness::new("t-host-transfer", &[(1, "p1"), (2, "p2")], &[]);
+    harness.set_host(Some(1));
+
+    let left = harness
+        .execute(TestRoomCommand::RemoveUser { user_id: 1 })
+        .await;
+    assert!(
+        left.is_ok(),
+        "host leave should succeed, got {:?}",
+        left.error_message()
+    );
+    assert_eq!(
+        harness.actor.state.control.host_id,
+        Some(2),
+        "DEC-05: host transfers to the remaining online player"
+    );
+    assert!(!harness.actor.state.control.system_host);
+    assert!(!harness.lifecycle().room_removed());
+    assert!(
+        harness
+            .lifecycle()
+            .member_commands()
+            .iter()
+            .any(|command| matches!(command, ServerCommand::ChangeHost(true))),
+        "the new host must receive ChangeHost(true)"
+    );
 }
