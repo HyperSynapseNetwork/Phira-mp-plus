@@ -413,7 +413,8 @@ impl WitPluginComponent {
     ) -> Result<Self, String> {
         use crate::plugin_abi::wit_abi as wit;
         let host_instance_id = instance_id.clone();
-        let host = crate::wit_host::WitPluginHost::new(ctx.clone(), plugin_name.clone(), instance_id);
+        let host =
+            crate::wit_host::WitPluginHost::new(ctx.clone(), plugin_name.clone(), instance_id);
         let memory_bytes = runtime.max_memory_mb.max(1).saturating_mul(1024 * 1024);
         // `memory_size` is per memory, so a large `memories` count multiplies
         // the real cap. A component plugin needs one memory per core module it
@@ -516,8 +517,7 @@ impl WitPluginComponent {
     }
 
     fn is_instance_corruption(error: &str) -> bool {
-        error.contains("cannot enter component instance")
-            || error.contains("cannot enter instance")
+        error.contains("cannot enter component instance") || error.contains("cannot enter instance")
     }
 
     fn call_init_once(&mut self) -> Result<(), String> {
@@ -755,7 +755,10 @@ impl WitPluginComponent {
             .iter()
             .map(|v| crate::wit_host::json_value_to_wit(v))
             .collect();
-        let result = match self.component.call_on_api(&mut self.store, method, &wit_args) {
+        let result = match self
+            .component
+            .call_on_api(&mut self.store, method, &wit_args)
+        {
             Ok(result) => result,
             Err(error) if Self::is_instance_corruption(&error.to_string()) => {
                 let error = error.to_string();
@@ -1015,10 +1018,7 @@ mod tests {
             c.call_init().unwrap();
             let result = c.call_api("host.api_call", &[serde_json::json!("admin.list")]);
             let v = result.expect("host.api_call should return Ok value (error encoded in JSON)");
-            let error = v
-                .get("error")
-                .and_then(|e| e.as_str())
-                .unwrap_or_default();
+            let error = v.get("error").and_then(|e| e.as_str()).unwrap_or_default();
             assert!(
                 error.contains("requires capability"),
                 "admin method must be refused by the capability check, got: {v}"
@@ -1038,10 +1038,7 @@ mod tests {
                 ],
             );
             let v = result.expect("host.api_call should return Ok value");
-            let error = v
-                .get("error")
-                .and_then(|e| e.as_str())
-                .unwrap_or_default();
+            let error = v.get("error").and_then(|e| e.as_str()).unwrap_or_default();
             assert!(
                 error.contains("requires capability"),
                 "room.manage method must be refused by the capability check, got: {v}"
@@ -1054,10 +1051,7 @@ mod tests {
             c.call_init().unwrap();
             let result = c.call_api("host.api_call", &[serde_json::json!("rooms.list")]);
             let v = result.expect("host.api_call should return Ok value");
-            let error = v
-                .get("error")
-                .and_then(|e| e.as_str())
-                .unwrap_or_default();
+            let error = v.get("error").and_then(|e| e.as_str()).unwrap_or_default();
             // Default capabilities include state.read, so the call reaches the
             // mock handler (which has no rooms.list) instead of being refused.
             assert!(

@@ -938,10 +938,7 @@ impl TuiApp {
                 ),
                 None => "[命令运行中] 按 X 结束".to_string(),
             };
-            frame.render_widget(
-                Paragraph::new(pad_cells(&status_line, width)),
-                chunks[3],
-            );
+            frame.render_widget(Paragraph::new(pad_cells(&status_line, width)), chunks[3]);
             frame.render_widget(
                 Paragraph::new(pad_cells("> (输入已锁定)", width)),
                 chunks[4],
@@ -1137,8 +1134,8 @@ fn render_progress_bar(progress: Option<(u64, u64)>, width: usize) -> String {
             let pct = (current as f64 / total as f64) * 100.0;
             let bar_width = width.saturating_sub(8).max(1);
             let filled = ((pct / 100.0) * bar_width as f64) as usize;
-            let bar = "█".repeat(filled.min(bar_width))
-                + &"░".repeat(bar_width.saturating_sub(filled));
+            let bar =
+                "█".repeat(filled.min(bar_width)) + &"░".repeat(bar_width.saturating_sub(filled));
             format!("[{bar}] {:.0}%", pct)
         }
         _ => {
@@ -1230,10 +1227,7 @@ pub fn run_stdin_cli_with_logs(
                     continue;
                 }
                 if status.is_locked() {
-                    let hotkey = status
-                        .snapshot()
-                        .map(|s| s.cancel_hotkey)
-                        .unwrap_or('x');
+                    let hotkey = status.snapshot().map(|s| s.cancel_hotkey).unwrap_or('x');
                     if command == hotkey.to_string() {
                         status.request_cancel();
                     }
@@ -1282,8 +1276,12 @@ mod tests {
     #[test]
     fn screen_ctrl_h_is_backspace_but_plain_h_is_text() {
         let (tx, _rx): (tokio::sync::mpsc::Sender<String>, _) = tokio::sync::mpsc::channel(1024);
-        let mut app =
-            TuiApp::new(tx, false, false, Arc::new(crate::cli_status::CliStatus::new()));
+        let mut app = TuiApp::new(
+            tx,
+            false,
+            false,
+            Arc::new(crate::cli_status::CliStatus::new()),
+        );
         app.insert_text("ah");
         app.handle_key(KeyEvent::new(KeyCode::Char('h'), KeyModifiers::CONTROL));
         assert_eq!(app.input, "a");

@@ -65,8 +65,7 @@ impl DynamicRouter {
             .iter()
             .filter(|entry| entry.method.as_ref() == Some(method))
             .find_map(|entry| {
-                match_route(&entry.pattern, path)
-                    .map(|params| (Arc::clone(&entry.handler), params))
+                match_route(&entry.pattern, path).map(|params| (Arc::clone(&entry.handler), params))
             })
             .or_else(|| {
                 self.entries
@@ -117,7 +116,6 @@ fn match_route(pattern: &str, path: &str) -> Option<Vec<String>> {
     }
     Some(params)
 }
-
 
 /// Decode percent-encoded path segments (e.g. room names with spaces or
 /// non-ASCII characters) without pulling in a new dependency.

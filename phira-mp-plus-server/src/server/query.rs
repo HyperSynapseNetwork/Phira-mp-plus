@@ -43,7 +43,11 @@ fn parse_sse_stream_registration(args: &[Value]) -> Result<(String, String, Vec<
         let event_types = config
             .get("event_types")
             .and_then(|v| v.as_array())
-            .map(|arr| arr.iter().filter_map(|v| v.as_str().map(String::from)).collect())
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|v| v.as_str().map(String::from))
+                    .collect()
+            })
             .unwrap_or_default();
         return Ok((path.to_string(), plugin.to_string(), event_types));
     }
@@ -128,15 +132,9 @@ pub(crate) fn server_state_query_inner(
             rx.recv_timeout(runtime_state_query_timeout())
                 .unwrap_or(Err("runtime.status timeout".to_string()))
         }
-        "benchmark.reports" => {
-            Err("benchmark.reports is no longer available".to_string())
-        }
-        "benchmark.latest" => {
-            Err("benchmark.latest is no longer available".to_string())
-        }
-        "benchmark.history" => {
-            Err("benchmark.history is no longer available".to_string())
-        }
+        "benchmark.reports" => Err("benchmark.reports is no longer available".to_string()),
+        "benchmark.latest" => Err("benchmark.latest is no longer available".to_string()),
+        "benchmark.history" => Err("benchmark.history is no longer available".to_string()),
         "rooms.history" => {
             let users = crate::read_lock!(state.rooms);
             let rooms_snapshot: Vec<Value> = users.iter().map(|(_, room)| {
@@ -184,10 +182,12 @@ pub(crate) fn server_state_query_inner(
                 Ok(history) => history
                     .iter()
                     .filter_map(|msg| match msg {
-                        phira_mp_common::Message::Chat { user, content } => Some(serde_json::json!({
-                            "user": user,
-                            "content": content,
-                        })),
+                        phira_mp_common::Message::Chat { user, content } => {
+                            Some(serde_json::json!({
+                                "user": user,
+                                "content": content,
+                            }))
+                        }
                         _ => None,
                     })
                     .collect(),
@@ -371,8 +371,12 @@ fn server_state_query_dispatch(
                     .fetch_one(&pool)
                     .await
                 {
-                    Ok(count) => { let _ = tx.send(Ok(serde_json::json!(count))); }
-                    Err(e) => { let _ = tx.send(Err(format!("database error: {e}"))); }
+                    Ok(count) => {
+                        let _ = tx.send(Ok(serde_json::json!(count)));
+                    }
+                    Err(e) => {
+                        let _ = tx.send(Err(format!("database error: {e}")));
+                    }
                 }
             });
             rx.recv_timeout(runtime_state_query_timeout())
@@ -389,8 +393,12 @@ fn server_state_query_dispatch(
                     .fetch_one(&pool)
                     .await
                 {
-                    Ok(count) => { let _ = tx.send(Ok(serde_json::json!(count))); }
-                    Err(e) => { let _ = tx.send(Err(format!("database error: {e}"))); }
+                    Ok(count) => {
+                        let _ = tx.send(Ok(serde_json::json!(count)));
+                    }
+                    Err(e) => {
+                        let _ = tx.send(Err(format!("database error: {e}")));
+                    }
                 }
             });
             rx.recv_timeout(runtime_state_query_timeout())
@@ -562,10 +570,14 @@ fn server_state_query_dispatch(
                                 }
                                 let call_result = match tokio::runtime::Handle::try_current() {
                                     Ok(handle) => handle.block_on(pm.call_plugin_api(
-                                        &pn, &route_path_for_closure, args,
+                                        &pn,
+                                        &route_path_for_closure,
+                                        args,
                                     )),
                                     Err(_) => futures::executor::block_on(pm.call_plugin_api(
-                                        &pn, &route_path_for_closure, args,
+                                        &pn,
+                                        &route_path_for_closure,
+                                        args,
                                     )),
                                 };
                                 match call_result {
@@ -585,7 +597,8 @@ fn server_state_query_dispatch(
                                         {
                                             Some(status)
                                                 if (400..=599).contains(&status)
-                                                    && val.get("error").is_some() => {
+                                                    && val.get("error").is_some() =>
+                                            {
                                                 let message = val
                                                     .get("error")
                                                     .and_then(serde_json::Value::as_str)
@@ -800,7 +813,11 @@ fn server_state_query_dispatch(
             let s = Arc::clone(state);
             let room_id = room_id.to_string();
             spawn_on_runtime(async move {
-                let _ = tx.send(s.room_commands.set_tournament(&s, &room_id, tournament).await);
+                let _ = tx.send(
+                    s.room_commands
+                        .set_tournament(&s, &room_id, tournament)
+                        .await,
+                );
             });
             rx.recv_timeout(runtime_state_query_timeout())
                 .unwrap_or(Err("room.set_tournament timeout".to_string()))
@@ -1065,7 +1082,8 @@ fn server_state_query_dispatch(
                 spawn_on_runtime(async move {
                     let _ = tx.send(handler(method, args).await);
                 });
-                return rx.recv_timeout(runtime_state_query_timeout())
+                return rx
+                    .recv_timeout(runtime_state_query_timeout())
                     .unwrap_or(Err("handler dispatch timeout".to_string()));
             }
             Err(format!("unknown method: {method}"))

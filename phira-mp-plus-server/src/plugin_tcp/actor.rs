@@ -6,10 +6,9 @@
 
 use crate::plugin_tcp::events::{tcp_connect, tcp_listen};
 use crate::plugin_tcp::{
-    lock, CloseMap, ConnectionMap, HandleReadBytesMap, PluginEventChannel, PluginTcpCommand, PluginTcpInternal, PushOutcome,
-    ReadBufMap, SyncReply,
-    MAX_CONNECTIONS_PER_PLUGIN, MAX_LISTENERS_PER_PLUGIN, MAX_PENDING_ACCEPTS_PER_LISTENER,
-    MAX_PENDING_EVENTS_PER_PLUGIN,
+    lock, CloseMap, ConnectionMap, HandleReadBytesMap, PluginEventChannel, PluginTcpCommand,
+    PluginTcpInternal, PushOutcome, ReadBufMap, SyncReply, MAX_CONNECTIONS_PER_PLUGIN,
+    MAX_LISTENERS_PER_PLUGIN, MAX_PENDING_ACCEPTS_PER_LISTENER, MAX_PENDING_EVENTS_PER_PLUGIN,
 };
 use std::collections::HashMap;
 use std::future::Future;
@@ -51,7 +50,13 @@ pub struct PluginTcpActor {
     conn_map: ConnectionMap,
     close_map: CloseMap,
     read_buf_map: ReadBufMap,
-    event_callback: Option<Arc<dyn Fn(String, serde_json::Value) -> Pin<Box<dyn Future<Output = ()> + Send>> + Send + Sync>>,
+    event_callback: Option<
+        Arc<
+            dyn Fn(String, serde_json::Value) -> Pin<Box<dyn Future<Output = ()> + Send>>
+                + Send
+                + Sync,
+        >,
+    >,
     /// Per-plugin bounded event channels.
     event_channels: HashMap<String, Arc<PluginEventChannel>>,
     /// Per-plugin event worker task handles.  One entry per worker (there are
@@ -102,21 +107,32 @@ impl PluginTcpActor {
     /// Return the event callback for wiring (used by PluginManager).
     pub fn event_callback(
         &self,
-    ) -> Option<Arc<dyn Fn(String, serde_json::Value) -> Pin<Box<dyn Future<Output = ()> + Send>> + Send + Sync>>
-    {
+    ) -> Option<
+        Arc<
+            dyn Fn(String, serde_json::Value) -> Pin<Box<dyn Future<Output = ()> + Send>>
+                + Send
+                + Sync,
+        >,
+    > {
         self.event_callback.clone()
     }
 
     pub fn set_event_callback(
         &mut self,
-        cb: Arc<dyn Fn(String, serde_json::Value) -> Pin<Box<dyn Future<Output = ()> + Send>> + Send + Sync>,
+        cb: Arc<
+            dyn Fn(String, serde_json::Value) -> Pin<Box<dyn Future<Output = ()> + Send>>
+                + Send
+                + Sync,
+        >,
     ) {
         self.event_callback = Some(cb);
     }
 
     /// Remove all handles owned by a plugin (for unload cleanup).
     pub fn remove_plugin_handles(&mut self, plugin_id: &str) {
-        let handles: Vec<u64> = self.handle_owner.iter()
+        let handles: Vec<u64> = self
+            .handle_owner
+            .iter()
             .filter(|(_, owner)| owner.as_str() == plugin_id)
             .map(|(h, _)| *h)
             .collect();
@@ -124,13 +140,17 @@ impl PluginTcpActor {
             self.close_handle(h);
         }
         // Clean up pending connect attempts for this plugin
-        let pending: Vec<u64> = self.pending_connects.iter()
+        let pending: Vec<u64> = self
+            .pending_connects
+            .iter()
             .filter(|(_, (pid, _))| pid == plugin_id)
             .map(|(h, _)| *h)
             .collect();
         for h in pending {
             if let Some((_, reply)) = self.pending_connects.remove(&h) {
-                let _ = reply.send(Err(format!("plugin '{plugin_id}' removed while connecting")));
+                let _ = reply.send(Err(format!(
+                    "plugin '{plugin_id}' removed while connecting"
+                )));
             }
         }
         self.plugin_connections.remove(plugin_id);
@@ -176,13 +196,17 @@ impl PluginTcpActor {
             if let Some(ref pid) = plugin_id {
                 if let Some(cnt) = self.plugin_connections.get_mut(pid) {
                     *cnt = cnt.saturating_sub(1);
-                    if *cnt == 0 { self.plugin_connections.remove(pid); }
+                    if *cnt == 0 {
+                        self.plugin_connections.remove(pid);
+                    }
                 }
                 if buf_len > 0 {
                     let mut prb = lock(&self.plugin_read_bytes);
                     if let Some(total) = prb.get_mut(pid) {
                         *total = total.saturating_sub(buf_len);
-                        if *total == 0 { prb.remove(pid); }
+                        if *total == 0 {
+                            prb.remove(pid);
+                        }
                     }
                 }
             }
@@ -194,7 +218,9 @@ impl PluginTcpActor {
             if let Some(ref pid) = plugin_id {
                 if let Some(cnt) = self.plugin_listeners.get_mut(pid) {
                     *cnt = cnt.saturating_sub(1);
-                    if *cnt == 0 { self.plugin_listeners.remove(pid); }
+                    if *cnt == 0 {
+                        self.plugin_listeners.remove(pid);
+                    }
                 }
             }
             if let Some(tx) = listener.close_tx {
@@ -212,7 +238,12 @@ impl PluginTcpActor {
         h
     }
 
-    fn emit_event(&self, plugin_id: &str, event_type: &str, payload: serde_json::Value) -> PushOutcome {
+    fn emit_event(
+        &self,
+        plugin_id: &str,
+        event_type: &str,
+        payload: serde_json::Value,
+    ) -> PushOutcome {
         match self.event_channels.get(plugin_id) {
             Some(channel) => channel.push(event_type.to_string(), payload),
             None => PushOutcome::Dropped,
@@ -221,9 +252,10 @@ impl PluginTcpActor {
 
     fn ensure_event_channel(&mut self, plugin_id: &str) -> Arc<PluginEventChannel> {
         use std::collections::hash_map::Entry;
-        let cb = self.event_callback.clone().unwrap_or_else(|| {
-            Arc::new(|_: String, _: serde_json::Value| Box::pin(async {}))
-        });
+        let cb = self
+            .event_callback
+            .clone()
+            .unwrap_or_else(|| Arc::new(|_: String, _: serde_json::Value| Box::pin(async {})));
         match self.event_channels.entry(plugin_id.to_string()) {
             Entry::Occupied(e) => Arc::clone(e.get()),
             Entry::Vacant(e) => {
@@ -292,7 +324,8 @@ impl PluginTcpActor {
                 }
                 // Track ALL worker handles so unload can abort every task
                 // (previously only one was kept; the others leaked).
-                self.event_workers.insert(plugin_id.to_string(), worker_handles);
+                self.event_workers
+                    .insert(plugin_id.to_string(), worker_handles);
                 e.insert(channel).clone()
             }
         }
@@ -451,195 +484,258 @@ impl PluginTcpActor {
 
     async fn handle_command(&mut self, cmd: PluginTcpCommand) {
         match cmd {
-                PluginTcpCommand::Connect { plugin_id, addr, allow_private, reply } => {
-                    if self.count_plugin_connections(&plugin_id) >= MAX_CONNECTIONS_PER_PLUGIN {
-                        let _ = reply.send(Err(format!("plugin '{plugin_id}' connection quota exceeded ({MAX_CONNECTIONS_PER_PLUGIN})")));
-                        return;
-                    }
-                    let handle = self.alloc_handle();
-                    // Store reply so we can send it asynchronously when connect completes
-                    self.pending_connects.insert(handle, (plugin_id.clone(), reply));
-                    // Pre-reserve the connection slot for quota accuracy
-                    *self.plugin_connections.entry(plugin_id.clone()).or_insert(0) += 1;
+            PluginTcpCommand::Connect {
+                plugin_id,
+                addr,
+                allow_private,
+                reply,
+            } => {
+                if self.count_plugin_connections(&plugin_id) >= MAX_CONNECTIONS_PER_PLUGIN {
+                    let _ = reply.send(Err(format!("plugin '{plugin_id}' connection quota exceeded ({MAX_CONNECTIONS_PER_PLUGIN})")));
+                    return;
+                }
+                let handle = self.alloc_handle();
+                // Store reply so we can send it asynchronously when connect completes
+                self.pending_connects
+                    .insert(handle, (plugin_id.clone(), reply));
+                // Pre-reserve the connection slot for quota accuracy
+                *self
+                    .plugin_connections
+                    .entry(plugin_id.clone())
+                    .or_insert(0) += 1;
 
-                    let event_channel = self.ensure_event_channel(&plugin_id);
+                let event_channel = self.ensure_event_channel(&plugin_id);
 
-                    let cm = Arc::clone(&self.conn_map);
-                    let rbm = Arc::clone(&self.read_buf_map);
-                    let hrb = Arc::clone(&self.handle_read_bytes);
-                    let itx = self.internal_tx.clone();
-                    let itx_for_result = self.internal_tx.clone();
-                    let prb = Arc::clone(&self.plugin_read_bytes);
-                    let pid = plugin_id.clone();
-                    let addr_clone = addr.clone();
+                let cm = Arc::clone(&self.conn_map);
+                let rbm = Arc::clone(&self.read_buf_map);
+                let hrb = Arc::clone(&self.handle_read_bytes);
+                let itx = self.internal_tx.clone();
+                let itx_for_result = self.internal_tx.clone();
+                let prb = Arc::clone(&self.plugin_read_bytes);
+                let pid = plugin_id.clone();
+                let addr_clone = addr.clone();
 
-                    // Spawn connect in its own task so a slow address doesn't
-                    // block the actor loop.
-                    tokio::spawn(async move {
-                        let result = tcp_connect(
-                            &addr_clone, allow_private, handle, pid.clone(), cm, rbm, hrb, itx, prb, event_channel,
-                        ).await;
-                        let _ = itx_for_result.send(PluginTcpInternal::ConnectCompleted {
+                // Spawn connect in its own task so a slow address doesn't
+                // block the actor loop.
+                tokio::spawn(async move {
+                    let result = tcp_connect(
+                        &addr_clone,
+                        allow_private,
+                        handle,
+                        pid.clone(),
+                        cm,
+                        rbm,
+                        hrb,
+                        itx,
+                        prb,
+                        event_channel,
+                    )
+                    .await;
+                    let _ = itx_for_result
+                        .send(PluginTcpInternal::ConnectCompleted {
                             handle,
                             plugin_id: pid,
                             addr: addr_clone,
                             result,
-                        }).await;
-                    });
+                        })
+                        .await;
+                });
+            }
+            PluginTcpCommand::Listen {
+                plugin_id,
+                addr,
+                reply,
+            } => {
+                if self.count_plugin_listeners(&plugin_id) >= MAX_LISTENERS_PER_PLUGIN {
+                    let _ = reply.send(Err(format!(
+                        "plugin '{plugin_id}' listener quota exceeded ({MAX_LISTENERS_PER_PLUGIN})"
+                    )));
+                    return;
                 }
-                PluginTcpCommand::Listen { plugin_id, addr, reply } => {
-                    if self.count_plugin_listeners(&plugin_id) >= MAX_LISTENERS_PER_PLUGIN {
-                        let _ = reply.send(Err(format!("plugin '{plugin_id}' listener quota exceeded ({MAX_LISTENERS_PER_PLUGIN})")));
-                        return;
-                    }
-                    let handle = self.alloc_handle();
-                    let event_channel = self.ensure_event_channel(&plugin_id);
-                    let rbm = Arc::clone(&self.read_buf_map);
-                    let hrb = Arc::clone(&self.handle_read_bytes);
-                    let prb = Arc::clone(&self.plugin_read_bytes);
+                let handle = self.alloc_handle();
+                let event_channel = self.ensure_event_channel(&plugin_id);
+                let rbm = Arc::clone(&self.read_buf_map);
+                let hrb = Arc::clone(&self.handle_read_bytes);
+                let prb = Arc::clone(&self.plugin_read_bytes);
 
-                    match tcp_listen(&addr, handle, self.internal_tx.clone(), rbm, hrb, prb, event_channel).await {
-                        Ok(close_tx) => {
-                            self.handle_owner.insert(handle, plugin_id.clone());
-                            *self.plugin_listeners.entry(plugin_id.clone()).or_insert(0) += 1;
-                            self.listeners.insert(
-                                handle,
-                                Listener {
-                                    addr: addr.clone(),
-                                    close_tx: Some(close_tx),
-                                    pending_accepts: Vec::new(),
-                                },
-                            );
-                            info!(%handle, %addr, "tcp listener started");
-                            let _ = reply.send(Ok(handle));
-                        }
-                        Err(e) => {
-                            warn!(%handle, %addr, error = %e, "tcp listen failed");
-                            let _ = reply.send(Err(e));
-                        }
-                    }
-                }
-                PluginTcpCommand::Send { plugin_id, handle, bytes } => {
-                    if let Err(_e) = self.check_owner(handle, &plugin_id) { return; }
-                    // Drop the conn_map guard BEFORE emitting an error that may
-                    // close the handle — close_handle needs &mut self while the
-                    // guard borrows self.conn_map (E0502).
-                    let send_result = {
-                        let map = lock(&self.conn_map);
-                        match map.get(&handle) {
-                            Some(tx) => tx.try_send(bytes).map_err(|e| e.to_string()),
-                            None => Err("unknown handle".to_string()),
-                        }
-                    };
-                    if let Err(e) = send_result {
-                        warn!(%handle, error = %e, "tcp send failed");
-                        let outcome = self.emit_event(
-                            &plugin_id,
-                            "tcp:error",
-                            serde_json::json!({"handle": handle, "plugin_id": &plugin_id, "error": e}),
+                match tcp_listen(
+                    &addr,
+                    handle,
+                    self.internal_tx.clone(),
+                    rbm,
+                    hrb,
+                    prb,
+                    event_channel,
+                )
+                .await
+                {
+                    Ok(close_tx) => {
+                        self.handle_owner.insert(handle, plugin_id.clone());
+                        *self.plugin_listeners.entry(plugin_id.clone()).or_insert(0) += 1;
+                        self.listeners.insert(
+                            handle,
+                            Listener {
+                                addr: addr.clone(),
+                                close_tx: Some(close_tx),
+                                pending_accepts: Vec::new(),
+                            },
                         );
-                        if matches!(outcome, PushOutcome::Overflow { .. }) {
-                            // The plugin cannot receive error notifications —
-                            // force-close the connection.
-                            warn!(%handle, "tcp:error lifecycle event overflowed; closing connection");
-                            self.close_handle(handle);
-                        }
+                        info!(%handle, %addr, "tcp listener started");
+                        let _ = reply.send(Ok(handle));
+                    }
+                    Err(e) => {
+                        warn!(%handle, %addr, error = %e, "tcp listen failed");
+                        let _ = reply.send(Err(e));
                     }
                 }
-                PluginTcpCommand::Close { plugin_id, handle } => {
-                    if self.check_owner(handle, &plugin_id).is_ok() {
+            }
+            PluginTcpCommand::Send {
+                plugin_id,
+                handle,
+                bytes,
+            } => {
+                if let Err(_e) = self.check_owner(handle, &plugin_id) {
+                    return;
+                }
+                // Drop the conn_map guard BEFORE emitting an error that may
+                // close the handle — close_handle needs &mut self while the
+                // guard borrows self.conn_map (E0502).
+                let send_result = {
+                    let map = lock(&self.conn_map);
+                    match map.get(&handle) {
+                        Some(tx) => tx.try_send(bytes).map_err(|e| e.to_string()),
+                        None => Err("unknown handle".to_string()),
+                    }
+                };
+                if let Err(e) = send_result {
+                    warn!(%handle, error = %e, "tcp send failed");
+                    let outcome = self.emit_event(
+                        &plugin_id,
+                        "tcp:error",
+                        serde_json::json!({"handle": handle, "plugin_id": &plugin_id, "error": e}),
+                    );
+                    if matches!(outcome, PushOutcome::Overflow { .. }) {
+                        // The plugin cannot receive error notifications —
+                        // force-close the connection.
+                        warn!(%handle, "tcp:error lifecycle event overflowed; closing connection");
                         self.close_handle(handle);
-                        // Reclaim the connection's mailbox — the plugin closed
-                        // it, so queued events are no longer wanted.
-                        if let Some(channel) = self.event_channels.get(&plugin_id) {
-                            channel.remove_connection(handle);
-                        }
                     }
                 }
-                PluginTcpCommand::Accept { plugin_id, listener_handle, reply } => {
-                    let result = if let Err(e) = self.check_owner(listener_handle, &plugin_id) {
-                        Err(e)
-                    } else if let Some(listener) = self.listeners.get_mut(&listener_handle) {
-                        if let Some(conn_handle) = listener.pending_accepts.pop() {
-                            Ok(Some(conn_handle))
-                        } else {
+            }
+            PluginTcpCommand::Close { plugin_id, handle } => {
+                if self.check_owner(handle, &plugin_id).is_ok() {
+                    self.close_handle(handle);
+                    // Reclaim the connection's mailbox — the plugin closed
+                    // it, so queued events are no longer wanted.
+                    if let Some(channel) = self.event_channels.get(&plugin_id) {
+                        channel.remove_connection(handle);
+                    }
+                }
+            }
+            PluginTcpCommand::Accept {
+                plugin_id,
+                listener_handle,
+                reply,
+            } => {
+                let result = if let Err(e) = self.check_owner(listener_handle, &plugin_id) {
+                    Err(e)
+                } else if let Some(listener) = self.listeners.get_mut(&listener_handle) {
+                    if let Some(conn_handle) = listener.pending_accepts.pop() {
+                        Ok(Some(conn_handle))
+                    } else {
+                        Ok(None)
+                    }
+                } else {
+                    Err(format!("unknown listener handle: {listener_handle}"))
+                };
+                let _ = reply.send(result);
+            }
+            PluginTcpCommand::Recv {
+                plugin_id,
+                handle,
+                max_bytes,
+                reply,
+            } => {
+                let result = if let Err(e) = self.check_owner(handle, &plugin_id) {
+                    Err(e)
+                } else {
+                    let map = lock(&self.read_buf_map);
+                    if let Some(buf) = map.get(&handle) {
+                        if buf.is_empty() {
                             Ok(None)
-                        }
-                    } else {
-                        Err(format!("unknown listener handle: {listener_handle}"))
-                    };
-                    let _ = reply.send(result);
-                }
-                PluginTcpCommand::Recv { plugin_id, handle, max_bytes, reply } => {
-                    let result = if let Err(e) = self.check_owner(handle, &plugin_id) {
-                        Err(e)
-                    } else {
-                        let map = lock(&self.read_buf_map);
-                        if let Some(buf) = map.get(&handle) {
-                            if buf.is_empty() {
-                                Ok(None)
-                            } else {
-                                let len = (max_bytes as usize).min(buf.len());
-                                let data = buf[..len].to_vec();
-                                drop(map);
-                                if let Some(b) = lock(&self.read_buf_map).get_mut(&handle) {
-                                    b.drain(..len);
-                                }
-                                // Update per-handle and per-plugin read byte tracking
-                                let mut hrb = lock(&self.handle_read_bytes);
-                                if let Some(v) = hrb.get_mut(&handle) {
-                                    *v = v.saturating_sub(len);
-                                    if *v == 0 { hrb.remove(&handle); }
-                                }
-                                drop(hrb);
-                                let mut prb = lock(&self.plugin_read_bytes);
-                                if let Some(total) = prb.get_mut(&plugin_id) {
-                                    *total = total.saturating_sub(len);
-                                    if *total == 0 { prb.remove(&plugin_id); }
-                                }
-                                drop(prb);
-                                Ok(Some(data))
-                            }
                         } else {
-                            Err(format!("unknown connection handle: {handle}"))
+                            let len = (max_bytes as usize).min(buf.len());
+                            let data = buf[..len].to_vec();
+                            drop(map);
+                            if let Some(b) = lock(&self.read_buf_map).get_mut(&handle) {
+                                b.drain(..len);
+                            }
+                            // Update per-handle and per-plugin read byte tracking
+                            let mut hrb = lock(&self.handle_read_bytes);
+                            if let Some(v) = hrb.get_mut(&handle) {
+                                *v = v.saturating_sub(len);
+                                if *v == 0 {
+                                    hrb.remove(&handle);
+                                }
+                            }
+                            drop(hrb);
+                            let mut prb = lock(&self.plugin_read_bytes);
+                            if let Some(total) = prb.get_mut(&plugin_id) {
+                                *total = total.saturating_sub(len);
+                                if *total == 0 {
+                                    prb.remove(&plugin_id);
+                                }
+                            }
+                            drop(prb);
+                            Ok(Some(data))
                         }
-                    };
-                    let _ = reply.send(result);
-                }
-                PluginTcpCommand::PeerAddr { plugin_id, handle, reply } => {
-                    let result = if let Err(e) = self.check_owner(handle, &plugin_id) {
-                        Err(e)
-                    } else if let Some(conn) = self.connections.get(&handle) {
-                        Ok(conn.remote_addr.clone())
                     } else {
-                        Err(format!("unknown handle: {handle}"))
-                    };
-                    let _ = reply.send(result);
-                }
-                PluginTcpCommand::RemovePlugin { plugin_instance_id, reply } => {
-                    self.remove_plugin_handles(&plugin_instance_id);
-                    let _ = reply.send(Ok(()));
-                }
-                PluginTcpCommand::Stats { reply } => {
-                    let prb = lock(&self.plugin_read_bytes);
-                    let mut plugins = serde_json::Map::new();
-                    for (plugin_id, channel) in &self.event_channels {
-                        plugins.insert(
-                            plugin_id.clone(),
-                            serde_json::json!({
-                                "pending_events": channel.pending_count(),
-                                "pending_bytes": channel.pending_bytes(),
-                                "dropped_events": channel.dropped_count(),
-                                "dropped_lifecycle": channel.dropped_lifecycle(),
-                                "dropped_receive": channel.dropped_receive(),
-                                "dropped_bytes": channel.dropped_bytes(),
-                                "lifecycle_overflow": channel.lifecycle_overflow(),
-                                "pending_read_bytes": prb.get(plugin_id).copied().unwrap_or(0),
-                            }),
-                        );
+                        Err(format!("unknown connection handle: {handle}"))
                     }
-                    let _ = reply.send(Ok(serde_json::Value::Object(plugins)));
+                };
+                let _ = reply.send(result);
+            }
+            PluginTcpCommand::PeerAddr {
+                plugin_id,
+                handle,
+                reply,
+            } => {
+                let result = if let Err(e) = self.check_owner(handle, &plugin_id) {
+                    Err(e)
+                } else if let Some(conn) = self.connections.get(&handle) {
+                    Ok(conn.remote_addr.clone())
+                } else {
+                    Err(format!("unknown handle: {handle}"))
+                };
+                let _ = reply.send(result);
+            }
+            PluginTcpCommand::RemovePlugin {
+                plugin_instance_id,
+                reply,
+            } => {
+                self.remove_plugin_handles(&plugin_instance_id);
+                let _ = reply.send(Ok(()));
+            }
+            PluginTcpCommand::Stats { reply } => {
+                let prb = lock(&self.plugin_read_bytes);
+                let mut plugins = serde_json::Map::new();
+                for (plugin_id, channel) in &self.event_channels {
+                    plugins.insert(
+                        plugin_id.clone(),
+                        serde_json::json!({
+                            "pending_events": channel.pending_count(),
+                            "pending_bytes": channel.pending_bytes(),
+                            "dropped_events": channel.dropped_count(),
+                            "dropped_lifecycle": channel.dropped_lifecycle(),
+                            "dropped_receive": channel.dropped_receive(),
+                            "dropped_bytes": channel.dropped_bytes(),
+                            "lifecycle_overflow": channel.lifecycle_overflow(),
+                            "pending_read_bytes": prb.get(plugin_id).copied().unwrap_or(0),
+                        }),
+                    );
                 }
+                let _ = reply.send(Ok(serde_json::Value::Object(plugins)));
+            }
         }
     }
 }

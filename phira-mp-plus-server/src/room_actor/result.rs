@@ -290,17 +290,30 @@ impl RoomCommandPayload {
             Self::UserNotReady { room_id, user_id } => json!({
                 "ok": true, "room_id": room_id, "user_id": user_id,
             }),
-            Self::RoundResultSubmitted { room_id, user_id, score } => json!({
+            Self::RoundResultSubmitted {
+                room_id,
+                user_id,
+                score,
+            } => json!({
                 "ok": true, "room_id": room_id, "user_id": user_id, "score": score,
             }),
             Self::RoundAborted { room_id, user_id } => json!({
                 "ok": true, "room_id": room_id, "user_id": user_id,
             }),
-            Self::UserAdded { room_id, user_id, monitor, room_full } => json!({
+            Self::UserAdded {
+                room_id,
+                user_id,
+                monitor,
+                room_full,
+            } => json!({
                 "ok": true, "room_id": room_id, "user_id": user_id,
                 "monitor": monitor, "room_full": room_full,
             }),
-            Self::UserRemoved { room_id, user_id, room_dropped } => json!({
+            Self::UserRemoved {
+                room_id,
+                user_id,
+                room_dropped,
+            } => json!({
                 "ok": true, "room_id": room_id, "user_id": user_id,
                 "room_dropped": room_dropped,
             }),
@@ -313,10 +326,17 @@ impl RoomCommandPayload {
             Self::JudgesCached { room_id, user_id } => json!({
                 "ok": true, "room_id": room_id, "user_id": user_id,
             }),
-            Self::DisplayNameSet { room_id, user_id, name } => json!({
+            Self::DisplayNameSet {
+                room_id,
+                user_id,
+                name,
+            } => json!({
                 "ok": true, "room_id": room_id, "user_id": user_id, "name": name,
             }),
-            Self::PersistentEmptyChanged { room_id, persistent_empty } => json!({
+            Self::PersistentEmptyChanged {
+                room_id,
+                persistent_empty,
+            } => json!({
                 "ok": true, "room_id": room_id, "persistent_empty": persistent_empty,
             }),
             Self::BindAndSnapshot(data) => json!({

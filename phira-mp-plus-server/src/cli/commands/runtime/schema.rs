@@ -23,11 +23,17 @@ impl CliHandler {
             c::dim("│")
         ));
         self.out(format!("  {} important columns", c::cyan("▸")));
-        self.out("    batch_uuid, run_id, scope, pipeline, source, schema_version, flush_reason".to_string());
+        self.out(
+            "    batch_uuid, run_id, scope, pipeline, source, schema_version, flush_reason"
+                .to_string(),
+        );
         self.out("    round_uuid, room_id, player_id, item_count, payload, created_at".to_string());
         self.out(format!("  {} persistence path", c::cyan("▸")));
         self.out("    production Touch/Judge: HighFrequencyWriter (bypasses WAL)".to_string());
         self.out("    persist.touches / persist.judges: high_frequency batch table".to_string());
-        self.out(format!("  {} 项目仍处测试阶段，schema 和持久化路径可继续自由演进", c::dim("▸")));
+        self.out(format!(
+            "  {} 项目仍处测试阶段，schema 和持久化路径可继续自由演进",
+            c::dim("▸")
+        ));
     }
 }

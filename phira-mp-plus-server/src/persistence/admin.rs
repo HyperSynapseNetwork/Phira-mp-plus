@@ -8,12 +8,12 @@ impl DbManager {
     /// Set the admin Phira ID list.
     pub async fn set_admin_ids(&self, ids: &[i32]) -> std::result::Result<(), String> {
         let Self::Pg(pool) = self;
-            let value = serde_json::to_string(ids).map_err(|e| e.to_string())?;
-            let now = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map(|d| d.as_millis() as i64)
-                .unwrap_or(0);
-            sqlx::query(
+        let value = serde_json::to_string(ids).map_err(|e| e.to_string())?;
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis() as i64)
+            .unwrap_or(0);
+        sqlx::query(
                 "INSERT INTO mp_settings (key, value, updated_at) VALUES ('admin_phira_ids', $1::jsonb, $2)
                  ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = EXCLUDED.updated_at"
             )
@@ -55,9 +55,8 @@ impl DbManager {
         match row {
             Some(r) => {
                 let raw: String = r.try_get("value")?;
-                let ids: Vec<String> = serde_json::from_str(&raw).map_err(|e| {
-                    sqlx::Error::Decode(Box::new(e))
-                })?;
+                let ids: Vec<String> =
+                    serde_json::from_str(&raw).map_err(|e| sqlx::Error::Decode(Box::new(e)))?;
                 Ok(Some(ids))
             }
             None => Ok(None),

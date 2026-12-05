@@ -61,7 +61,10 @@ impl PlusServerState {
 
     /// Apply `mutate` under the gate, persist the result, and roll the in-memory
     /// set back when PostgreSQL rejects the write so the two cannot diverge.
-    async fn update_admin_ids(&self, mutate: impl FnOnce(&mut std::collections::HashSet<i32>)) -> Vec<i32> {
+    async fn update_admin_ids(
+        &self,
+        mutate: impl FnOnce(&mut std::collections::HashSet<i32>),
+    ) -> Vec<i32> {
         let _gate = ADMIN_STATE_GATE.lock().await;
         let previous = self.admin_id_list().await;
         {

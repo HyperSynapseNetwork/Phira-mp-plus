@@ -14,10 +14,7 @@ use std::sync::atomic::Ordering;
 impl PlusServerState {
     /// Get the latest RoomActor snapshot for a room, if available.
     /// Falls back to None if the room has no actor yet.
-    pub fn room_snapshot(
-        &self,
-        room_id: &str,
-    ) -> Option<crate::room_actor::actor::RoomSnapshot> {
+    pub fn room_snapshot(&self, room_id: &str) -> Option<crate::room_actor::actor::RoomSnapshot> {
         self.room_commands.room_snapshot(room_id)
     }
 }
@@ -145,13 +142,24 @@ pub(super) fn build_snapshot(
     let actor_stripped = actor_snap.as_ref().map(|s| s.stripped);
     let actor_chart = actor_snap.as_ref().and_then(|s| s.chart);
     let actor_chart_name = actor_snap.as_ref().and_then(|s| s.chart_name.clone());
-    let actor_round_id = actor_snap.as_ref().and_then(|s| s.round_id.map(|id| id.to_string()));
+    let actor_round_id = actor_snap
+        .as_ref()
+        .and_then(|s| s.round_id.map(|id| id.to_string()));
     // Use actor snapshot's authoritative fields: ready_set from
     // WaitForReady, and results_keys/aborted_users/playing_users from Playing.
     let actor_ready_set = actor_snap.as_ref().and_then(|s| s.ready_set.clone());
-    let actor_results_keys = actor_snap.as_ref().map(|s| s.results_keys.clone()).unwrap_or_default();
-    let actor_aborted = actor_snap.as_ref().map(|s| s.aborted_users.clone()).unwrap_or_default();
-    let actor_playing = actor_snap.as_ref().map(|s| s.playing_users.clone()).unwrap_or_default();
+    let actor_results_keys = actor_snap
+        .as_ref()
+        .map(|s| s.results_keys.clone())
+        .unwrap_or_default();
+    let actor_aborted = actor_snap
+        .as_ref()
+        .map(|s| s.aborted_users.clone())
+        .unwrap_or_default();
+    let actor_playing = actor_snap
+        .as_ref()
+        .map(|s| s.playing_users.clone())
+        .unwrap_or_default();
     let (st, playing_users, ready_users, finished_users, aborted_users, result_count, state_detail) =
         match actor_stripped {
             Some(phira_mp_common::StrippedRoomState::SelectingChart) | None => (
@@ -192,7 +200,7 @@ pub(super) fn build_snapshot(
                     result_count,
                     detail,
                 )
-            },
+            }
         };
 
     let mut users: Vec<i32> = users_arcs.iter().map(|u| u.id).collect();

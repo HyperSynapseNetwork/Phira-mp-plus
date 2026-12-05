@@ -346,7 +346,9 @@ impl HighFrequencyStats {
             admission_sequence: self.admission_sequence.load(Ordering::Relaxed),
             last_accepted_sequence: self.last_accepted_sequence.load(Ordering::Relaxed),
             committed_sequence: self.committed_sequence.load(Ordering::Relaxed),
-            continuous_committed_watermark: self.continuous_committed_watermark.load(Ordering::Relaxed),
+            continuous_committed_watermark: self
+                .continuous_committed_watermark
+                .load(Ordering::Relaxed),
         }
     }
 
@@ -395,7 +397,8 @@ impl HighFrequencyStats {
         self.admission_sequence.store(1, Ordering::Relaxed);
         self.last_accepted_sequence.store(0, Ordering::Relaxed);
         self.committed_sequence.store(0, Ordering::Relaxed);
-        self.continuous_committed_watermark.store(0, Ordering::Relaxed);
+        self.continuous_committed_watermark
+            .store(0, Ordering::Relaxed);
         *self.sequence_tracker.lock().unwrap() = SequenceTracker::new();
     }
 }

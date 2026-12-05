@@ -52,10 +52,16 @@ pub struct WitHostContext {
     pub tcp: Option<tokio::sync::mpsc::Sender<crate::plugin_tcp::PluginTcpCommand>>,
     /// TCP event callback: forwards tcp:accept/data/disconnect events to plugin's on-api.
     /// Returns a boxed future that the event channel worker awaits directly.
-    pub tcp_callback:
-        Option<Arc<dyn Fn(String, serde_json::Value) -> Pin<Box<dyn Future<Output = ()> + Send>> + Send + Sync>>,
+    pub tcp_callback: Option<
+        Arc<
+            dyn Fn(String, serde_json::Value) -> Pin<Box<dyn Future<Output = ()> + Send>>
+                + Send
+                + Sync,
+        >,
+    >,
     /// Room state query access (for phira-room-state interface).
-    pub room_state_query: Option<Arc<dyn Fn(String) -> Result<serde_json::Value, String> + Send + Sync>>,
+    pub room_state_query:
+        Option<Arc<dyn Fn(String) -> Result<serde_json::Value, String> + Send + Sync>>,
     /// Plugin handler registry: method → owner + metadata.
     pub api_handlers: Arc<Mutex<HashMap<String, RegisteredHandler>>>,
     /// Shared handler registry (PluginManager/WasmPluginServices), same Arc as
@@ -68,7 +74,17 @@ pub struct WitHostContext {
     pub handler_owners: Option<Arc<Mutex<HashMap<String, Vec<String>>>>>,
     /// Async dispatch function that forwards an API call to this plugin via
     /// PluginManager::call_plugin_api.  Set in build_context_from_services.
-    pub api_forward: Option<Arc<dyn Fn(String, Vec<serde_json::Value>) -> Pin<Box<dyn Future<Output = Result<serde_json::Value, String>> + Send>> + Send + Sync>>,
+    pub api_forward: Option<
+        Arc<
+            dyn Fn(
+                    String,
+                    Vec<serde_json::Value>,
+                )
+                    -> Pin<Box<dyn Future<Output = Result<serde_json::Value, String>> + Send>>
+                + Send
+                + Sync,
+        >,
+    >,
 }
 
 impl WitHostContext {
@@ -113,7 +129,11 @@ pub struct WitPluginHost {
 
 impl WitPluginHost {
     pub fn new(ctx: Arc<WitHostContext>, plugin_name: String, instance_id: String) -> Self {
-        Self { ctx, plugin_name, instance_id }
+        Self {
+            ctx,
+            plugin_name,
+            instance_id,
+        }
     }
 
     pub fn name(&self) -> &str {
@@ -267,9 +287,7 @@ pub(crate) fn normalize_plugin_scoped_api_args(
                     (path.to_string(), method)
                 }
                 Some(value) => {
-                    let path = value
-                        .as_str()
-                        .ok_or_else(|| "path required".to_string())?;
+                    let path = value.as_str().ok_or_else(|| "path required".to_string())?;
                     let method = optional_method_arg(args.get(2))?;
                     (path.to_string(), method)
                 }
@@ -459,7 +477,8 @@ mod timer_tests {
     async fn unload_aborts_pending_timers() {
         let fired = Arc::new(AtomicUsize::new(0));
         let ctx = context(Arc::clone(&fired));
-        let mut host = WitPluginHost::new(ctx.clone(), "timer-plugin".into(), "timer-plugin@1".into());
+        let mut host =
+            WitPluginHost::new(ctx.clone(), "timer-plugin".into(), "timer-plugin@1".into());
 
         set_timer(&mut host, 50, "pending");
         assert_eq!(
@@ -486,7 +505,8 @@ mod timer_tests {
     async fn abort_only_targets_the_named_plugin() {
         let fired = Arc::new(AtomicUsize::new(0));
         let ctx = context(Arc::clone(&fired));
-        let mut host = WitPluginHost::new(ctx.clone(), "timer-plugin".into(), "timer-plugin@1".into());
+        let mut host =
+            WitPluginHost::new(ctx.clone(), "timer-plugin".into(), "timer-plugin@1".into());
 
         set_timer(&mut host, 20, "other-plugin-timer");
         // Simulate a registry entry owned by another plugin.

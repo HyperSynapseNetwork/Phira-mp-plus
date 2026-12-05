@@ -11,7 +11,7 @@
 use crate::db::{DbManager, RuntimeTelemetryBatchRecord};
 use serde_json::Value;
 
-use super::{now_ms, HF_SCHEMA_VERSION, HighFrequencyItem};
+use super::{now_ms, HighFrequencyItem, HF_SCHEMA_VERSION};
 
 // ── CSV helpers ──────────────────────────────────────────────────────────────
 
@@ -184,8 +184,7 @@ async fn try_copy_write_inner(
             .cloned()
             .unwrap_or_else(|| vec![record.payload.clone()]);
 
-        let payload_json =
-            serde_json::to_string(&items).unwrap_or_else(|_| "[]".to_string());
+        let payload_json = serde_json::to_string(&items).unwrap_or_else(|_| "[]".to_string());
         let mut first_game_time: Option<f64> = None;
         let mut last_game_time: Option<f64> = None;
         for v in &items {

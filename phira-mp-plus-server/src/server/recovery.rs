@@ -105,9 +105,8 @@ pub async fn recover_state(state: &Arc<PlusServerState>, db: &DbManager) -> Resu
     // Use a configurable timeout (default 30s) that comfortably exceeds
     // the persistence pipeline's own retry budget so a transient DB fault can
     // self-heal instead of failing startup.
-    let recovery_timeout = std::time::Duration::from_secs(
-        state.config.runtime.startup_recovery_timeout_secs.max(1),
-    );
+    let recovery_timeout =
+        std::time::Duration::from_secs(state.config.runtime.startup_recovery_timeout_secs.max(1));
     let deadline = std::time::Instant::now() + recovery_timeout;
     let mut wal_healthy = false;
     let mut last_progress = std::time::Instant::now();
@@ -122,7 +121,11 @@ pub async fn recover_state(state: &Arc<PlusServerState>, db: &DbManager) -> Resu
         tokio::time::sleep(std::time::Duration::from_millis(100)).await;
         // Progress log once per second.
         if last_progress.elapsed() >= std::time::Duration::from_secs(1) {
-            let pending = state.persistence_worker.pending_wal_count().await.unwrap_or(0);
+            let pending = state
+                .persistence_worker
+                .pending_wal_count()
+                .await
+                .unwrap_or(0);
             info!(
                 "startup recovery: waiting for persistence WAL (pending={pending}, \
                  timeout={}s)",
@@ -226,10 +229,7 @@ async fn abort_unfinished_rounds(db: &DbManager) -> Result<()> {
             );
             aborted += 1;
         } else {
-            error!(
-                "crash recovery: failed to abort round {}",
-                round.round_uuid
-            );
+            error!("crash recovery: failed to abort round {}", round.round_uuid);
             abort_failures += 1;
         }
     }
@@ -290,15 +290,12 @@ async fn restore_persistent_rooms(state: &Arc<PlusServerState>, db: &DbManager) 
                 // reflects its pre-restart configuration.  A DB/parse error is
                 // fail-closed (recovery aborts) rather than silently skipping
                 // the snapshot restore.
-                let snapshot_opt = db
-                    .get_latest_room_snapshot(room_id)
-                    .await
-                    .map_err(|e| {
-                        anyhow::anyhow!(
-                            "startup recovery: failed to read room snapshot for {room_id} \
+                let snapshot_opt = db.get_latest_room_snapshot(room_id).await.map_err(|e| {
+                    anyhow::anyhow!(
+                        "startup recovery: failed to read room snapshot for {room_id} \
                              (fail-closed): {e}"
-                        )
-                    })?;
+                    )
+                })?;
                 if let Some(payload) = snapshot_opt {
                     match serde_json::from_value::<RoomSnapshot>(payload) {
                         Ok(snapshot) => {
@@ -398,9 +395,7 @@ async fn restore_persistent_rooms(state: &Arc<PlusServerState>, db: &DbManager) 
                          {room_id}: {e}"
                     ));
                 }
-                warn!(
-                    "startup recovery: failed to restore persistent room {room_id}: {e}"
-                );
+                warn!("startup recovery: failed to restore persistent room {room_id}: {e}");
             }
         }
     }
@@ -423,7 +418,9 @@ async fn close_all_stale_playtime_sessions(db: &DbManager) -> Result<()> {
         .await
         .map_err(|e| anyhow::anyhow!("startup recovery: close all stale playtime sessions: {e}"))?;
     if affected > 0 {
-        info!("startup recovery: closed {affected} stale playtime session(s) from previous instance");
+        info!(
+            "startup recovery: closed {affected} stale playtime session(s) from previous instance"
+        );
     } else {
         info!("startup recovery: no stale playtime sessions to close");
     }
@@ -502,9 +499,7 @@ async fn process_dlq_file(
         let event_payload = match record.get("event") {
             Some(v) if !v.is_null() => v,
             _ => {
-                warn!(
-                    "startup recovery: skipping DLQ entry without event payload (kind={kind})"
-                );
+                warn!("startup recovery: skipping DLQ entry without event payload (kind={kind})");
                 summary.skipped += 1;
                 continue;
             }
@@ -547,7 +542,10 @@ async fn process_dlq_file(
         // extension so the quarantine file is uniquely paired with its source.
         let quarantine_name = format!(
             "{}.quarantine",
-            file_path.file_name().map(|n| n.to_string_lossy()).unwrap_or_default(),
+            file_path
+                .file_name()
+                .map(|n| n.to_string_lossy())
+                .unwrap_or_default(),
         );
         let quarantine_path = file_path.with_file_name(&quarantine_name);
         if let Some(parent) = quarantine_path.parent() {
@@ -746,9 +744,7 @@ async fn replay_dead_letter_queue(state: &Arc<PlusServerState>) -> Result<()> {
             .flush(std::time::Duration::from_secs(30))
             .await
             .map_err(|e| {
-                anyhow::anyhow!(
-                    "startup recovery: persistence flush failed after DLQ replay: {e}"
-                )
+                anyhow::anyhow!("startup recovery: persistence flush failed after DLQ replay: {e}")
             })?;
 
         // Verify all events up to the fence have been committed. WalOnly
@@ -827,9 +823,7 @@ async fn replay_dead_letter_queue(state: &Arc<PlusServerState>) -> Result<()> {
         );
     }
     if total_quarantined > 0 {
-        warn!(
-            "startup recovery: {total_quarantined} malformed DLQ entry(ies) were quarantined",
-        );
+        warn!("startup recovery: {total_quarantined} malformed DLQ entry(ies) were quarantined",);
     }
 
     // ── 9. All records successfully processed — clean up replaying files ─
@@ -851,7 +845,10 @@ async fn replay_dead_letter_queue(state: &Arc<PlusServerState>) -> Result<()> {
 
 /// Attempt to reconstruct a `PersistenceEvent` from the dead-letter record's
 /// `kind` and `event` fields.
-fn reconstruct_event(kind: &str, event: &serde_json::Value) -> Option<crate::persistence::PersistenceEvent> {
+fn reconstruct_event(
+    kind: &str,
+    event: &serde_json::Value,
+) -> Option<crate::persistence::PersistenceEvent> {
     use crate::persistence::PersistenceEvent;
     use std::sync::Arc;
 
@@ -884,14 +881,17 @@ fn reconstruct_event(kind: &str, event: &serde_json::Value) -> Option<crate::per
         "user_online" | "user_seen" => None,
         "user_offline" => {
             let user_id = event.get("user_id")?.as_i64()? as i32;
-            let instance_id = event.get("server_instance_id")
+            let instance_id = event
+                .get("server_instance_id")
                 .and_then(|v| v.as_str())
                 .filter(|s| !s.is_empty())
                 .unwrap_or_else(|| crate::server_instance::current());
-            let session_id = event.get("session_id")
+            let session_id = event
+                .get("session_id")
                 .and_then(|v| v.as_str())
                 .unwrap_or_default();
-            let occurred_at = event.get("occurred_at")
+            let occurred_at = event
+                .get("occurred_at")
                 .and_then(|v| v.as_i64())
                 .unwrap_or(0);
             Some(PersistenceEvent::UserOffline {
@@ -904,14 +904,17 @@ fn reconstruct_event(kind: &str, event: &serde_json::Value) -> Option<crate::per
         "user_disconnect" => {
             let user_id = event.get("user_id")?.as_i64()? as i32;
             let user_name = event.get("user_name")?.as_str()?;
-            let instance_id = event.get("server_instance_id")
+            let instance_id = event
+                .get("server_instance_id")
                 .and_then(|v| v.as_str())
                 .filter(|s| !s.is_empty())
                 .unwrap_or_else(|| crate::server_instance::current());
-            let session_id = event.get("session_id")
+            let session_id = event
+                .get("session_id")
                 .and_then(|v| v.as_str())
                 .unwrap_or_default();
-            let occurred_at = event.get("occurred_at")
+            let occurred_at = event
+                .get("occurred_at")
                 .and_then(|v| v.as_i64())
                 .unwrap_or(0);
             Some(PersistenceEvent::UserDisconnect {
@@ -931,7 +934,8 @@ fn reconstruct_event(kind: &str, event: &serde_json::Value) -> Option<crate::per
             // Use the recorded server_instance_id if present (new events),
             // falling back to the current instance ID for pre-migration DLQ
             // entries that lack the field.
-            let instance_id = event.get("server_instance_id")
+            let instance_id = event
+                .get("server_instance_id")
                 .and_then(|v| v.as_str())
                 .filter(|s| !s.is_empty())
                 .unwrap_or_else(|| crate::server_instance::current());
@@ -954,10 +958,8 @@ fn reconstruct_event(kind: &str, event: &serde_json::Value) -> Option<crate::per
                 .get("aborted_users")
                 .and_then(|v| serde_json::from_value(v.clone()).ok())
                 .unwrap_or_default();
-            let results: Vec<crate::room::PlayResult> = serde_json::from_value(
-                event.get("results")?.clone(),
-            )
-            .ok()?;
+            let results: Vec<crate::room::PlayResult> =
+                serde_json::from_value(event.get("results")?.clone()).ok()?;
             Some(PersistenceEvent::RoundCompleted {
                 event_id: event.get("event_id")?.as_str()?.to_string(),
                 round_uuid: round_uuid.to_string(),

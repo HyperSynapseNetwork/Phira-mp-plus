@@ -43,10 +43,7 @@ impl AuthState {
 }
 
 /// Generate a standardized `authenticated` response.
-pub fn build_authenticated_response(
-    session_id: &str,
-    server_version: &str,
-) -> serde_json::Value {
+pub fn build_authenticated_response(session_id: &str, server_version: &str) -> serde_json::Value {
     serde_json::json!({
         "type": "authenticated",
         "session_id": session_id,

@@ -67,8 +67,7 @@ pub static ZH_TW_BUNDLE: Lazy<Bundle> =
 fn bundle_for(lang: &LanguageIdentifier) -> &'static Bundle {
     let tag = lang.to_string().to_ascii_lowercase();
     if tag == "zh" || tag.starts_with("zh-") {
-        if tag.contains("tw") || tag.contains("hk") || tag.contains("mo") || tag.contains("hant")
-        {
+        if tag.contains("tw") || tag.contains("hk") || tag.contains("mo") || tag.contains("hant") {
             &ZH_TW_BUNDLE
         } else {
             &ZH_CN_BUNDLE
@@ -84,7 +83,9 @@ task_local! {
 
 /// Safely get the current language, falling back to a default if not in a scope.
 pub fn current_language() -> Arc<Language> {
-    LANGUAGE.try_with(|v| Arc::clone(v)).unwrap_or_else(|_| Arc::new(Language::default()))
+    LANGUAGE
+        .try_with(|v| Arc::clone(v))
+        .unwrap_or_else(|_| Arc::new(Language::default()))
 }
 
 #[macro_export]
@@ -163,9 +164,15 @@ mod tests {
 
     #[test]
     fn chinese_variants_do_not_fall_back_to_english() {
-        assert_eq!(try_translate(&lang("zh-Hans"), "room-not-found"), "房间不存在");
+        assert_eq!(
+            try_translate(&lang("zh-Hans"), "room-not-found"),
+            "房间不存在"
+        );
         assert_eq!(try_translate(&lang("zh"), "room-not-found"), "房间不存在");
-        assert_eq!(try_translate(&lang("zh-SG"), "room-not-found"), "房间不存在");
+        assert_eq!(
+            try_translate(&lang("zh-SG"), "room-not-found"),
+            "房间不存在"
+        );
     }
 
     #[test]
@@ -181,7 +188,13 @@ mod tests {
 
     #[test]
     fn other_languages_use_english() {
-        assert_eq!(try_translate(&lang("en-US"), "room-not-found"), "Room not found");
-        assert_eq!(try_translate(&lang("fr-FR"), "room-not-found"), "Room not found");
+        assert_eq!(
+            try_translate(&lang("en-US"), "room-not-found"),
+            "Room not found"
+        );
+        assert_eq!(
+            try_translate(&lang("fr-FR"), "room-not-found"),
+            "Room not found"
+        );
     }
 }

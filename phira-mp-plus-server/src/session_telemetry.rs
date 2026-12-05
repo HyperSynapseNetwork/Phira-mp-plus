@@ -69,12 +69,7 @@ async fn persist_touches(
         admission_seq: 0,
     };
 
-    match user
-        .server
-        .high_frequency_writer
-        .enqueue(item)
-        .await
-    {
+    match user.server.high_frequency_writer.enqueue(item).await {
         Ok(crate::persistence::high_frequency::EnqueueOutcome::MainQueue)
         | Ok(crate::persistence::high_frequency::EnqueueOutcome::OverflowQueue) => {
             trace!(room = %room.id, user_id = user.id, "touch batch enqueued to high frequency writer");
@@ -142,12 +137,7 @@ async fn persist_judges(
         admission_seq: 0,
     };
 
-    match user
-        .server
-        .high_frequency_writer
-        .enqueue(item)
-        .await
-    {
+    match user.server.high_frequency_writer.enqueue(item).await {
         Ok(crate::persistence::high_frequency::EnqueueOutcome::MainQueue)
         | Ok(crate::persistence::high_frequency::EnqueueOutcome::OverflowQueue) => {
             trace!(room = %room.id, user_id = user.id, "judge batch enqueued to high frequency writer");
@@ -181,17 +171,15 @@ pub(crate) async fn handle_touches(user: Arc<User>, room: Arc<Room>, frames: Arc
         frame_count, user.id, has_active_monitors
     );
     if let Some(frame) = frames.last() {
-        user.game_time.store(frame.time.to_bits(), std::sync::atomic::Ordering::SeqCst);
+        user.game_time
+            .store(frame.time.to_bits(), std::sync::atomic::Ordering::SeqCst);
     }
     let touch_data: Vec<crate::plugin::TouchEventPoint> = frames
         .iter()
         .flat_map(|frame| {
-            frame
-                .points
-                .iter()
-                .map(|(finger, pos)| {
-                    crate::plugin::TouchEventPoint::new(frame.time, *finger, pos.x(), pos.y())
-                })
+            frame.points.iter().map(|(finger, pos)| {
+                crate::plugin::TouchEventPoint::new(frame.time, *finger, pos.x(), pos.y())
+            })
         })
         .collect();
 
@@ -209,8 +197,13 @@ pub(crate) async fn handle_touches(user: Arc<User>, room: Arc<Room>, frames: Arc
                 .room_snapshot(&room.id.to_string())
                 .and_then(|snap| snap.round_id.map(|rid| rid.to_string()));
             let frames_json = serde_json::to_value(&touch_data).unwrap_or_default();
-            mgr.deliver_touches(user.id, &room.id.to_string(), round_id.as_deref(), frames_json)
-                .await;
+            mgr.deliver_touches(
+                user.id,
+                &room.id.to_string(),
+                round_id.as_deref(),
+                frames_json,
+            )
+            .await;
         }
     }
 
@@ -242,7 +235,10 @@ pub(crate) async fn handle_touches(user: Arc<User>, room: Arc<Room>, frames: Arc
         // If the channel is full the oldest telemetry frame is dropped,
         // ensuring slow monitors never block the game hot path.
         if let Some(server) = room.server.upgrade() {
-            if let Some(tx) = server.room_commands.monitor_telemetry_sender(&room.id.to_string()) {
+            if let Some(tx) = server
+                .room_commands
+                .monitor_telemetry_sender(&room.id.to_string())
+            {
                 let _ = tx.send(ServerCommand::Touches {
                     player: player_id,
                     frames,
@@ -287,8 +283,13 @@ pub(crate) async fn handle_judges(user: Arc<User>, room: Arc<Room>, judges: Arc<
                 .room_snapshot(&room.id.to_string())
                 .and_then(|snap| snap.round_id.map(|rid| rid.to_string()));
             let events_json = serde_json::to_value(&judge_data).unwrap_or_default();
-            mgr.deliver_judges(user.id, &room.id.to_string(), round_id.as_deref(), events_json)
-                .await;
+            mgr.deliver_judges(
+                user.id,
+                &room.id.to_string(),
+                round_id.as_deref(),
+                events_json,
+            )
+            .await;
         }
     }
 
@@ -318,7 +319,10 @@ pub(crate) async fn handle_judges(user: Arc<User>, room: Arc<Room>, judges: Arc<
     if should_broadcast_monitor_telemetry(has_active_monitors) {
         // Use bounded broadcast channel with try_send.
         if let Some(server) = room.server.upgrade() {
-            if let Some(tx) = server.room_commands.monitor_telemetry_sender(&room.id.to_string()) {
+            if let Some(tx) = server
+                .room_commands
+                .monitor_telemetry_sender(&room.id.to_string())
+            {
                 let _ = tx.send(ServerCommand::Judges {
                     player: player_id,
                     judges,

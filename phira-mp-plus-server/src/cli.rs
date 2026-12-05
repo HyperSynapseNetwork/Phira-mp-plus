@@ -230,7 +230,9 @@ pub fn with_cli<F>(
     f: F,
 ) -> Pin<Box<dyn Future<Output = Vec<String>> + Send>>
 where
-    F: for<'a> FnOnce(&'a CliHandler) -> Pin<Box<dyn Future<Output = ()> + Send + 'a>> + Send + 'static,
+    F: for<'a> FnOnce(&'a CliHandler) -> Pin<Box<dyn Future<Output = ()> + Send + 'a>>
+        + Send
+        + 'static,
 {
     let state = Arc::clone(state);
     Box::pin(async move { run_with_cli(&state, f).await })
@@ -474,12 +476,18 @@ impl CliHandler {
             for room in rooms.values() {
                 let users_count = room.users().await.len();
                 let monitors_count = room.monitors().await.len();
-                let state_str = match room.server.upgrade()
+                let state_str = match room
+                    .server
+                    .upgrade()
                     .and_then(|s| s.room_snapshot(&room.id.to_string()))
                     .map(|snap| snap.stripped)
                 {
-                    Some(phira_mp_common::StrippedRoomState::SelectingChart) | None => c::cyan("选曲中"),
-                    Some(phira_mp_common::StrippedRoomState::WaitingForReady) => c::yellow("等待准备"),
+                    Some(phira_mp_common::StrippedRoomState::SelectingChart) | None => {
+                        c::cyan("选曲中")
+                    }
+                    Some(phira_mp_common::StrippedRoomState::WaitingForReady) => {
+                        c::yellow("等待准备")
+                    }
                     Some(phira_mp_common::StrippedRoomState::Playing) => c::magenta("游戏中"),
                 };
                 self.out(format!(
@@ -565,22 +573,14 @@ impl CliHandler {
             if !users_in_room.is_empty() {
                 let mut labels = Vec::new();
                 for u in &users_in_room {
-                    labels.push(format!(
-                        "{}({})",
-                        c::bold(&u.name.clone()),
-                        u.id
-                    ));
+                    labels.push(format!("{}({})", c::bold(&u.name.clone()), u.id));
                 }
                 self.out(format!("  {} 玩家: {}", c::dim("┃"), labels.join(", ")));
             }
             if !monitors_in_room.is_empty() {
                 let mut labels = Vec::new();
                 for u in &monitors_in_room {
-                    labels.push(format!(
-                        "{}({})",
-                        c::bold(&u.name.clone()),
-                        u.id
-                    ));
+                    labels.push(format!("{}({})", c::bold(&u.name.clone()), u.id));
                 }
                 self.out(format!("  {} 旁观: {}", c::dim("┃"), labels.join(", ")));
             }

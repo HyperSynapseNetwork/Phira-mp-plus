@@ -28,8 +28,8 @@
 //!   and must close the connection (or resync the plugin).
 
 pub mod actor;
-pub mod quota;
 pub mod events;
+pub mod quota;
 
 pub use actor::PluginTcpActor;
 
@@ -102,8 +102,15 @@ pub enum PluginTcpCommand {
         addr: String,
         reply: SyncReply<u64>,
     },
-    Send { plugin_id: String, handle: u64, bytes: Vec<u8> },
-    Close { plugin_id: String, handle: u64 },
+    Send {
+        plugin_id: String,
+        handle: u64,
+        bytes: Vec<u8>,
+    },
+    Close {
+        plugin_id: String,
+        handle: u64,
+    },
     Accept {
         plugin_id: String,
         listener_handle: u64,
@@ -306,12 +313,16 @@ impl PluginEventChannel {
     }
 
     fn bump_dropped(&self, is_lifecycle: bool, bytes: usize) {
-        self.dropped_count.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        self.dropped_bytes.fetch_add(bytes as u64, std::sync::atomic::Ordering::Relaxed);
+        self.dropped_count
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        self.dropped_bytes
+            .fetch_add(bytes as u64, std::sync::atomic::Ordering::Relaxed);
         if is_lifecycle {
-            self.dropped_lifecycle.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            self.dropped_lifecycle
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         } else {
-            self.dropped_receive.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            self.dropped_receive
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         }
     }
 
@@ -354,7 +365,9 @@ impl PluginEventChannel {
                 return PushOutcome::Overflow { handle, event_type };
             }
             tracing::warn!(
-                event_type, incoming_bytes, handle,
+                event_type,
+                incoming_bytes,
+                handle,
                 "plugin TCP receive event exceeds MAX_EVENT_RAW_BYTES; dropped"
             );
             return PushOutcome::Dropped;
@@ -481,9 +494,10 @@ impl PluginEventChannel {
     /// `PluginEventChannel::remove_connection`) afterwards.
     pub fn claim_handle(&self) -> Option<(u64, Arc<TokioMutex<()>>)> {
         let mut state = lock(&self.state);
-        let idx = state.ready.iter().position(|h| {
-            !state.active.contains(h) && state.mailboxes.contains_key(h)
-        })?;
+        let idx = state
+            .ready
+            .iter()
+            .position(|h| !state.active.contains(h) && state.mailboxes.contains_key(h))?;
         let handle = state.ready.remove(idx).unwrap();
         state.active.insert(handle);
         let conn = state.mailboxes.get(&handle).unwrap();
@@ -545,22 +559,26 @@ impl PluginEventChannel {
 
     /// Number of events dropped because a cap was exceeded.
     pub fn dropped_count(&self) -> u64 {
-        self.dropped_count.load(std::sync::atomic::Ordering::Relaxed)
+        self.dropped_count
+            .load(std::sync::atomic::Ordering::Relaxed)
     }
 
     /// Lifecycle events dropped (should be ~0 given eviction priority).
     pub fn dropped_lifecycle(&self) -> u64 {
-        self.dropped_lifecycle.load(std::sync::atomic::Ordering::Relaxed)
+        self.dropped_lifecycle
+            .load(std::sync::atomic::Ordering::Relaxed)
     }
 
     /// Receive events dropped (the droppable category).
     pub fn dropped_receive(&self) -> u64 {
-        self.dropped_receive.load(std::sync::atomic::Ordering::Relaxed)
+        self.dropped_receive
+            .load(std::sync::atomic::Ordering::Relaxed)
     }
 
     /// Lifecycle events that could not be admitted (must trigger a close).
     pub fn lifecycle_overflow(&self) -> u64 {
-        self.lifecycle_overflow.load(std::sync::atomic::Ordering::Relaxed)
+        self.lifecycle_overflow
+            .load(std::sync::atomic::Ordering::Relaxed)
     }
 
     /// Total payload bytes currently buffered across all mailboxes.
@@ -570,7 +588,8 @@ impl PluginEventChannel {
 
     /// Bytes dropped because a byte budget was exceeded.
     pub fn dropped_bytes(&self) -> u64 {
-        self.dropped_bytes.load(std::sync::atomic::Ordering::Relaxed)
+        self.dropped_bytes
+            .load(std::sync::atomic::Ordering::Relaxed)
     }
 
     /// Number of events currently pending in the per-connection mailboxes.
@@ -649,7 +668,11 @@ fn try_merge_receive(
 /// amount actually freed.  Mailboxes currently claimed by a worker are skipped
 /// so a live callback is never disturbed.  This is what keeps lifecycle events
 /// admissible under a receive flood.
-fn evict_receive_events(state: &mut ChannelState, need_bytes: usize, need_count: usize) -> (usize, usize) {
+fn evict_receive_events(
+    state: &mut ChannelState,
+    need_bytes: usize,
+    need_count: usize,
+) -> (usize, usize) {
     let mut freed_bytes = 0usize;
     let mut freed_count = 0usize;
     while freed_bytes < need_bytes || freed_count < need_count {
@@ -659,7 +682,9 @@ fn evict_receive_events(state: &mut ChannelState, need_bytes: usize, need_count:
                 if state.active.contains(&h) {
                     continue;
                 }
-                let Some(front) = conn.events.front() else { continue; };
+                let Some(front) = conn.events.front() else {
+                    continue;
+                };
                 if !front.event_type.eq_ignore_ascii_case("tcp:receive") {
                     continue;
                 }
@@ -670,7 +695,9 @@ fn evict_receive_events(state: &mut ChannelState, need_bytes: usize, need_count:
             }
             best
         };
-        let Some((h, size)) = best else { break; };
+        let Some((h, size)) = best else {
+            break;
+        };
         let is_empty;
         {
             let conn = state.mailboxes.get_mut(&h).unwrap();
@@ -821,9 +848,13 @@ mod tests {
         // The disconnect for handle 5 is delivered eventually.
         let mut saw_disconnect_5 = false;
         for _ in 0..16 {
-            let Some((handle, conn)) = ch.claim_handle() else { break; };
+            let Some((handle, conn)) = ch.claim_handle() else {
+                break;
+            };
             let _guard = conn.lock().await;
-            let Some(evt) = ch.pop_event(handle) else { break; };
+            let Some(evt) = ch.pop_event(handle) else {
+                break;
+            };
             if handle == 5 && evt.event_type == "tcp:disconnect" {
                 saw_disconnect_5 = true;
             }
@@ -834,7 +865,10 @@ mod tests {
                 ch.release_handle(handle);
             }
         }
-        assert!(saw_disconnect_5, "disconnect must not be lost under a flood");
+        assert!(
+            saw_disconnect_5,
+            "disconnect must not be lost under a flood"
+        );
     }
 
     #[test]
@@ -856,7 +890,10 @@ mod tests {
         for h in handles {
             h.join().unwrap();
         }
-        assert!(ch.pending_count() <= 8, "event cap must be atomic under concurrency");
+        assert!(
+            ch.pending_count() <= 8,
+            "event cap must be atomic under concurrency"
+        );
         assert!(ch.dropped_count() >= 24, "32 pushes, at most 8 fit");
     }
 
@@ -901,10 +938,7 @@ mod tests {
             "bytes_hex": "00".repeat(max_raw + 1),
             "raw_len": max_raw + 1,
         });
-        assert_eq!(
-            ch.push("tcp:receive".into(), too_big),
-            PushOutcome::Dropped
-        );
+        assert_eq!(ch.push("tcp:receive".into(), too_big), PushOutcome::Dropped);
         assert_eq!(ch.pending_count(), 0);
 
         // Exactly at the raw limit is admissible (hex length == 2*MAX).

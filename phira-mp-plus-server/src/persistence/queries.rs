@@ -71,7 +71,7 @@ impl DbManager {
         let limit = limit.clamp(1, 500);
         let rows = sqlx::query(
             "SELECT sequence, room_id, room_uuid, payload::text AS payload, created_at, updated_at
-                 FROM mp_room_snapshots WHERE sequence > $1 ORDER BY sequence ASC LIMIT $2"
+                 FROM mp_room_snapshots WHERE sequence > $1 ORDER BY sequence ASC LIMIT $2",
         )
         .bind(since_sequence)
         .bind(limit)

@@ -53,7 +53,10 @@ impl std::fmt::Display for ZipAudioError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::DeclaredSizeTooLarge { declared } => {
-                write!(f, "declared uncompressed size {declared} exceeds safety cap")
+                write!(
+                    f,
+                    "declared uncompressed size {declared} exceeds safety cap"
+                )
             }
             Self::StoredSizeMismatch {
                 compressed,
@@ -63,7 +66,10 @@ impl std::fmt::Display for ZipAudioError {
                 "stored entry size mismatch (compressed {compressed}, uncompressed {uncompressed})"
             ),
             Self::Truncated { expected, actual } => {
-                write!(f, "entry payload truncated (expected {expected}, got {actual})")
+                write!(
+                    f,
+                    "entry payload truncated (expected {expected}, got {actual})"
+                )
             }
             Self::DeflateDecodeFailed => write!(f, "deflate decode failed"),
             Self::DeflateTooLarge => write!(f, "deflate output exceeds safety cap"),
@@ -77,11 +83,7 @@ impl std::fmt::Display for ZipAudioError {
 /// Locate the payload of a ZIP local file entry in an in-memory range.  The
 /// local header lengths are used, so callers can pass either a range that
 /// starts at the entry or a whole-file buffer plus its base offset.
-fn local_entry_payload<'a>(
-    raw: &'a [u8],
-    raw_base: usize,
-    entry: &ZipEntry,
-) -> Option<&'a [u8]> {
+fn local_entry_payload<'a>(raw: &'a [u8], raw_base: usize, entry: &ZipEntry) -> Option<&'a [u8]> {
     let header = raw.get(raw_base..raw_base.checked_add(30)?)?;
     if header.get(..4)? != b"PK\x03\x04" {
         return None;
@@ -130,9 +132,8 @@ fn decode_chart_audio(entry: &ZipEntry, compressed: &[u8]) -> Result<Vec<u8>, Zi
             let mut decoder = flate2::read::DeflateDecoder::new(compressed);
             // Preallocate at most the cap and stop reading at cap+1 bytes so a
             // zip bomb cannot expand past the limit.
-            let mut buf = Vec::with_capacity(
-                (entry.uncompressed_size as usize).min(MAX_CHART_AUDIO_BYTES),
-            );
+            let mut buf =
+                Vec::with_capacity((entry.uncompressed_size as usize).min(MAX_CHART_AUDIO_BYTES));
             if decoder
                 .by_ref()
                 .take((MAX_CHART_AUDIO_BYTES + 1) as u64)
@@ -151,15 +152,21 @@ fn decode_chart_audio(entry: &ZipEntry, compressed: &[u8]) -> Result<Vec<u8>, Zi
 }
 
 fn zip_eocd(tail: &[u8]) -> Option<&[u8]> {
-    let position = tail.windows(4).rposition(|window| window == b"PK\x05\x06")?;
+    let position = tail
+        .windows(4)
+        .rposition(|window| window == b"PK\x05\x06")?;
     tail.get(position..)?.get(..22)
 }
 
 /// MPEG Layer III 比特率表（kbps）。index 0/15 = free/bad。
-const MP3_BITRATES_V1: [u32; 16] = [0,32,40,48,56,64,80,96,112,128,160,192,224,256,320,0];
-const MP3_BITRATES_V2: [u32; 16] = [0,8,16,24,32,40,48,56,64,80,96,112,128,144,160,0];
-const MP3_SAMPLES_V1: [u32; 4] = [44100,48000,32000,0];
-const MP3_SAMPLES_V2: [u32; 4] = [22050,24000,16000,0];
+const MP3_BITRATES_V1: [u32; 16] = [
+    0, 32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320, 0,
+];
+const MP3_BITRATES_V2: [u32; 16] = [
+    0, 8, 16, 24, 32, 40, 48, 56, 64, 80, 96, 112, 128, 144, 160, 0,
+];
+const MP3_SAMPLES_V1: [u32; 4] = [44100, 48000, 32000, 0];
+const MP3_SAMPLES_V2: [u32; 4] = [22050, 24000, 16000, 0];
 
 /// 手动扫描 MPEG1/2 Layer III 帧计算时长（秒）。VBR 也准确——
 /// 逐帧用实际比特率累加帧时长，不依赖 Xing/首帧估算。
@@ -208,7 +215,11 @@ fn mp3_duration_scan(data: &[u8]) -> Option<f64> {
         frames += 1;
         i += frame_len as usize;
     }
-    if frames > 0 { Some(total) } else { None }
+    if frames > 0 {
+        Some(total)
+    } else {
+        None
+    }
 }
 
 /// 手动扫描 OGG（Vorbis/Opus）时长：末页 granule 位置 / 采样率。
@@ -984,11 +995,17 @@ impl PhiraRetryClient {
     pub async fn fetch_chart_duration(&self, file_url: &str) -> Option<f64> {
         const CHART_AUDIO_FETCH_TIMEOUT: Duration = Duration::from_secs(100);
         if Self::url_is_denied(file_url) {
-            tracing::warn!(file_url, "chart_duration: refusing private/loopback chart URL");
+            tracing::warn!(
+                file_url,
+                "chart_duration: refusing private/loopback chart URL"
+            );
             return None;
         }
         if Self::host_resolves_to_denied(file_url).await {
-            tracing::warn!(file_url, "chart_duration: host resolves to a private/denied address");
+            tracing::warn!(
+                file_url,
+                "chart_duration: host resolves to a private/denied address"
+            );
             return None;
         }
 
@@ -1003,7 +1020,11 @@ impl PhiraRetryClient {
             .ok()?;
         let tail_status = tail_resp.status().as_u16();
         if tail_status != 206 {
-            tracing::debug!(file_url, tail_status, "chart_duration: server ignored tail Range");
+            tracing::debug!(
+                file_url,
+                tail_status,
+                "chart_duration: server ignored tail Range"
+            );
             return None;
         }
         // 从 Content-Range 的 `/total` 解析文件总大小，用于钳制音频请求的 range_end
@@ -1015,15 +1036,25 @@ impl PhiraRetryClient {
             .and_then(|s| s.rsplit('/').next())
             .and_then(|s| s.parse::<u64>().ok());
         let tail = Self::read_body_limited(tail_resp, 1024 * 1024).await?;
-        tracing::debug!(file_url, tail_status, tail_len = tail.len(), "chart_duration: tail downloaded");
+        tracing::debug!(
+            file_url,
+            tail_status,
+            tail_len = tail.len(),
+            "chart_duration: tail downloaded"
+        );
 
         // 2. Find EOCD signature (PK\x05\x06) from the end
         let Some(eocd) = zip_eocd(&tail) else {
-            tracing::debug!(file_url, tail_len = tail.len(), "chart_duration: EOCD not found in tail");
+            tracing::debug!(
+                file_url,
+                tail_len = tail.len(),
+                "chart_duration: EOCD not found in tail"
+            );
             return None;
         };
 
-        let central_offset = u64::from_le_bytes([eocd[16], eocd[17], eocd[18], eocd[19], 0, 0, 0, 0]);
+        let central_offset =
+            u64::from_le_bytes([eocd[16], eocd[17], eocd[18], eocd[19], 0, 0, 0, 0]);
         let central_size = u64::from_le_bytes([eocd[12], eocd[13], eocd[14], eocd[15], 0, 0, 0, 0]);
         if central_size == 0 {
             tracing::debug!(file_url, "chart_duration: central_size==0");
@@ -1035,28 +1066,45 @@ impl PhiraRetryClient {
             .client
             .get(file_url)
             .timeout(CHART_AUDIO_FETCH_TIMEOUT)
-            .header(RANGE, format!("bytes={}-{}", central_offset, central_offset.checked_add(central_size)?.checked_sub(1)?))
+            .header(
+                RANGE,
+                format!(
+                    "bytes={}-{}",
+                    central_offset,
+                    central_offset.checked_add(central_size)?.checked_sub(1)?
+                ),
+            )
             .send()
             .await
             .ok()?;
         let central_status = central_resp.status().as_u16();
         if central_status != 206 {
-            tracing::debug!(file_url, central_status, "chart_duration: server ignored central Range");
+            tracing::debug!(
+                file_url,
+                central_status,
+                "chart_duration: server ignored central Range"
+            );
             return None;
         }
         let central_bytes = Self::read_body_limited(central_resp, 8 * 1024 * 1024).await?;
         // Range 被忽略（200 全文件）时裁出中央目录区段再遍历
         let central_end = central_offset.checked_add(central_size)?;
-        let central: &[u8] =
-            if central_status != 206 && central_end <= central_bytes.len() as u64 {
-                central_bytes.get(central_offset as usize..central_end as usize)?
-            } else {
-                &central_bytes
-            };
-        tracing::debug!(file_url, central_status, central_len = central.len(), "chart_duration: central downloaded");
+        let central: &[u8] = if central_status != 206 && central_end <= central_bytes.len() as u64 {
+            central_bytes.get(central_offset as usize..central_end as usize)?
+        } else {
+            &central_bytes
+        };
+        tracing::debug!(
+            file_url,
+            central_status,
+            central_len = central.len(),
+            "chart_duration: central downloaded"
+        );
 
         // 4. Walk central directory, pick the largest audio entry (正曲，排除 preview)
-        const AUDIO_EXTS: [&str; 8] = [".mp3", ".flac", ".wav", ".ogg", ".oga", ".opus", ".m4a", ".aac"];
+        const AUDIO_EXTS: [&str; 8] = [
+            ".mp3", ".flac", ".wav", ".ogg", ".oga", ".opus", ".m4a", ".aac",
+        ];
         let mut best: Option<ZipEntry> = None;
         let mut best_name = String::new();
         let mut pos = 0usize;
@@ -1066,8 +1114,12 @@ impl PhiraRetryClient {
             }
             let entry = ZipEntry {
                 compression: u16::from_le_bytes([header[10], header[11]]),
-                compressed_size: u32::from_le_bytes([header[20], header[21], header[22], header[23]]),
-                uncompressed_size: u32::from_le_bytes([header[24], header[25], header[26], header[27]]),
+                compressed_size: u32::from_le_bytes([
+                    header[20], header[21], header[22], header[23],
+                ]),
+                uncompressed_size: u32::from_le_bytes([
+                    header[24], header[25], header[26], header[27],
+                ]),
                 fn_len: u16::from_le_bytes([header[28], header[29]]),
                 extra_len: u16::from_le_bytes([header[30], header[31]]),
                 local_offset: u32::from_le_bytes([header[42], header[43], header[44], header[45]]),
@@ -1075,9 +1127,13 @@ impl PhiraRetryClient {
             let name_start = pos.checked_add(46)?;
             let name_end = name_start.checked_add(entry.fn_len as usize)?;
             let filename = String::from_utf8_lossy(central.get(name_start..name_end)?);
-            pos = name_end.checked_add(entry.extra_len as usize)?
+            pos = name_end
+                .checked_add(entry.extra_len as usize)?
                 .checked_add(u16::from_le_bytes([header[32], header[33]]) as usize)?;
-            if !AUDIO_EXTS.iter().any(|e| filename.to_ascii_lowercase().ends_with(e)) {
+            if !AUDIO_EXTS
+                .iter()
+                .any(|e| filename.to_ascii_lowercase().ends_with(e))
+            {
                 continue;
             }
             if best
@@ -1097,7 +1153,11 @@ impl PhiraRetryClient {
         // OGG/Opus：暂不解析时长——部分部署 CDN 下载音频错位，扫描值不可信
         //（会算成极小值误导进度/超时）。直接失败走 10000s 兜底 + 「解析失败」提示；
         // MP3/FLAC/WAV 照常解析。
-        let ext = best_name.rsplit('.').next().unwrap_or("").to_ascii_lowercase();
+        let ext = best_name
+            .rsplit('.')
+            .next()
+            .unwrap_or("")
+            .to_ascii_lowercase();
         if matches!(ext.as_str(), "ogg" | "oga" | "opus") {
             tracing::debug!(file_url, entry = %best_name, "chart_duration: OGG/Opus skipped, returning None");
             return None;
@@ -1125,11 +1185,7 @@ impl PhiraRetryClient {
             }
         };
         let audio_status = resp.status().as_u16();
-        let raw = match Self::read_body_limited(
-            resp,
-            MAX_CHART_AUDIO_BYTES + 4 * 1024 * 1024,
-        )
-        .await
+        let raw = match Self::read_body_limited(resp, MAX_CHART_AUDIO_BYTES + 4 * 1024 * 1024).await
         {
             Some(body) => body,
             None => {
@@ -1141,7 +1197,11 @@ impl PhiraRetryClient {
             }
         };
         // 206 时 raw 从条目 local_header 起；200（Range 被忽略）时从文件头起，偏移到条目
-        let raw_base = if audio_status == 206 { 0usize } else { entry.local_offset as usize };
+        let raw_base = if audio_status == 206 {
+            0usize
+        } else {
+            entry.local_offset as usize
+        };
         let Some(compressed) = local_entry_payload(&raw, raw_base, &entry) else {
             tracing::debug!(
                 file_url,
@@ -1174,7 +1234,11 @@ impl PhiraRetryClient {
         let dur = probe_audio_duration(&audio);
         tracing::debug!(file_url, ?dur, "chart_duration: computed");
         if dur.is_none() {
-            tracing::debug!(file_url, audio_len = audio.len(), "chart_duration: audio probe returned None");
+            tracing::debug!(
+                file_url,
+                audio_len = audio.len(),
+                "chart_duration: audio probe returned None"
+            );
         }
         dur
     }
@@ -1200,11 +1264,7 @@ impl PhiraRetryClient {
 
     /// 重试退避 sleep 受绝对预算约束——绝不睡过 deadline。
     /// 预算已耗尽时本轮直接跳过退避（下一次循环的请求前检查会拒绝请求）。
-    async fn bounded_backoff_sleep(
-        &self,
-        deadline: Option<std::time::Instant>,
-        attempt: usize,
-    ) {
+    async fn bounded_backoff_sleep(&self, deadline: Option<std::time::Instant>, attempt: usize) {
         if let Some(d) = deadline {
             let remaining = d.saturating_duration_since(std::time::Instant::now());
             if !remaining.is_zero() {
@@ -1441,7 +1501,10 @@ mod tests {
         audio.extend(synth_mp3_frames(10));
         let dur = probe_audio_duration(&audio).expect("should parse after ID3");
         let expected = 10.0 * 1152.0 / 44100.0;
-        assert!((dur - expected).abs() < 0.01, "id3 duration {dur} vs {expected}");
+        assert!(
+            (dur - expected).abs() < 0.01,
+            "id3 duration {dur} vs {expected}"
+        );
     }
 
     #[test]
@@ -1681,10 +1744,7 @@ mod tests {
             "http://[::1]/chart.zip",
             "http://localhost/chart.zip",
         ] {
-            assert!(
-                PhiraRetryClient::url_is_denied(url),
-                "{url} must be denied"
-            );
+            assert!(PhiraRetryClient::url_is_denied(url), "{url} must be denied");
         }
         assert!(!PhiraRetryClient::url_is_denied(
             "https://example.com/chart.zip"

@@ -37,7 +37,9 @@ pub(crate) async fn resolve_phira_api_endpoint_for_room(
     }
 
     let lc = server.live_config.read().await;
-    let ep = if lc.phira_api_endpoint.is_empty() || lc.phira_api_endpoint == server.config.phira_api_endpoint {
+    let ep = if lc.phira_api_endpoint.is_empty()
+        || lc.phira_api_endpoint == server.config.phira_api_endpoint
+    {
         server.config.phira_api_endpoint.clone()
     } else {
         lc.phira_api_endpoint.clone()
@@ -69,14 +71,7 @@ pub(crate) async fn authenticate_remote_with_notice(
     let endpoint = resolve_phira_api_endpoint(server).await;
     server
         .phira_client
-        .get_json(
-            &endpoint,
-            None,
-            "/me",
-            Some(token),
-            target,
-            deadline,
-        )
+        .get_json(&endpoint, None, "/me", Some(token), target, deadline)
         .await
 }
 

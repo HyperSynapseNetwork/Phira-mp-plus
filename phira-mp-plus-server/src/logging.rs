@@ -16,7 +16,8 @@ use tracing_subscriber::{fmt, prelude::*, EnvFilter};
 /// broker is slow, matching the TUI channel) so the tracing subscriber never
 /// blocks.
 static OPENUDS_LOG_TX: OnceLock<mpsc::Sender<crate::history::LogHistoryEntry>> = OnceLock::new();
-static OPENUDS_LOG_RX: OnceLock<Mutex<Option<mpsc::Receiver<crate::history::LogHistoryEntry>>>> = OnceLock::new();
+static OPENUDS_LOG_RX: OnceLock<Mutex<Option<mpsc::Receiver<crate::history::LogHistoryEntry>>>> =
+    OnceLock::new();
 
 enum ChannelWriter {
     Sink,
@@ -74,7 +75,10 @@ impl<'a> fmt::MakeWriter<'a> for OpenUdsHistoryWriterFactory {
     type Writer = OpenUdsHistorySink;
 
     fn make_writer(&'a self) -> Self::Writer {
-        OpenUdsHistorySink { tx: self.0.clone(), pending: Vec::new() }
+        OpenUdsHistorySink {
+            tx: self.0.clone(),
+            pending: Vec::new(),
+        }
     }
 }
 
@@ -219,20 +223,55 @@ struct SecretPattern {
 
 const SENSITIVE_REDACTIONS: &[SecretPattern] = &[
     // Query-param style
-    SecretPattern { key: "token=", replacement: "token=[REDACTED]", line_value: false },
-    SecretPattern { key: "password=", replacement: "password=[REDACTED]", line_value: false },
-    SecretPattern { key: "admin_token=", replacement: "admin_token=[REDACTED]", line_value: false },
-    SecretPattern { key: "access_token=", replacement: "access_token=[REDACTED]", line_value: false },
-    SecretPattern { key: "refresh_token=", replacement: "refresh_token=[REDACTED]", line_value: false },
+    SecretPattern {
+        key: "token=",
+        replacement: "token=[REDACTED]",
+        line_value: false,
+    },
+    SecretPattern {
+        key: "password=",
+        replacement: "password=[REDACTED]",
+        line_value: false,
+    },
+    SecretPattern {
+        key: "admin_token=",
+        replacement: "admin_token=[REDACTED]",
+        line_value: false,
+    },
+    SecretPattern {
+        key: "access_token=",
+        replacement: "access_token=[REDACTED]",
+        line_value: false,
+    },
+    SecretPattern {
+        key: "refresh_token=",
+        replacement: "refresh_token=[REDACTED]",
+        line_value: false,
+    },
     // Header style
-    SecretPattern { key: "authorization:", replacement: "authorization: [REDACTED]", line_value: true },
-    SecretPattern { key: "x-phira-token:", replacement: "x-phira-token: [REDACTED]", line_value: true },
+    SecretPattern {
+        key: "authorization:",
+        replacement: "authorization: [REDACTED]",
+        line_value: true,
+    },
+    SecretPattern {
+        key: "x-phira-token:",
+        replacement: "x-phira-token: [REDACTED]",
+        line_value: true,
+    },
     // Bare scheme token
-    SecretPattern { key: "bearer ", replacement: "bearer [REDACTED]", line_value: false },
+    SecretPattern {
+        key: "bearer ",
+        replacement: "bearer [REDACTED]",
+        line_value: false,
+    },
 ];
 
 fn is_query_delimiter(ch: char) -> bool {
-    matches!(ch, ' ' | '\t' | '"' | '\'' | '&' | ']' | ')' | ',' | ';' | '\r' | '\n')
+    matches!(
+        ch,
+        ' ' | '\t' | '"' | '\'' | '&' | ']' | ')' | ',' | ';' | '\r' | '\n'
+    )
 }
 
 /// Redact sensitive patterns from a log message string.
@@ -334,7 +373,10 @@ struct RedactingWriter<W: Write> {
 
 impl<W: Write> RedactingWriter<W> {
     fn new(inner: W) -> Self {
-        Self { inner, buffer: String::new() }
+        Self {
+            inner,
+            buffer: String::new(),
+        }
     }
 }
 
@@ -508,8 +550,8 @@ pub struct LogGuard {
 /// instead of silently dropping the integration.
 #[cfg(feature = "sentry")]
 #[allow(deprecated)]
-fn sentry_tracing_layer(
-) -> sentry::integrations::tracing::SentryLayer<tracing_subscriber::Registry> {
+fn sentry_tracing_layer() -> sentry::integrations::tracing::SentryLayer<tracing_subscriber::Registry>
+{
     sentry::integrations::tracing::layer()
 }
 
@@ -577,7 +619,10 @@ pub fn init(
     // enabled, the sender's channel is never read and the broker never runs.
     let (openuds_log_tx, openuds_log_rx) = mpsc::channel::<crate::history::LogHistoryEntry>(1024);
     let _ = OPENUDS_LOG_TX.set(openuds_log_tx);
-    *OPENUDS_LOG_RX.get_or_init(|| Mutex::new(None)).lock().unwrap() = Some(openuds_log_rx);
+    *OPENUDS_LOG_RX
+        .get_or_init(|| Mutex::new(None))
+        .lock()
+        .unwrap() = Some(openuds_log_rx);
 
     if log_format == "json" {
         // JSON structured output (machine-parseable, for production).
@@ -607,7 +652,9 @@ pub fn init(
             openuds_filter = openuds_filter.add_directive(directive);
         }
         let openuds_layer = fmt::layer()
-            .with_writer(RedactingMakeWriter(OpenUdsHistoryWriterFactory(OPENUDS_LOG_TX.get().unwrap().clone())))
+            .with_writer(RedactingMakeWriter(OpenUdsHistoryWriterFactory(
+                OPENUDS_LOG_TX.get().unwrap().clone(),
+            )))
             .with_ansi(false)
             .with_filter(openuds_filter);
         tracing_subscriber::registry()
@@ -638,7 +685,9 @@ pub fn init(
             openuds_filter = openuds_filter.add_directive(directive);
         }
         let openuds_layer = fmt::layer()
-            .with_writer(RedactingMakeWriter(OpenUdsHistoryWriterFactory(OPENUDS_LOG_TX.get().unwrap().clone())))
+            .with_writer(RedactingMakeWriter(OpenUdsHistoryWriterFactory(
+                OPENUDS_LOG_TX.get().unwrap().clone(),
+            )))
             .with_ansi(false)
             .with_filter(openuds_filter);
         tracing_subscriber::registry()
@@ -717,7 +766,8 @@ mod redaction_tests {
 
     #[test]
     fn json_log_lines_stay_parseable() {
-        let line = r#"{"level":"INFO","fields":{"message":"authorization: Bearer abc"},"target":"x"}"#;
+        let line =
+            r#"{"level":"INFO","fields":{"message":"authorization: Bearer abc"},"target":"x"}"#;
         let redacted = super::redact_line(line);
         assert!(redacted.contains("authorization: [REDACTED]"));
         serde_json::from_str::<serde_json::Value>(&redacted).expect("valid JSON after redaction");

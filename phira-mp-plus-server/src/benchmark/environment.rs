@@ -88,9 +88,7 @@ impl EnvironmentSnapshot {
             .or(option_env!("GIT_COMMIT"))
             .or(option_env!("BUILD_GIT_HASH"))
             .map(|s| s.to_string())
-            .unwrap_or_else(|| {
-                Self::read_git_head().unwrap_or_else(|| "unknown".to_string())
-            })
+            .unwrap_or_else(|| Self::read_git_head().unwrap_or_else(|| "unknown".to_string()))
     }
 
     /// 尝试从 .git/HEAD 读取 commit
@@ -181,10 +179,7 @@ impl EnvironmentSnapshot {
         #[cfg(target_os = "macos")]
         {
             use std::process::Command;
-            if let Ok(output) = Command::new("sysctl")
-                .args(["-n", "hw.memsize"])
-                .output()
-            {
+            if let Ok(output) = Command::new("sysctl").args(["-n", "hw.memsize"]).output() {
                 if let Ok(bytes) = String::from_utf8(output.stdout) {
                     if let Ok(val) = bytes.trim().parse::<u64>() {
                         return val;

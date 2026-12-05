@@ -20,7 +20,10 @@ pub fn init() -> &'static str {
 /// Returns "unknown" if `init()` has not been called yet (should not happen
 /// in normal operation, but provides a safe fallback).
 pub fn current() -> &'static str {
-    SERVER_INSTANCE_ID.get().map(|s| s.as_str()).unwrap_or("unknown")
+    SERVER_INSTANCE_ID
+        .get()
+        .map(|s| s.as_str())
+        .unwrap_or("unknown")
 }
 
 #[cfg(test)]

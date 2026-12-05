@@ -43,7 +43,9 @@ fn elapsed_ms(start: Instant) -> u64 {
 }
 
 pub async fn persist_production_event_if_needed(event: &PersistenceEvent) -> PersistenceWriteStage {
-    let db = crate::internal_hooks::DB.get().expect("DB must be initialized before persistence worker starts");
+    let db = crate::internal_hooks::DB
+        .get()
+        .expect("DB must be initialized before persistence worker starts");
 
     let started = Instant::now();
     let server_event_id = match event {
@@ -56,10 +58,8 @@ pub async fn persist_production_event_if_needed(event: &PersistenceEvent) -> Per
     for attempt in 0..DB_WRITE_ATTEMPTS {
         result = match event {
             PersistenceEvent::ServerEvent { kind, payload, .. } => {
-                let payload = with_persistence_meta(
-                    (**payload).clone(),
-                    server_event_id.as_deref(),
-                );
+                let payload =
+                    with_persistence_meta((**payload).clone(), server_event_id.as_deref());
                 db.record_room_event(
                     kind,
                     extract_room_id(&payload),
@@ -92,8 +92,15 @@ pub async fn persist_production_event_if_needed(event: &PersistenceEvent) -> Per
                 db.record_user_room_history(*user_id, room_id, room_uuid, *joined_at)
                     .await
             }
-            PersistenceEvent::UserOffline { user_id, server_instance_id, session_id, occurred_at } => {
-                let affected = db.set_offline(*user_id, server_instance_id, session_id, *occurred_at).await;
+            PersistenceEvent::UserOffline {
+                user_id,
+                server_instance_id,
+                session_id,
+                occurred_at,
+            } => {
+                let affected = db
+                    .set_offline(*user_id, server_instance_id, session_id, *occurred_at)
+                    .await;
                 if affected == 0 {
                     // Strict session generation: the offline event did not
                     // close any session (session already gone, or a generation
@@ -106,7 +113,13 @@ pub async fn persist_production_event_if_needed(event: &PersistenceEvent) -> Per
                 }
                 affected >= 0
             }
-            PersistenceEvent::UserDisconnect { user_id, user_name, session_id, occurred_at, .. } => {
+            PersistenceEvent::UserDisconnect {
+                user_id,
+                user_name,
+                session_id,
+                occurred_at,
+                ..
+            } => {
                 let occurred_at = if *occurred_at > 0 {
                     *occurred_at
                 } else {
@@ -147,15 +160,14 @@ pub async fn persist_production_event_if_needed(event: &PersistenceEvent) -> Per
                     ip,
                     *connected_at,
                     server_instance_id,
-                ).await
+                )
+                .await
             }
             PersistenceEvent::RoundResult {
                 round_uuid,
                 room_id,
                 result,
-            } => {
-                db.record_round_result(round_uuid, room_id, result).await
-            }
+            } => db.record_round_result(round_uuid, room_id, result).await,
             PersistenceEvent::RoundCompleted {
                 round_uuid,
                 room_id,
@@ -205,7 +217,9 @@ pub async fn persist_benchmark_report_if_needed(event: &PersistenceEvent) -> Ben
     let PersistenceEvent::BenchmarkReport { report } = event else {
         return BenchmarkReportStage::NotBenchmark;
     };
-    let db = crate::internal_hooks::DB.get().expect("DB must be initialized before persistence worker starts");
+    let db = crate::internal_hooks::DB
+        .get()
+        .expect("DB must be initialized before persistence worker starts");
     let started = Instant::now();
     let record = crate::persistence::BenchmarkReportPersistenceRecord::from_report(
         report,
@@ -270,4 +284,3 @@ fn extract_user_id(payload: &Value) -> Option<i32> {
         .and_then(Value::as_i64)
         .and_then(|value| i32::try_from(value).ok())
 }
-

@@ -621,13 +621,22 @@ mod tests {
         assert_eq!(required_capability("ban.check"), Some("admin"));
         assert_eq!(required_capability("cli.execute"), Some("admin"));
         assert_eq!(required_capability("runtime.status"), Some("state.read"));
-        assert_eq!(required_capability("rooms.chat_history"), Some("state.read"));
+        assert_eq!(
+            required_capability("rooms.chat_history"),
+            Some("state.read")
+        );
         assert_eq!(required_capability("room.set_cycle"), Some("room.manage"));
-        assert_eq!(required_capability("auth.total_visit_count"), Some("state.read"));
+        assert_eq!(
+            required_capability("auth.total_visit_count"),
+            Some("state.read")
+        );
         assert_eq!(required_capability("uuid.v4"), None);
         assert_eq!(required_capability("time.now"), None);
         // Unknown methods fail closed instead of becoming public.
-        assert_eq!(required_capability("not.a.real.method"), Some("__unsupported"));
+        assert_eq!(
+            required_capability("not.a.real.method"),
+            Some("__unsupported")
+        );
         assert!(!default_capabilities().contains("__unsupported"));
     }
 

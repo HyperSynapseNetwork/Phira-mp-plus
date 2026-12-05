@@ -166,17 +166,14 @@ impl PostResponseItem {
                             // 关键补偿 flush 失败——返回失败给调用方，
                             // 由 outbound task 关闭 origin Session（连接已损坏，
                             // 客户端必须重连恢复权威状态）。
-                            return Err(anyhow!(
-                                "critical compensation flush failed: {err}"
-                            ));
+                            return Err(anyhow!("critical compensation flush failed: {err}"));
                         }
                     } else {
                         let _ = send_tx.send(command.clone()).await;
                     }
                     Ok(())
                 } else {
-                    let trace =
-                        crate::official_client_compat::protocol_trace::ProtocolTrace::get();
+                    let trace = crate::official_client_compat::protocol_trace::ProtocolTrace::get();
                     trace
                         .compat_queue_drop
                         .fetch_add(1, std::sync::atomic::Ordering::Relaxed);

@@ -5,10 +5,10 @@
 
 use crate::persistence::message::PersistenceEvent;
 use crate::persistence::stats::{
-    record_dead_letter_failed, record_dead_letter_written, record_db_dispatch_failure,
-    record_db_dispatch_success, record_processed, record_production_persist_request,
-    record_production_persist_skipped, record_benchmark_report_persist_request,
-    record_benchmark_report_persist_skipped, record_wal_committed, PersistenceStats,
+    record_benchmark_report_persist_request, record_benchmark_report_persist_skipped,
+    record_db_dispatch_failure, record_db_dispatch_success, record_dead_letter_failed,
+    record_dead_letter_written, record_processed, record_production_persist_request,
+    record_production_persist_skipped, record_wal_committed, PersistenceStats,
 };
 use crate::persistence::wal::PersistenceWal;
 use serde_json::json;
@@ -72,9 +72,9 @@ async fn append_dead_letter(path: &Path, record: &serde_json::Value) -> Result<(
     drop(file);
     if let Some(parent) = path.parent().filter(|p| p.as_os_str() != "") {
         if let Ok(dir) = tokio::fs::File::open(parent).await {
-            dir.sync_all().await.map_err(|error| {
-                format!("sync parent directory {}: {error}", parent.display())
-            })?;
+            dir.sync_all()
+                .await
+                .map_err(|error| format!("sync parent directory {}: {error}", parent.display()))?;
         }
     }
     Ok(())
@@ -234,12 +234,7 @@ pub async fn process_event_through_pipeline(
                     durable = true;
                     outcome = ProcessOutcome::DatabaseCommitted;
                     record_production_persist_request(worker_stats).await;
-                    record_db_dispatch_success(
-                        worker_stats,
-                        pipeline,
-                        elapsed_ms,
-                    )
-                    .await;
+                    record_db_dispatch_success(worker_stats, pipeline, elapsed_ms).await;
                 }
                 PersistenceWriteStage::Failed {
                     pipeline,
@@ -262,13 +257,7 @@ pub async fn process_event_through_pipeline(
                         ProcessOutcome::RetryableFailure
                     };
                     record_production_persist_request(worker_stats).await;
-                    record_db_dispatch_failure(
-                        worker_stats,
-                        pipeline,
-                        elapsed_ms,
-                        error,
-                    )
-                    .await;
+                    record_db_dispatch_failure(worker_stats, pipeline, elapsed_ms, error).await;
                 }
                 PersistenceWriteStage::NotApplicable => {
                     if matches!(&event, PersistenceEvent::Shutdown) {
@@ -331,7 +320,8 @@ pub async fn process_event_through_pipeline(
                         return ProcessOutcome::FatalFailure;
                     }
                     worker_wal.mark_degraded(crate::persistence::wal::DEGRADED_ACK);
-                    crate::supervisor_actor::report_critical_failure("persistence-wal-ack", error).await;
+                    crate::supervisor_actor::report_critical_failure("persistence-wal-ack", error)
+                        .await;
                     pending_acks.push_back((wal_id, 0));
                 }
             }

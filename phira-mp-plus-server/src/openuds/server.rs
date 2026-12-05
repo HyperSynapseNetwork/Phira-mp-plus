@@ -62,9 +62,7 @@ pub async fn start(state: Arc<PlusServerState>, config: &OpenUdsConfig) {
     let socket_path = &config.socket_path;
     let max_connections = config.max_connections.max(1) as usize;
     let send_buffer_size = config.event_buffer_size.max(64) as usize;
-    let heartbeat_interval = std::time::Duration::from_secs(
-        config.heartbeat_interval_secs.max(5),
-    );
+    let heartbeat_interval = std::time::Duration::from_secs(config.heartbeat_interval_secs.max(5));
     let use_token_mode = !config.auth_token.is_empty();
     let auth_token = config.auth_token.clone();
     let sock_path = socket_path.clone();
@@ -116,26 +114,23 @@ pub async fn start(state: Arc<PlusServerState>, config: &OpenUdsConfig) {
     tracing::info!("OpenUDS listening on {}", sock_path);
 
     // Shared session registry
-    let sessions: Arc<RwLock<HashMap<Uuid, Arc<Session>>>> =
-        Arc::new(RwLock::new(HashMap::new()));
+    let sessions: Arc<RwLock<HashMap<Uuid, Arc<Session>>>> = Arc::new(RwLock::new(HashMap::new()));
 
     // Auth state
     let auth_state = Arc::new(crate::openuds::auth::AuthState::new(auth_token));
 
     // Start event dispatcher
-    let event_dispatcher = crate::openuds::events::EventDispatcher::new(
-        &state.event_bus,
-        Arc::clone(&sessions),
-    );
+    let event_dispatcher =
+        crate::openuds::events::EventDispatcher::new(&state.event_bus, Arc::clone(&sessions));
     crate::supervisor_actor::spawn_named("openuds-events", async move {
         event_dispatcher.run().await;
     });
 
     // Start stream manager (for touch/judge/log streams).  Held alive by the
     // log broker task below (and by any future delivery call sites).
-    let stream_manager = Arc::new(crate::openuds::streams::StreamManager::new(
-        Arc::clone(&sessions),
-    ));
+    let stream_manager = Arc::new(crate::openuds::streams::StreamManager::new(Arc::clone(
+        &sessions,
+    )));
     // 注册全局引用，供生产 touches/judges 投递（session_telemetry 热路径）。
     crate::openuds::set_stream_manager(Arc::clone(&stream_manager));
 
@@ -170,9 +165,7 @@ pub async fn start(state: Arc<PlusServerState>, config: &OpenUdsConfig) {
                 if session_count >= max_connections {
                     match listener.accept().await {
                         Ok((mut stream, _)) => {
-                            let reject = build_auth_error_response(
-                                "max connections reached",
-                            );
+                            let reject = build_auth_error_response("max connections reached");
                             let _ = protocol::write_frame_async(&mut stream, &reject).await;
                         }
                         Err(e) => {
@@ -229,7 +222,10 @@ async fn handle_session(
     let session_id = session.id;
 
     // Register session
-    sessions.write().await.insert(session_id, Arc::clone(&session));
+    sessions
+        .write()
+        .await
+        .insert(session_id, Arc::clone(&session));
 
     // Spawn writer task using the write half
     crate::supervisor_actor::spawn_named(
@@ -262,23 +258,12 @@ async fn handle_session(
 
             // Check authentication
             if !session.is_authenticated() {
-                handle_auth_frame(
-                    &session,
-                    &frame,
-                    &auth_state,
-                    use_token_mode,
-                )
-                .await?;
+                handle_auth_frame(&session, &frame, &auth_state, use_token_mode).await?;
                 continue;
             }
 
             // Handle authenticated commands
-            handle_command_frame(
-                &session,
-                &frame,
-                &state,
-            )
-            .await;
+            handle_command_frame(&session, &frame, &state).await;
         }
     }
     .await;
@@ -339,39 +324,25 @@ async fn handle_auth_frame(
 }
 
 /// Handle an authenticated command frame.
-async fn handle_command_frame(
-    session: &Session,
-    frame: &Value,
-    state: &Arc<PlusServerState>,
-) {
-    let msg_type = frame
-        .get("type")
-        .and_then(Value::as_str)
-        .unwrap_or("");
+async fn handle_command_frame(session: &Session, frame: &Value, state: &Arc<PlusServerState>) {
+    let msg_type = frame.get("type").and_then(Value::as_str).unwrap_or("");
 
     match msg_type {
         "command" | "request" | "" => {
-            let command = frame
-                .get("command")
-                .and_then(Value::as_str)
-                .unwrap_or("");
+            let command = frame.get("command").and_then(Value::as_str).unwrap_or("");
             let params = frame.get("params").unwrap_or(&Value::Null);
             let req_id = frame.get("id").and_then(Value::as_str);
 
             if command.is_empty() {
-                let err = Session::error_response(req_id, "MISSING_COMMAND", "command field required");
+                let err =
+                    Session::error_response(req_id, "MISSING_COMMAND", "command field required");
                 let _ = session.send(err).await;
                 return;
             }
 
-            let response = crate::openuds::dispatch::dispatch_command(
-                session,
-                command,
-                params,
-                req_id,
-                state,
-            )
-            .await;
+            let response =
+                crate::openuds::dispatch::dispatch_command(session, command, params, req_id, state)
+                    .await;
 
             let _ = session.send(response).await;
         }
@@ -433,7 +404,11 @@ async fn handle_command_frame(
             let _ = session.send(resp).await;
         }
         _ => {
-            let err = Session::error_response(None, "UNKNOWN_TYPE", &format!("unknown message type: {msg_type}"));
+            let err = Session::error_response(
+                None,
+                "UNKNOWN_TYPE",
+                &format!("unknown message type: {msg_type}"),
+            );
             let _ = session.send(err).await;
         }
     }
@@ -444,7 +419,13 @@ async fn deliver_heartbeat(
     sessions: &Arc<RwLock<HashMap<Uuid, Arc<Session>>>>,
     state: &PlusServerState,
 ) {
-    let user_count = state.users.read().await.values().filter(|u| u.id > 0).count();
+    let user_count = state
+        .users
+        .read()
+        .await
+        .values()
+        .filter(|u| u.id > 0)
+        .count();
     let room_count = state.rooms.read().await.len();
     let session_count = state.sessions.read().await.len();
 
@@ -483,10 +464,7 @@ mod tests {
 
     impl TempDir {
         fn new(label: &str) -> Self {
-            let path = std::env::temp_dir().join(format!(
-                "pmp-openuds-{label}-{}",
-                Uuid::new_v4()
-            ));
+            let path = std::env::temp_dir().join(format!("pmp-openuds-{label}-{}", Uuid::new_v4()));
             std::fs::create_dir_all(&path).unwrap();
             Self(path)
         }

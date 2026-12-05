@@ -98,17 +98,17 @@ impl BanManager {
         for (ip_text, reason, banned_at) in ip_bans {
             // A malformed row in the authority table must abort startup, not
             // silently unban that IP (fail-closed).
-            let ip = ip_text.parse::<IpAddr>().map_err(|e| {
-                format!("invalid IP in mp_ip_bans ({ip_text}): {e}")
-            })?;
+            let ip = ip_text
+                .parse::<IpAddr>()
+                .map_err(|e| format!("invalid IP in mp_ip_bans ({ip_text}): {e}"))?;
             list.push(IpBanEntry {
                 ip,
                 reason,
                 banned_at,
             });
         }
-        let json = serde_json::to_string(&list)
-            .map_err(|e| format!("serialize loaded ip bans: {e}"))?;
+        let json =
+            serde_json::to_string(&list).map_err(|e| format!("serialize loaded ip bans: {e}"))?;
         self.extensions.set_global(IP_BAN_KEY, json).await?;
 
         let room_bans: Vec<(String, i32, String, i64)> = sqlx::query_as(
@@ -120,11 +120,14 @@ impl BanManager {
         let mut bans_by_room: std::collections::BTreeMap<String, Vec<RoomBanEntry>> =
             std::collections::BTreeMap::new();
         for (room_uuid, user_id, reason, banned_at) in room_bans {
-            bans_by_room.entry(room_uuid).or_default().push(RoomBanEntry {
-                user_id,
-                reason,
-                banned_at,
-            });
+            bans_by_room
+                .entry(room_uuid)
+                .or_default()
+                .push(RoomBanEntry {
+                    user_id,
+                    reason,
+                    banned_at,
+                });
         }
         for (room_uuid, entries) in bans_by_room {
             let json = serde_json::to_string(&entries)
@@ -142,7 +145,10 @@ impl BanManager {
         let mut whitelist_by_room: std::collections::BTreeMap<String, Vec<i32>> =
             std::collections::BTreeMap::new();
         for (room_uuid, user_id) in whitelist {
-            whitelist_by_room.entry(room_uuid).or_default().push(user_id);
+            whitelist_by_room
+                .entry(room_uuid)
+                .or_default()
+                .push(user_id);
         }
         for (room_uuid, entries) in whitelist_by_room {
             let json = serde_json::to_string(&entries)
@@ -264,13 +270,12 @@ impl BanManager {
 
     /// Ban all IPs a user has ever connected from. Queries user_ip_history.
     pub async fn ban_user_ips(&self, user_id: i32, reason: &str, pool: &sqlx::PgPool) -> usize {
-        let rows: Vec<(String,)> = sqlx::query_as(
-            "SELECT DISTINCT ip FROM user_ip_history WHERE user_id = $1",
-        )
-        .bind(user_id)
-        .fetch_all(pool)
-        .await
-        .unwrap_or_default();
+        let rows: Vec<(String,)> =
+            sqlx::query_as("SELECT DISTINCT ip FROM user_ip_history WHERE user_id = $1")
+                .bind(user_id)
+                .fetch_all(pool)
+                .await
+                .unwrap_or_default();
         let mut banned = 0usize;
         for (ip,) in &rows {
             if let Ok(addr) = ip.parse::<std::net::IpAddr>() {

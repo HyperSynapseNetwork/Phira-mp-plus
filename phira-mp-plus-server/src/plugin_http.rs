@@ -32,8 +32,8 @@ use tracing::{error, info};
 
 pub use router::HttpHandler;
 use router::{normalize_route_path, DynamicRouter};
-pub use sse::{SseEvent, SseHub};
 use sse::{LaggedLog, LAGGED_LOG_INTERVAL};
+pub use sse::{SseEvent, SseHub};
 
 pub struct PluginHttpServer {
     router: Arc<StdRwLock<DynamicRouter>>,
@@ -167,8 +167,7 @@ impl PluginHttpServer {
     ) -> Result<(), String> {
         let method = parse_http_method(method)?;
         let mut router = self.router.write().unwrap_or_else(|err| err.into_inner());
-        let registered_path =
-            router.add_with_meta(path, Some(plugin), method.clone(), handler);
+        let registered_path = router.add_with_meta(path, Some(plugin), method.clone(), handler);
         info!(
             path = %registered_path,
             plugin = %plugin,
@@ -264,11 +263,11 @@ impl PluginHttpServer {
                         "failed to bind trusted-forwarded-header HTTP server on {proxy_addr}: {e}"
                     )
                 })?;
-            let proxy_app = app.clone().layer(
-                crate::trusted_forwarded_http::TrustForwardedForLayer::new(
-                    server.config.proxy_allow_cidr.clone(),
-                ),
-            );
+            let proxy_app =
+                app.clone()
+                    .layer(crate::trusted_forwarded_http::TrustForwardedForLayer::new(
+                        server.config.proxy_allow_cidr.clone(),
+                    ));
             tokio::spawn(async move {
                 info!(%proxy_addr, "HTTP server started (trusted X-Forwarded-For compatibility port)");
                 if let Err(err) = axum::serve(
@@ -303,9 +302,9 @@ impl api::HttpHandleInner for HttpHandleBridge {
         method: Option<&str>,
         handler: api::HttpHandler,
     ) {
-        if let Err(err) =
-            self.0
-                .register_route_sync_for_plugin(plugin, path, method, handler)
+        if let Err(err) = self
+            .0
+            .register_route_sync_for_plugin(plugin, path, method, handler)
         {
             tracing::warn!(
                 plugin = %plugin,
@@ -386,10 +385,7 @@ fn parse_http_method(raw: Option<&str>) -> Result<Option<Method>, String> {
 /// Remove a plugin's SSE streams after the registry lock becomes available.
 /// Runs on the current runtime when there is one; otherwise a dedicated
 /// thread waits for the lock so the removal is never dropped.
-fn defer_sse_unregister(
-    streams: Arc<RwLock<HashMap<String, SseStreamConfig>>>,
-    plugin: String,
-) {
+fn defer_sse_unregister(streams: Arc<RwLock<HashMap<String, SseStreamConfig>>>, plugin: String) {
     let cleanup = async move {
         let mut streams = streams.write().await;
         let before = streams.len();
@@ -411,10 +407,9 @@ fn defer_sse_unregister(
                     .build()
                 {
                     Ok(runtime) => runtime.block_on(cleanup),
-                    Err(err) => tracing::error!(
-                        ?err,
-                        "failed to start runtime for deferred SSE cleanup"
-                    ),
+                    Err(err) => {
+                        tracing::error!(?err, "failed to start runtime for deferred SSE cleanup")
+                    }
                 }
             });
         }
@@ -550,11 +545,14 @@ async fn health_ready(Extension(state): Extension<Arc<HttpAppState>>) -> Respons
     if issues.is_empty() {
         (StatusCode::OK, Json(serde_json::json!({"status": "ready"}))).into_response()
     } else {
-        (StatusCode::SERVICE_UNAVAILABLE, Json(serde_json::json!({
-            "status": "not ready",
-            "issues": issues,
-        })))
-        .into_response()
+        (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(serde_json::json!({
+                "status": "not ready",
+                "issues": issues,
+            })),
+        )
+            .into_response()
     }
 }
 
@@ -1072,7 +1070,12 @@ mod tests {
             drop(guard);
 
             for _ in 0..100 {
-                if !server.sse_streams.read().await.contains_key("/api/a/stream") {
+                if !server
+                    .sse_streams
+                    .read()
+                    .await
+                    .contains_key("/api/a/stream")
+                {
                     return;
                 }
                 tokio::time::sleep(Duration::from_millis(10)).await;
@@ -1187,7 +1190,9 @@ mod tests {
         health.pending_acks = 1025;
 
         let issues = readiness_issues(false, false, &health, Some(true));
-        assert!(issues.iter().any(|issue| issue.contains("worker is degraded")));
+        assert!(issues
+            .iter()
+            .any(|issue| issue.contains("worker is degraded")));
         assert!(issues
             .iter()
             .any(|issue| issue.contains("WAL is degraded (ack)")));
@@ -1249,27 +1254,33 @@ mod tests {
             let cache = ReadinessProbeCache::default();
             let calls = std::sync::atomic::AtomicUsize::new(0);
 
-            assert!(cache
-                .postgres_ready(Duration::from_secs(60), || async {
-                    calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                    true
-                })
-                .await);
-            assert!(cache
-                .postgres_ready(Duration::from_secs(60), || async {
-                    calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                    true
-                })
-                .await);
+            assert!(
+                cache
+                    .postgres_ready(Duration::from_secs(60), || async {
+                        calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                        true
+                    })
+                    .await
+            );
+            assert!(
+                cache
+                    .postgres_ready(Duration::from_secs(60), || async {
+                        calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                        true
+                    })
+                    .await
+            );
             assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
 
             // TTL 0 forces a fresh probe even though a result is cached.
-            assert!(cache
-                .postgres_ready(Duration::ZERO, || async {
-                    calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                    true
-                })
-                .await);
+            assert!(
+                cache
+                    .postgres_ready(Duration::ZERO, || async {
+                        calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                        true
+                    })
+                    .await
+            );
             assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 2);
         });
     }
@@ -1281,18 +1292,22 @@ mod tests {
             let cache = ReadinessProbeCache::default();
             let calls = std::sync::atomic::AtomicUsize::new(0);
 
-            assert!(!cache
-                .postgres_ready(Duration::from_secs(60), || async {
-                    calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                    false
-                })
-                .await);
-            assert!(!cache
-                .postgres_ready(Duration::from_secs(60), || async {
-                    calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                    false
-                })
-                .await);
+            assert!(
+                !cache
+                    .postgres_ready(Duration::from_secs(60), || async {
+                        calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                        false
+                    })
+                    .await
+            );
+            assert!(
+                !cache
+                    .postgres_ready(Duration::from_secs(60), || async {
+                        calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                        false
+                    })
+                    .await
+            );
             assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
         });
     }

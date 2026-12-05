@@ -282,10 +282,7 @@ fn canonical_wit_guard_rejects_legacy_only_doc() {
         Some("legacy WIT path must be marked deprecated")
     );
     assert_eq!(
-        canonical_wit_violation(
-            "wit/phira-plugin.wit phira-plugin-v3 wit/phira/mpplus.wit legacy"
-        ),
+        canonical_wit_violation("wit/phira-plugin.wit phira-plugin-v3 wit/phira/mpplus.wit legacy"),
         None
     );
 }
-

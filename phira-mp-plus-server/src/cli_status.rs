@@ -44,12 +44,7 @@ impl CliStatus {
     }
 
     /// 锁定输入并显示状态矩形。
-    pub fn lock(
-        &self,
-        title: impl Into<String>,
-        text: impl Into<String>,
-        cancel_hotkey: char,
-    ) {
+    pub fn lock(&self, title: impl Into<String>, text: impl Into<String>, cancel_hotkey: char) {
         let mut guard = self.inner.write().unwrap_or_else(|e| e.into_inner());
         self.cancel_requested.store(false, Ordering::Relaxed);
         *guard = Some(ActiveStatus {
@@ -77,16 +72,12 @@ impl CliStatus {
 
     /// 当前状态快照（未锁定时 None）。
     pub fn snapshot(&self) -> Option<StatusSnapshot> {
-        self.inner
-            .read()
-            .ok()?
-            .as_ref()
-            .map(|a| StatusSnapshot {
-                title: a.title.clone(),
-                text: a.text.clone(),
-                progress: a.progress,
-                cancel_hotkey: a.cancel_hotkey,
-            })
+        self.inner.read().ok()?.as_ref().map(|a| StatusSnapshot {
+            title: a.title.clone(),
+            text: a.text.clone(),
+            progress: a.progress,
+            cancel_hotkey: a.cancel_hotkey,
+        })
     }
 
     /// 请求取消（TUI 按热键时调用）。

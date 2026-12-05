@@ -8,13 +8,14 @@ pub fn specs() -> Vec<CommandSpec> {
     let mut out: Vec<CommandSpec> = vec![
         CommandSpec::new("users", "users", "查看在线用户。", "users")
             .handler(no_arg(|h| Box::pin(async move { h.list_users().await }))),
-        CommandSpec::new("kick", "users", "踢出在线用户。", "kick <user_id>")
-            .handler(with_args(|h, args| {
+        CommandSpec::new("kick", "users", "踢出在线用户。", "kick <user_id>").handler(with_args(
+            |h, args| {
                 Box::pin(async move {
                     let arg_refs: Vec<&str> = args.iter().map(|s| s.as_str()).collect();
                     h.dispatch_user_kick_command(&arg_refs).await
                 })
-            })),
+            },
+        )),
         CommandSpec::new(
             "broadcast all",
             "users",

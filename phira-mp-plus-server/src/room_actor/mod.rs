@@ -199,12 +199,17 @@ impl RoomCommandGateway {
     /// Get the fire-and-forget telemetry sender for a room, if available.
     /// Returns `None` when the mailbox is not yet started, the room is
     /// unknown, or the telemetry channel is closed.
-    pub(crate) async fn telemetry_sender(&self, room_id: &str) -> Option<mpsc::Sender<RoomActorCommand>> {
+    pub(crate) async fn telemetry_sender(
+        &self,
+        room_id: &str,
+    ) -> Option<mpsc::Sender<RoomActorCommand>> {
         if !self.mailbox_enabled() {
             return None;
         }
         let mailboxes = self.room_mailboxes.read().ok()?;
-        mailboxes.get(room_id).map(|entry| entry.telemetry_tx.clone())
+        mailboxes
+            .get(room_id)
+            .map(|entry| entry.telemetry_tx.clone())
     }
 
     /// Get the bounded broadcast sender for monitor telemetry, if available.
@@ -214,12 +219,17 @@ impl RoomCommandGateway {
     /// The sender uses `try_send` internally — if the channel is full the
     /// oldest telemetry frame is dropped, so slow monitors never block the
     /// game hot path.
-    pub(crate) fn monitor_telemetry_sender(&self, room_id: &str) -> Option<broadcast::Sender<ServerCommand>> {
+    pub(crate) fn monitor_telemetry_sender(
+        &self,
+        room_id: &str,
+    ) -> Option<broadcast::Sender<ServerCommand>> {
         if !self.mailbox_enabled() {
             return None;
         }
         let mailboxes = self.room_mailboxes.read().ok()?;
-        mailboxes.get(room_id).map(|entry| entry.monitor_telemetry_tx.clone())
+        mailboxes
+            .get(room_id)
+            .map(|entry| entry.monitor_telemetry_tx.clone())
     }
 
     /// 网关单调命令序号（Room Actor 排序点观测）。`finish_command`

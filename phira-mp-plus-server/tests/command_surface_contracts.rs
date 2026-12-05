@@ -94,12 +94,7 @@ fn default_overview_shows_primary_commands() {
 fn default_overview_shows_all_commands() {
     let registry = runtime_registry();
     let overview = registry.format_overview();
-    for cmd_name in &[
-        "runtime",
-        "wal inspect",
-        "ban",
-        "benchmark run",
-    ] {
+    for cmd_name in &["runtime", "wal inspect", "ban", "benchmark run"] {
         assert!(
             overview.contains(cmd_name),
             "command '{cmd_name}' should appear in default overview"
@@ -147,10 +142,7 @@ fn help_advanced_shows_benchmark_commands() {
 fn help_advanced_shows_runtime_command() {
     let registry = runtime_registry();
     let adv = registry.format_advanced();
-    assert!(
-        adv.contains("runtime"),
-        "advanced view should show runtime"
-    );
+    assert!(adv.contains("runtime"), "advanced view should show runtime");
 }
 
 #[test]
@@ -208,8 +200,14 @@ fn unknown_namespace_root_lists_subcommands_not_self() {
 fn help_namespace_root_lists_subcommands() {
     let registry = runtime_registry();
     let help = registry.format_help("room").expect("help room should work");
-    assert!(help.contains("SUBCOMMANDS"), "help should list subcommands: {help}");
-    assert!(help.contains("room info"), "help should include room info: {help}");
+    assert!(
+        help.contains("SUBCOMMANDS"),
+        "help should list subcommands: {help}"
+    );
+    assert!(
+        help.contains("room info"),
+        "help should include room info: {help}"
+    );
 }
 
 #[test]
@@ -268,7 +266,9 @@ fn canonical_namespaces_exist() {
 #[test]
 fn runtime_command_is_advanced() {
     let registry = runtime_registry();
-    let spec = registry.get("runtime").expect("runtime should be in registry");
+    let spec = registry
+        .get("runtime")
+        .expect("runtime should be in registry");
     assert_eq!(
         spec.audience,
         CommandAudience::Advanced,

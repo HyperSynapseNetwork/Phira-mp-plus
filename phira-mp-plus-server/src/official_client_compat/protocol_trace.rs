@@ -66,7 +66,10 @@ impl LatencyHistogram {
 
     /// Snapshot of per-bucket counts (length = LATENCY_BOUNDARIES_MS.len() + 1).
     pub(crate) fn snapshot(&self) -> Vec<u64> {
-        self.counts.iter().map(|c| c.load(Ordering::Relaxed)).collect()
+        self.counts
+            .iter()
+            .map(|c| c.load(Ordering::Relaxed))
+            .collect()
     }
 }
 
@@ -177,7 +180,8 @@ impl ProtocolTrace {
 
     /// Record handshake latency (auth_received_at → AuthOK flush).
     pub(crate) fn record_handshake_latency(&self, auth_received_at: Instant) {
-        self.handshake_latency_histogram.record(auth_received_at.elapsed());
+        self.handshake_latency_histogram
+            .record(auth_received_at.elapsed());
     }
 }
 
@@ -205,9 +209,7 @@ mod tests {
     #[test]
     fn trace_counters_are_accessible() {
         let trace = ProtocolTrace::get();
-        trace
-            .request_received
-            .fetch_add(1, Ordering::Relaxed);
+        trace.request_received.fetch_add(1, Ordering::Relaxed);
         assert!(trace.request_received.load(Ordering::Relaxed) >= 1);
         // gate 丢弃计数器可读可自增。
         trace.gate_dropped.fetch_add(1, Ordering::Relaxed);
@@ -215,7 +217,9 @@ mod tests {
         // 新增观测计数器全部可读可自增。
         trace.cross_session_command.fetch_add(1, Ordering::Relaxed);
         assert!(trace.cross_session_command.load(Ordering::Relaxed) >= 1);
-        trace.activation_drain_failure.fetch_add(1, Ordering::Relaxed);
+        trace
+            .activation_drain_failure
+            .fetch_add(1, Ordering::Relaxed);
         assert!(trace.activation_drain_failure.load(Ordering::Relaxed) >= 1);
         // Gauges are process-wide and balanced by PendingGauge::drop; only
         // assert the atomic operations are accessible (values are racy when
@@ -232,10 +236,14 @@ mod tests {
         trace
             .auth_barrier_pending_bytes
             .fetch_sub(1, Ordering::Relaxed);
-        trace.snapshot_duplicate_event.fetch_add(1, Ordering::Relaxed);
+        trace
+            .snapshot_duplicate_event
+            .fetch_add(1, Ordering::Relaxed);
         assert!(trace.snapshot_duplicate_event.load(Ordering::Relaxed) >= 1);
         // 不确定终端（提交后无响应）计数器可读可自增。
-        trace.commit_without_response.fetch_add(1, Ordering::Relaxed);
+        trace
+            .commit_without_response
+            .fetch_add(1, Ordering::Relaxed);
         assert!(trace.commit_without_response.load(Ordering::Relaxed) >= 1);
     }
 }

@@ -140,17 +140,11 @@ impl PersistenceEvent {
     /// markers are not persistence work and therefore return `None`.
     pub fn dead_letter_payload(&self) -> Option<Value> {
         match self {
-            Self::RoomSnapshot {
-                room_id,
-                payload,
-            } => Some(json!({
+            Self::RoomSnapshot { room_id, payload } => Some(json!({
                 "room_id": room_id,
                 "payload": payload.as_ref(),
             })),
-            Self::ServerEvent {
-                kind,
-                payload,
-            } => Some(json!({
+            Self::ServerEvent { kind, payload } => Some(json!({
                 "kind": kind,
                 "payload": payload.as_ref(),
             })),
@@ -211,7 +205,9 @@ impl PersistenceEvent {
             })),
             Self::Flush | Self::Shutdown => None,
             Self::RoundResult {
-                round_uuid, room_id, result
+                round_uuid,
+                room_id,
+                result,
             } => Some(json!({
                 "round_uuid": round_uuid,
                 "room_id": room_id,
@@ -237,22 +233,15 @@ impl PersistenceEvent {
 
     pub fn summary(&self) -> String {
         match self {
-            Self::RoomSnapshot {
-                room_id,
-                ..
-            } => {
+            Self::RoomSnapshot { room_id, .. } => {
                 format!("room_id={room_id}")
             }
-            Self::ServerEvent {
-                kind, ..
-            } => {
+            Self::ServerEvent { kind, .. } => {
                 format!("kind={kind}")
             }
-            Self::BenchmarkReport { report } => format!(
-                "title={} errors={}",
-                report.title,
-                report.errors_total,
-            ),
+            Self::BenchmarkReport { report } => {
+                format!("title={} errors={}", report.title, report.errors_total,)
+            }
             Self::UserRoomHistory {
                 user_id, room_id, ..
             } => {
@@ -261,7 +250,10 @@ impl PersistenceEvent {
             Self::UserOffline { user_id, .. } => format!("user_id={user_id}"),
             Self::UserDisconnect { user_id, .. } => format!("user_id={user_id}"),
             Self::UserAuthenticated {
-                event_id, user_id, user_name, ..
+                event_id,
+                user_id,
+                user_name,
+                ..
             } => format!("event_id={event_id} user_id={user_id} user_name={user_name}"),
             Self::RoundResult { round_uuid, .. } => {
                 format!("round_uuid={round_uuid}")

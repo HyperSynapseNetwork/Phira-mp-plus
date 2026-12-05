@@ -141,10 +141,7 @@ mod tests {
             minimum_response_latency: Duration::from_millis(10_000),
         };
         let received = Instant::now();
-        assert_eq!(
-            timing.remaining_minimum_latency(received),
-            Duration::ZERO
-        );
+        assert_eq!(timing.remaining_minimum_latency(received), Duration::ZERO);
         timing.wait_until_minimum(received).await;
     }
 
@@ -155,10 +152,7 @@ mod tests {
             minimum_response_latency: Duration::from_millis(10),
         };
         let received = Instant::now() - Duration::from_millis(50);
-        assert_eq!(
-            timing.remaining_minimum_latency(received),
-            Duration::ZERO
-        );
+        assert_eq!(timing.remaining_minimum_latency(received), Duration::ZERO);
     }
 
     #[test]
@@ -194,7 +188,9 @@ mod tests {
         };
         let received = Instant::now();
         let deadline = Instant::now() + Duration::from_millis(20);
-        timing.wait_until_minimum_bounded(received, Some(deadline)).await;
+        timing
+            .wait_until_minimum_bounded(received, Some(deadline))
+            .await;
         // 等待被预算截断：不会等到完整 200ms 最低时延。
         assert!(received.elapsed() < Duration::from_millis(100));
         // 至少睡到接近 deadline 的预算点（允许调度误差）。

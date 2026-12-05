@@ -575,8 +575,8 @@ pub async fn join_room(
         SessionCategory::Normal | SessionCategory::Console => false,
     };
     if monitor && !effective_monitor {
-        let monitor_whitelisted = category == SessionCategory::Normal
-            && user.server.config.monitors.contains(&user.id);
+        let monitor_whitelisted =
+            category == SessionCategory::Normal && user.server.config.monitors.contains(&user.id);
         if monitor_whitelisted {
             effective_monitor = true;
         } else {
@@ -1229,7 +1229,10 @@ pub async fn select_chart(
                             .await;
                         debug!(chart = cid, duration, "chart duration set");
                     }
-                    None => warn!(chart = cid, "chart duration probe failed, using long fallback"),
+                    None => warn!(
+                        chart = cid,
+                        "chart duration probe failed, using long fallback"
+                    ),
                 }
             });
         }

@@ -489,9 +489,9 @@ impl BenchmarkHarness {
         report.abort_reason = self.abort_reason.clone();
         // Make the evidence boundary explicit: this is an in-process sandbox,
         // not a real external load generator.
-        report.notes.push(
-            "沙箱压测结果（进程内虚拟会话/房间），对外容量请以真实外压为准。".to_string(),
-        );
+        report
+            .notes
+            .push("沙箱压测结果（进程内虚拟会话/房间），对外容量请以真实外压为准。".to_string());
         if matches!(self.params.mode, BenchmarkMode::Ramp)
             && self.params.max_ram_bytes > 0
             && !crate::benchmark::sampler::rss_sampling_supported()

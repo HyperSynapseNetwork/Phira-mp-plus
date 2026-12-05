@@ -500,11 +500,11 @@ impl ExtensionManager {
         value: String,
     ) -> Result<(), String> {
         let key_owned = key.to_string();
-        let result = self
-            .store
-            .write()
-            .await
-            .set_user_extra_as(origin, user_id, key, value.clone());
+        let result =
+            self.store
+                .write()
+                .await
+                .set_user_extra_as(origin, user_id, key, value.clone());
         if result.is_ok() {
             self.enqueue_event(
                 "extensions.user.set",
@@ -563,11 +563,11 @@ impl ExtensionManager {
     ) -> Result<(), String> {
         let room_owned = room_id.to_string();
         let key_owned = key.to_string();
-        let result = self
-            .store
-            .write()
-            .await
-            .set_room_extra_as(origin, room_id, key, value.clone());
+        let result =
+            self.store
+                .write()
+                .await
+                .set_room_extra_as(origin, room_id, key, value.clone());
         if result.is_ok() {
             self.enqueue_event(
                 "extensions.room.set",
@@ -687,7 +687,12 @@ mod tests {
             .register_user_field("note", "", "other-plugin", "plugin field")
             .unwrap();
         store
-            .register_room_field("blacklist", "[]", HOST_EXTENSION_OWNER, "host room ban list")
+            .register_room_field(
+                "blacklist",
+                "[]",
+                HOST_EXTENSION_OWNER,
+                "host room ban list",
+            )
             .unwrap();
         store
             .register_room_field("theme", "", "other-plugin", "plugin room field")
@@ -738,7 +743,10 @@ mod tests {
                 "hello".to_string(),
             )
             .expect("non-host fields stay plugin-writable");
-        assert_eq!(store.get_user_extra(7, "note").map(String::as_str), Some("hello"));
+        assert_eq!(
+            store.get_user_extra(7, "note").map(String::as_str),
+            Some("hello")
+        );
     }
 
     #[test]
@@ -768,7 +776,9 @@ mod tests {
             )
             .expect("host writes are allowed");
         assert_eq!(
-            store.get_room_extra("room-1", "blacklist").map(String::as_str),
+            store
+                .get_room_extra("room-1", "blacklist")
+                .map(String::as_str),
             Some("[1]")
         );
     }
@@ -794,11 +804,7 @@ mod tests {
     fn host_owned_global_is_not_plugin_writable() {
         let mut store = ExtensionDataStore::new();
         store
-            .set_global_as(
-                ExtensionWriteOrigin::Host,
-                "ip-ban-list",
-                "[]".to_string(),
-            )
+            .set_global_as(ExtensionWriteOrigin::Host, "ip-ban-list", "[]".to_string())
             .expect("host writes are allowed");
         let error = store
             .set_global_as(
@@ -833,7 +839,9 @@ mod tests {
     #[test]
     fn host_fields_are_never_removed_by_plugin_unload() {
         let mut store = store_with_fields();
-        assert!(store.remove_fields_by_plugin(HOST_EXTENSION_OWNER).is_empty());
+        assert!(store
+            .remove_fields_by_plugin(HOST_EXTENSION_OWNER)
+            .is_empty());
         assert!(store.fields.contains_key("ban-status"));
         assert!(store.fields.contains_key("room:blacklist"));
 

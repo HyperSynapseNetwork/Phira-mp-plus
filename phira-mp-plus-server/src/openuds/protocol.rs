@@ -109,8 +109,7 @@ pub fn read_frame(reader: &mut dyn Read) -> Result<Value, ProtocolError> {
     let mut payload = vec![0u8; payload_len as usize];
     reader.read_exact(&mut payload)?;
 
-    let json_str =
-        std::str::from_utf8(&payload).map_err(ProtocolError::InvalidUtf8)?;
+    let json_str = std::str::from_utf8(&payload).map_err(ProtocolError::InvalidUtf8)?;
     let value: Value = serde_json::from_str(json_str)?;
     Ok(value)
 }
@@ -135,8 +134,7 @@ pub async fn read_frame_async(
     let mut payload = vec![0u8; payload_len as usize];
     stream.read_exact(&mut payload).await?;
 
-    let json_str =
-        std::str::from_utf8(&payload).map_err(ProtocolError::InvalidUtf8)?;
+    let json_str = std::str::from_utf8(&payload).map_err(ProtocolError::InvalidUtf8)?;
     let value: Value = serde_json::from_str(json_str)?;
     Ok(value)
 }

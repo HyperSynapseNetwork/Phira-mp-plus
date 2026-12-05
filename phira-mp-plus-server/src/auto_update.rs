@@ -35,8 +35,7 @@ const UPDATED_VERSION_MARKER: &str = "data/update/updated-version";
 
 /// Set when an update has replaced the binary and the process should finish
 /// the shared graceful-shutdown pipeline, then exit with `RESTART_EXIT_CODE`.
-static RESTART_REQUESTED: std::sync::atomic::AtomicBool =
-    std::sync::atomic::AtomicBool::new(false);
+static RESTART_REQUESTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// True once `apply` has replaced the executable and asked for a restart.
 pub fn restart_requested() -> bool {
@@ -45,8 +44,7 @@ pub fn restart_requested() -> bool {
 
 /// Process-wide single-flight guard: concurrent `update apply` calls (CLI,
 /// scheduled runner, plugin) must not download/replace the binary twice.
-static APPLY_IN_FLIGHT: std::sync::atomic::AtomicBool =
-    std::sync::atomic::AtomicBool::new(false);
+static APPLY_IN_FLIGHT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 struct ApplyFlightGuard;
 
@@ -102,8 +100,7 @@ fn self_replace_blocked_reason() -> Option<&'static str> {
     if std::path::Path::new("/.dockerenv").exists() || container_var {
         return Some("running inside a container");
     }
-    if std::env::var_os("INVOCATION_ID").is_some() || std::env::var_os("JOURNAL_STREAM").is_some()
-    {
+    if std::env::var_os("INVOCATION_ID").is_some() || std::env::var_os("JOURNAL_STREAM").is_some() {
         return Some("running under systemd");
     }
     let exe = std::env::current_exe().ok()?;
@@ -159,7 +156,6 @@ pub fn check_updated_version_notice() -> Option<String> {
     }
 }
 
-
 pub struct UpdateInfo {
     pub current_version: String,
     pub latest_version: String,
@@ -187,7 +183,10 @@ pub(crate) struct ReleaseAsset {
 /// the prerelease marker makes it older than the final `1.0.0`.
 fn split_version(tag: &str) -> Option<(Vec<u64>, bool)> {
     let tag = tag.trim();
-    let tag = tag.strip_prefix('v').or_else(|| tag.strip_prefix('V')).unwrap_or(tag);
+    let tag = tag
+        .strip_prefix('v')
+        .or_else(|| tag.strip_prefix('V'))
+        .unwrap_or(tag);
     let (core, rest) = match tag.split_once('-') {
         Some((core, rest)) => (core, Some(rest)),
         None => (tag, None),
@@ -355,7 +354,10 @@ fn pick_asset(assets: &[ReleaseAsset]) -> Option<&ReleaseAsset> {
 async fn expected_asset_sha256(assets: &[ReleaseAsset], asset_name: &str) -> Result<String> {
     let manifest = assets
         .iter()
-        .find(|asset| asset.name.eq_ignore_ascii_case("SHA256SUMS") || asset.name.eq_ignore_ascii_case("SHA256SUMS.txt"))
+        .find(|asset| {
+            asset.name.eq_ignore_ascii_case("SHA256SUMS")
+                || asset.name.eq_ignore_ascii_case("SHA256SUMS.txt")
+        })
         .ok_or_else(|| anyhow!("Release 缺少 SHA256SUMS，拒绝自动更新"))?;
     let client = reqwest::Client::builder()
         .connect_timeout(Duration::from_secs(15))
@@ -375,7 +377,10 @@ async fn expected_asset_sha256(assets: &[ReleaseAsset], asset_name: &str) -> Res
     if !resp.status().is_success() {
         bail!("下载 SHA256SUMS 失败: {}", resp.status());
     }
-    if resp.content_length().is_some_and(|length| length > 1024 * 1024) {
+    if resp
+        .content_length()
+        .is_some_and(|length| length > 1024 * 1024)
+    {
         bail!("SHA256SUMS 异常过大");
     }
     let mut body = Vec::new();
@@ -424,13 +429,13 @@ async fn download_asset_to_part(download_url: &str, part_path: &std::path::Path)
         .build()?;
     let mut last_error = None;
     for attempt in 0..3u64 {
-        let existing = std::fs::metadata(part_path).map(|meta| meta.len()).unwrap_or(0);
-        let mut request = client
-            .get(download_url)
-            .header(
-                reqwest::header::USER_AGENT,
-                format!("phira-mp-plus-server/{}", env!("CARGO_PKG_VERSION")),
-            );
+        let existing = std::fs::metadata(part_path)
+            .map(|meta| meta.len())
+            .unwrap_or(0);
+        let mut request = client.get(download_url).header(
+            reqwest::header::USER_AGENT,
+            format!("phira-mp-plus-server/{}", env!("CARGO_PKG_VERSION")),
+        );
         if existing > 0 {
             request = request.header(reqwest::header::RANGE, format!("bytes={existing}-"));
         }
@@ -562,7 +567,9 @@ fn replace_executable(tmp_path: &str, target: &std::path::Path) -> Result<()> {
                         .create_new(true)
                         .mode(0o600)
                         .open(&fallback)
-                        .map_err(|e| anyhow!("创建临时更新文件失败（{}）: {e}", fallback.display()))?;
+                        .map_err(|e| {
+                            anyhow!("创建临时更新文件失败（{}）: {e}", fallback.display())
+                        })?;
                     std::io::copy(&mut source, &mut destination)?;
                     destination.flush()?;
                     destination.sync_all()?;
@@ -597,14 +604,20 @@ fn replace_executable(tmp_path: &str, target: &std::path::Path) -> Result<()> {
 pub async fn apply(state: &Arc<PlusServerState>, force: bool) -> Result<String> {
     // Single-flight: a scheduled runner, a CLI command and a plugin call can
     // all trigger an update; only one may download/replace at a time.
-    let _flight = ApplyFlightGuard::acquire()
-        .ok_or_else(|| anyhow!("已有更新任务在进行中，请稍后再试"))?;
+    let _flight =
+        ApplyFlightGuard::acquire().ok_or_else(|| anyhow!("已有更新任务在进行中，请稍后再试"))?;
     if let Some(reason) = self_replace_blocked_reason() {
         return Ok(format!(
             "检测到当前部署方式（{reason}）不支持自替换；请通过镜像/包管理器更新"
         ));
     }
-    let repo = state.live_config.read().await.auto_update.github_repo.clone();
+    let repo = state
+        .live_config
+        .read()
+        .await
+        .auto_update
+        .github_repo
+        .clone();
     let info = check(&repo).await?;
     if !info.update_available {
         return Ok(format!("已是最新版本（v{}）", info.current_version));
@@ -647,17 +660,21 @@ pub async fn apply(state: &Arc<PlusServerState>, force: bool) -> Result<String> 
 
     // Defense in depth: never replace the binary with an older or equal
     // version even if the release API/mirror is compromised.
-    if !info.update_available || !is_newer_tag(&info.release_tag, &format!("v{}", info.current_version)) {
-        bail!("拒绝降级/重复更新：当前 v{}，目标 {}", info.current_version, info.release_tag);
+    if !info.update_available
+        || !is_newer_tag(&info.release_tag, &format!("v{}", info.current_version))
+    {
+        bail!(
+            "拒绝降级/重复更新：当前 v{}，目标 {}",
+            info.current_version,
+            info.release_tag
+        );
     }
 
-    let asset = pick_asset(&info.assets)
-        .ok_or_else(|| anyhow!("未找到匹配当前平台的发布资产"))?;
+    let asset = pick_asset(&info.assets).ok_or_else(|| anyhow!("未找到匹配当前平台的发布资产"))?;
     let asset_name = sanitize_asset_name(&asset.name)
         .ok_or_else(|| anyhow!("发布资产名包含非法字符: {}", asset.name))?;
 
-    std::fs::create_dir_all("data/update")
-        .map_err(|e| anyhow!("创建 data/update 失败: {e}"))?;
+    std::fs::create_dir_all("data/update").map_err(|e| anyhow!("创建 data/update 失败: {e}"))?;
     let tmp_path = format!("data/update/{asset_name}");
     let part_path = format!("{tmp_path}.part");
     let expected_sha256 = expected_asset_sha256(&info.assets, asset_name).await?;
@@ -675,8 +692,8 @@ pub async fn apply(state: &Arc<PlusServerState>, force: bool) -> Result<String> 
             .map_err(|e| anyhow!("设置更新文件权限失败: {e}"))?;
     }
 
-    let current_exe = std::env::current_exe()
-        .map_err(|e| anyhow!("无法定位当前可执行文件: {e}"))?;
+    let current_exe =
+        std::env::current_exe().map_err(|e| anyhow!("无法定位当前可执行文件: {e}"))?;
     replace_executable(&tmp_path, &current_exe)?;
 
     // 写入更新完成标记：重启后新进程据此输出"更新完成"提示（一次性）。
@@ -730,7 +747,13 @@ pub async fn run_checker(state: Arc<PlusServerState>, config: AutoUpdateConfig) 
 }
 
 async fn check_once(state: &Arc<PlusServerState>, enabled: bool) {
-    let repo = state.live_config.read().await.auto_update.github_repo.clone();
+    let repo = state
+        .live_config
+        .read()
+        .await
+        .auto_update
+        .github_repo
+        .clone();
     match check(&repo).await {
         Ok(info) if info.update_available => {
             if enabled {
@@ -832,7 +855,13 @@ async fn try_execute_pending(state: &Arc<PlusServerState>) {
     }
 
     // 执行前校验：重新查最新版本，避免重复下载已应用过的版本。
-    let repo = state.live_config.read().await.auto_update.github_repo.clone();
+    let repo = state
+        .live_config
+        .read()
+        .await
+        .auto_update
+        .github_repo
+        .clone();
     match check(&repo).await {
         Ok(info) if info.update_available => {
             // 最新版本已应用过（进程内）→ 清除预约，不重复下载。

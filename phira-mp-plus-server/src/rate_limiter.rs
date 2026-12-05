@@ -51,7 +51,8 @@ impl SlidingWindowRateLimiter {
     /// Hot-update the limits from a reloaded config without dropping buckets.
     pub fn update(&self, max_count: u32, window_secs: u32) {
         self.max_count.store(max_count.max(1), Ordering::Relaxed);
-        self.window_secs.store(window_secs.max(1), Ordering::Relaxed);
+        self.window_secs
+            .store(window_secs.max(1), Ordering::Relaxed);
     }
 
     fn shard_for(&self, key: &str) -> &SyncMutex<WindowShard> {
@@ -102,7 +103,9 @@ impl SlidingWindowRateLimiter {
         let now = Instant::now();
         let window = Duration::from_secs(self.window_secs.load(Ordering::Relaxed) as u64);
         for shard in &self.shards {
-            let mut shard = shard.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            let mut shard = shard
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
             Self::prune(&mut shard.buckets, now, window);
         }
     }
@@ -311,7 +314,7 @@ mod tests {
         let limiter = TelemetryRateLimiter::new();
         assert!(limiter.allow(1, 4096).await);
         assert!(!limiter.allow(1, 4096).await); // points budget exhausted
-        // The failed attempt must not have consumed the frame budget.
+                                                // The failed attempt must not have consumed the frame budget.
         assert!(limiter.allow(1, 0).await);
     }
 }

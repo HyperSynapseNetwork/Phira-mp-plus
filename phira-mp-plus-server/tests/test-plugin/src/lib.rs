@@ -58,13 +58,31 @@ impl Guest for TestPlugin {
                 json!(n)
             }
             "log" => {
-                let level = args.get(0).and_then(|v| match v { JsonValue::Text(s) => Some(s.clone()), _ => None }).unwrap_or_default();
-                let msg = args.get(1).and_then(|v| match v { JsonValue::Text(s) => Some(s.clone()), _ => None }).unwrap_or_default();
+                let level = args
+                    .get(0)
+                    .and_then(|v| match v {
+                        JsonValue::Text(s) => Some(s.clone()),
+                        _ => None,
+                    })
+                    .unwrap_or_default();
+                let msg = args
+                    .get(1)
+                    .and_then(|v| match v {
+                        JsonValue::Text(s) => Some(s.clone()),
+                        _ => None,
+                    })
+                    .unwrap_or_default();
                 phira_host::log(&level, &msg);
                 json!(null)
             }
             "host.api_call" => {
-                let method_name = args.get(0).and_then(|v| match v { JsonValue::Text(s) => Some(s.clone()), _ => None }).unwrap_or_default();
+                let method_name = args
+                    .get(0)
+                    .and_then(|v| match v {
+                        JsonValue::Text(s) => Some(s.clone()),
+                        _ => None,
+                    })
+                    .unwrap_or_default();
                 let call_args: Vec<JsonValue> = args.iter().skip(1).cloned().collect();
                 match phira_host::api_call(&method_name, &call_args) {
                     ApiResult::Ok(value) => wit_json_to_serde(&value),
@@ -72,7 +90,13 @@ impl Guest for TestPlugin {
                 }
             }
             "host.http_request" => {
-                let url = args.get(0).and_then(|v| match v { JsonValue::Text(s) => Some(s.clone()), _ => None }).unwrap_or_default();
+                let url = args
+                    .get(0)
+                    .and_then(|v| match v {
+                        JsonValue::Text(s) => Some(s.clone()),
+                        _ => None,
+                    })
+                    .unwrap_or_default();
                 match phira_host::http_request(&url, "GET", &[], &[]) {
                     Ok(resp) => json!({"status": resp.status, "body_len": resp.body.len()}),
                     Err(e) => json!({"error": e}),
@@ -89,9 +113,13 @@ fn json_value_to_wit(value: &Value) -> JsonValue {
         Value::Null => JsonValue::Null,
         Value::Bool(b) => JsonValue::Flag(*b),
         Value::Number(n) => {
-            if let Some(i) = n.as_i64() { JsonValue::Integer(i) }
-            else if let Some(f) = n.as_f64() { JsonValue::Float(f) }
-            else { JsonValue::Text(n.to_string()) }
+            if let Some(i) = n.as_i64() {
+                JsonValue::Integer(i)
+            } else if let Some(f) = n.as_f64() {
+                JsonValue::Float(f)
+            } else {
+                JsonValue::Text(n.to_string())
+            }
         }
         Value::String(s) => JsonValue::Text(s.clone()),
         Value::Array(arr) => JsonValue::Array(serde_json::to_string(arr).unwrap_or_default()),

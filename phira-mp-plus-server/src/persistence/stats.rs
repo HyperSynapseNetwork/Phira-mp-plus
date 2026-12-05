@@ -38,7 +38,6 @@ impl PersistenceLatencyStats {
     }
 }
 
-
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct PersistenceStats {
     pub capacity: usize,
@@ -132,7 +131,6 @@ impl PersistenceStats {
         self.wal_compactions += 1;
         self.wal_bytes += bytes;
     }
-
 }
 
 pub async fn record_production_persist_request(stats: &Arc<RwLock<PersistenceStats>>) {
@@ -205,11 +203,7 @@ pub async fn record_db_dispatch_failure(
     stats.last_error = Some(error);
 }
 
-pub async fn record_queued(
-    stats: &Arc<RwLock<PersistenceStats>>,
-    kind: String,
-    summary: String,
-) {
+pub async fn record_queued(stats: &Arc<RwLock<PersistenceStats>>, kind: String, summary: String) {
     let mut stats = stats.write().await;
     stats.queued += 1;
     *stats.by_kind.entry(kind.clone()).or_insert(0) += 1;
@@ -254,16 +248,17 @@ pub async fn record_wal_only(stats: &Arc<RwLock<PersistenceStats>>, kind: String
     push_trace(&mut s, "wal_only", kind, summary);
 }
 
-pub async fn record_wal_recovered(stats: &Arc<RwLock<PersistenceStats>>, kind: String, summary: String) {
+pub async fn record_wal_recovered(
+    stats: &Arc<RwLock<PersistenceStats>>,
+    kind: String,
+    summary: String,
+) {
     let mut s = stats.write().await;
     s.wal_recovered += 1;
     push_trace(&mut s, "wal_recovered", kind, summary);
 }
 
-pub async fn record_wal_compaction(
-    stats: &Arc<RwLock<PersistenceStats>>,
-    bytes: u64,
-) {
+pub async fn record_wal_compaction(stats: &Arc<RwLock<PersistenceStats>>, bytes: u64) {
     let mut s = stats.write().await;
     s.wal_compactions += 1;
     s.wal_bytes += bytes;

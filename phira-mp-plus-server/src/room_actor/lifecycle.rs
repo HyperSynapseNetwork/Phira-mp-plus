@@ -22,14 +22,14 @@
 //! handler::do_something(&lc, &mut as_).await;
 //! ```
 
-use async_trait::async_trait;
 use crate::event_bus::MpEvent;
 use crate::l10n::Language;
 use crate::persistence::PersistenceEvent;
 use crate::plugin::PluginEvent;
 use crate::room::Room;
-use crate::session::User;
 use crate::server::state::PlusServerState;
+use crate::session::User;
+use async_trait::async_trait;
 use phira_mp_common::{Message, PartialRoomData, RoomEvent, RoomId, ServerCommand};
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
