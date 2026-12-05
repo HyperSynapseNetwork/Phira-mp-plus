@@ -21,7 +21,7 @@ pub fn specs() -> Vec<CommandSpec> {
             .example("version --json")
             .handler(Arc::new(|_state, args| {
                 Box::pin(async move {
-                    if args.iter().any(|arg| arg == "--json" || arg == "json") {
+                    if args.iter().any(|arg| *arg == "--json" || *arg == "json") {
                         return vec![crate::version_info::VERSIONING_JSON.trim().to_string()];
                     }
                     let mut lines = vec![format!("  ◆ PMP v{}", env!("CARGO_PKG_VERSION"))];
