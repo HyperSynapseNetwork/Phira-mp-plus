@@ -6,7 +6,7 @@
 //!
 //! All required docs must exist — missing files cause test panic.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 fn workspace_root() -> PathBuf {
     let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
@@ -284,5 +284,220 @@ fn canonical_wit_guard_rejects_legacy_only_doc() {
     assert_eq!(
         canonical_wit_violation("wit/phira-plugin.wit phira-plugin-v3 wit/phira/mpplus.wit legacy"),
         None
+    );
+}
+
+// ── Removed phrases and stale capacity claims ───────────────────────
+
+const REMOVED_DOC_PHRASES: &[&str] = &[
+    "留空时自动连接",
+    "round_data_retention_days",
+    "touch_judge_retention_days",
+    "--trusted-forwarded-http-port",
+];
+
+fn find_forbidden_phrase<'a>(text: &str, phrases: &'a [&str]) -> Option<&'a str> {
+    phrases.iter().copied().find(|phrase| text.contains(phrase))
+}
+
+fn readme_capacity_marker(text: &str) -> Option<&'static str> {
+    let markers = ["6,208", "1,478", "127 cmd/s"];
+    markers.into_iter().find(|marker| text.contains(marker))
+}
+
+fn markdown_files(dir: &Path, out: &mut Vec<PathBuf>) {
+    let entries = std::fs::read_dir(dir)
+        .unwrap_or_else(|err| panic!("read docs dir {}: {err}", dir.display()));
+    for entry in entries {
+        let path = entry.expect("docs entry").path();
+        if path.is_dir() {
+            markdown_files(&path, out);
+        } else if path.extension().and_then(|ext| ext.to_str()) == Some("md") {
+            out.push(path);
+        }
+    }
+}
+
+#[test]
+fn removed_phrases_do_not_reappear() {
+    let mut files = vec![readme_path(), workspace_root().join("SECURITY.md")];
+    markdown_files(&workspace_root().join("docs"), &mut files);
+    for path in files {
+        let content = std::fs::read_to_string(&path)
+            .unwrap_or_else(|err| panic!("read {}: {err}", path.display()));
+        if let Some(phrase) = find_forbidden_phrase(&content, REMOVED_DOC_PHRASES) {
+            panic!(
+                "{} must not contain removed phrase '{phrase}'",
+                path.display()
+            );
+        }
+    }
+}
+
+#[test]
+fn removed_phrase_guard_rejects_probe() {
+    // Negative control: the guard must flag the removed wording, not pass vacuously.
+    assert_eq!(
+        find_forbidden_phrase(
+            "database_url 留空时自动连接本地 PostgreSQL",
+            REMOVED_DOC_PHRASES
+        ),
+        Some("留空时自动连接")
+    );
+    assert_eq!(
+        find_forbidden_phrase(
+            "start with --trusted-forwarded-http-port 12344",
+            REMOVED_DOC_PHRASES
+        ),
+        Some("--trusted-forwarded-http-port")
+    );
+    assert_eq!(
+        find_forbidden_phrase("safe text", REMOVED_DOC_PHRASES),
+        None
+    );
+}
+
+#[test]
+fn readme_has_no_capacity_numbers() {
+    let content = read_readme();
+    if let Some(marker) = readme_capacity_marker(&content) {
+        panic!("README must not contain capacity number '{marker}'");
+    }
+}
+
+#[test]
+fn capacity_marker_guard_rejects_probe() {
+    // Negative control: the guard must flag the old benchmark table values.
+    assert_eq!(readme_capacity_marker("峰值会话数 | 6,208"), Some("6,208"));
+    assert_eq!(
+        readme_capacity_marker("峰值游玩房间数 | 1,478"),
+        Some("1,478")
+    );
+    assert_eq!(readme_capacity_marker("127 cmd/s"), Some("127 cmd/s"));
+    assert_eq!(readme_capacity_marker("no capacity table"), None);
+}
+
+fn removed_console_entry(text: &str) -> Option<&'static str> {
+    let entries = [
+        "| `status`",
+        "| `doctor`",
+        "| `runtime status`",
+        "| `runtime events`",
+        "| `runtime persistence`",
+        "| `runtime commands`",
+        "| `backup create",
+        "restore verify",
+    ];
+    entries.into_iter().find(|entry| text.contains(entry))
+}
+
+#[test]
+fn error_codes_only_lists_existing_console_commands() {
+    let content = read_doc_required("development/error-codes.en.md");
+    if let Some(removed) = removed_console_entry(&content) {
+        panic!("error-codes.en.md must not list removed command '{removed}'");
+    }
+    assert!(
+        content.contains("pmp-admin backup create"),
+        "backups must point at the pmp-admin binary"
+    );
+}
+
+#[test]
+fn error_codes_guard_rejects_removed_commands() {
+    // Negative control: removed entries are detected by the same guard.
+    assert_eq!(
+        removed_console_entry("| `runtime status` | Runtime diagnostics summary |"),
+        Some("| `runtime status`")
+    );
+    assert_eq!(
+        removed_console_entry("| `backup create` | Archive config |"),
+        Some("| `backup create")
+    );
+    assert_eq!(
+        removed_console_entry("| `runtime` | Print diagnostics |"),
+        None
+    );
+}
+
+fn api_overview_rows(doc: &str) -> Vec<&str> {
+    doc.split("### 接口概览")
+        .nth(1)
+        .and_then(|rest| rest.split("\n### ").next())
+        .unwrap_or_default()
+        .lines()
+        .filter(|line| line.starts_with("| phira-"))
+        .collect()
+}
+
+#[test]
+fn api_overview_matches_wit_interface_counts() {
+    let content = read_doc_required("api.md");
+    assert!(
+        !content.contains("自动生成"),
+        "api.md must not claim auto-generation"
+    );
+    assert_eq!(
+        api_overview_rows(&content).len(),
+        16,
+        "api.md overview must list the 16 WIT interfaces"
+    );
+    for row in [
+        "| phira-room-mgmt | 10 |",
+        "| phira-tcp | 7 |",
+        "| phira-room-state | 4 |",
+        "| phira-handler | 4 |",
+        "| phira-runtime | 8 |",
+    ] {
+        assert!(content.contains(row), "api.md overview missing '{row}'");
+    }
+    for stale in [
+        "| phira-room-mgmt | 8 |",
+        "| phira-tcp | 4 |",
+        "| phira-runtime | 3 |",
+    ] {
+        assert!(
+            !content.contains(stale),
+            "api.md overview still has '{stale}'"
+        );
+    }
+}
+
+#[test]
+fn backup_docs_list_required_artifacts_and_dry_run_restore() {
+    let content = read_doc_required("deployment.md");
+    for artifact in [
+        "server_config.yml",
+        "persistence-worker.wal.jsonl",
+        "persistence-dead-letter.jsonl",
+        "extensions.json",
+        "plugins/",
+        "postgres.dump",
+        "pg_dump",
+        "restore --dry-run",
+    ] {
+        assert!(
+            content.contains(artifact),
+            "deployment.md backup section missing '{artifact}'"
+        );
+    }
+    assert!(
+        !content.contains("不包含 PostgreSQL 逻辑 dump"),
+        "deployment.md must not claim the backup omits the PostgreSQL dump"
+    );
+}
+
+#[test]
+fn config_schema_drops_invented_fields() {
+    let schema =
+        std::fs::read_to_string(workspace_root().join("docs/operations/config-schema.json"))
+            .expect("config-schema.json readable");
+    assert!(
+        !schema.contains("\"config_version\""),
+        "config-schema.json must not invent config_version"
+    );
+    assert!(
+        !schema.contains("\"required\": [\"time_col\"]"),
+        "table_retention.time_col must not be required"
     );
 }

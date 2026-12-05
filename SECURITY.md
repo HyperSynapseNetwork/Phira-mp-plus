@@ -1,24 +1,15 @@
 # Security Policy
 
-## Supported versions
-
-Only the latest released minor version receives security fixes. Operators are
-expected to run the newest release and to keep the host, PostgreSQL and the
-WASM plugin set patched.
-
 ## Reporting a vulnerability
 
-Please **do not** open a public issue for a security problem.
+Private vulnerability reporting is currently unavailable for this repository.
+Do **not** publish exploit details in a public issue.
 
-1. Use GitHub's private vulnerability reporting on
-   `HyperSynapseNetwork/Phira-mp-plus` (Security → Report a vulnerability), or
-2. Contact the maintainers privately with enough detail to reproduce:
-   affected version (`--version`), deployment mode (binary/systemd/Docker),
-   relevant configuration with secrets removed, and the smallest reproducer.
-
-We aim to acknowledge reports within 72 hours and to publish a fixed release
-plus an advisory for confirmed issues. Please give us reasonable time to ship a
-fix before any public disclosure.
+Open a GitHub issue asking for a private contact channel. Do not include
+vulnerability details in that issue; the project will reply with a private
+channel. Then send the affected version (`--version`), deployment mode
+(binary/systemd/Docker), relevant configuration with secrets removed, and the
+smallest reproducer.
 
 ## Scope
 
@@ -46,5 +37,5 @@ Out of scope:
 - Back up PostgreSQL and the `data/` directory before upgrades. Auto-update
   refuses to downgrade and refuses in-place replacement inside containers,
   systemd-managed or read-only deployments.
-- Sentry is opt-in (`SENTRY_DSN` or `sentry_dsn`) and never sends PII by
-  default.
+- Sentry is opt-in (`SENTRY_DSN` or `sentry_dsn`) and defaults to not sending
+  PII.

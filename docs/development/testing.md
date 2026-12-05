@@ -10,7 +10,7 @@ cargo test --workspace --all-features
 cargo test --lib
 
 # 仅集成测试
-cargo test --test cli_command_contracts
+cargo test --test admin_command_contracts
 
 # WAL 测试
 cargo test --lib -- wal

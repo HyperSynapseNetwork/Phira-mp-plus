@@ -1,6 +1,6 @@
 # Phira-mp+ 插件开发指南
 
-> 完整 API 参考和 Capability 映射表请查看 [对外 API 文档](api.md)（含插件 API 与能力表，自动生成）。
+> API 参考和 Capability 映射表见 [对外 API 文档](api.md)（手写概览，以 `wit/phira-plugin.wit` 为准）。
 
 ## 快速开始
 
@@ -120,9 +120,9 @@ cp target/wasm32-unknown-unknown/release/my_plugin.component.wasm \
 }
 ```
 
-允许值为 `state.read`、`send`、`ext`、`config`、`file.read`、`file.write`、`plugin.call`、`plugin.register`、`http`、`room.manage`、`admin`。未知值会拒绝加载。`room.manage`、`admin` 和 `http` 等能力必须显式授予；不要用可变的插件显示名称作为授权身份。
+允许值为 `state.read`、`send`、`ext`、`config`、`file.read`、`file.write`、`plugin.call`、`plugin.register`、`http`、`room.manage`、`admin`、`crypto`、`timer`、`tcp`、`room-state`、`handler`。未知值会拒绝加载。`room.manage`、`admin` 和 `http` 等能力必须显式授予；不要用可变的插件显示名称作为授权身份。
 
-缺少 sidecar 时仅获得兼容性默认能力，不包含 `http`、`room.manage` 或 `admin`。插件应显式提交最小 capability 清单，不要依赖默认集合。
+缺少 sidecar 时仅获得 `state.read`、`send`、`ext`、`config`、`timer`、`room-state`；其余能力必须显式授予。插件应提交最小 capability 清单，不要依赖默认集合。
 
 >TODO:支持第一次安装任意插件时通过CLI审批其申请的权限
 
@@ -237,7 +237,7 @@ fn on_api(method: String, args: Vec<JsonValue>) -> ApiResult {
 
 ## WIT ABI 参考
 
-插件使用 WIT 接口与宿主通信。定义文件：`wit/phira-plugin.wit`，World：`phira-plugin-v3`。
+ABI：`abi-wit-v3`。插件使用 WIT 接口与宿主通信。定义文件：`wit/phira-plugin.wit`，World：`phira-plugin-v3`。
 
 ### 插件导出（需实现）
 
@@ -249,7 +249,7 @@ fn on_api(method: String, args: Vec<JsonValue>) -> ApiResult {
 | `on-event` | `func(event: plugin-event) -> result<bool, string>` | 事件处理 |
 | `on-api` | `func(method: string, args: list<json-value>) -> api-result` | API 调用入口 |
 
-### 宿主导入（12 个接口，53 个函数）
+### 宿主导入（15 个接口，72 个函数）
 
 #### phira-host
 
@@ -268,18 +268,17 @@ fn on_api(method: String, args: Vec<JsonValue>) -> ApiResult {
 
 #### phira-room-mgmt
 
-`create-empty-room` / `kick-from-room` / `transfer-host` / `set-host` / `set-room-lock` / `set-room-hidden` / `close-room` / `set-room-phira-api-endpoint`
+`create-empty-room` / `kick-from-room` / `transfer-host` / `set-host` / `set-room-lock` / `set-room-hidden` / `set-room-tournament` / `set-room-live` / `close-room` / `set-room-phira-api-endpoint`
 
-#### phira-user-mgmt / phira-messaging / phira-persistence / phira-admin / phira-config / phira-runtime
+#### phira-user-mgmt / phira-messaging / phira-persistence / phira-admin / phira-config / phira-crypto / phira-timer / phira-tcp / phira-room-state / phira-handler / phira-runtime
 
-全部 53 个函数的详细签名见 [WIT 定义文件](https://github.com/HyperSynapseNetwork/Phira-mp-plus/blob/main/wit/phira-plugin.wit)。
+全部 72 个函数的详细签名见 [WIT 定义文件](https://github.com/HyperSynapseNetwork/Phira-mp-plus/blob/main/wit/phira-plugin.wit)。
 
 ---
 
 ## 参考插件
 
-完整插件示例：[HSNPhira-v2-PMP-plugin](https://github.com/FireflyF09/HSNPhira-v2-PMP-plugin)
-——HSNPhira v2 前端的 Web API 插件，展示了路由注册、API 处理、JSON 转换等全部模式。
+历史兼容示例（非通用契约）：[HSNPhira-v2-PMP-plugin](https://github.com/FireflyF09/HSNPhira-v2-PMP-plugin)。
 
 ---
 
@@ -308,24 +307,13 @@ PMP 插件状态机：`加载 → 验证 → 启用 → 运行 → 禁用 → �
 
 ```json
 {
-    "http": true,
-    "crypto": false,
-    "storage": true,
-    "send": false,
-    "max_concurrent_calls": 1
+  "capabilities": ["state.read", "send"]
 }
 ```
 
-| 权限 | 说明 |
-|------|------|
-| `http` | 注册 HTTP 路由 |
-| `crypto` | 调用 sign/verify/sha256 |
-| `storage` | 读写扩展数据 |
-| `send` | 发送聊天消息 |
-| `tcp` | 发起 TCP 连接 |
-| `max_concurrent_calls` | 并发 API 调用数（默认 1） |
-
 缺省仅授予 `default_capabilities` 的低权限集合（`state.read`、`send`、`ext`、`config`、`timer`、`room-state`）。HTTP、TCP、文件、加密、handler、插件调用、房间管理和管理员能力必须由 manifest 显式授予。**动态**能力请求（`request-capability`）默认拒绝。
+
+`max_concurrent_calls` 为预留字段，当前版本不生效；不要依赖它配置并发。
 
 ### 构建与部署
 
@@ -367,11 +355,11 @@ plugin info <name>             # 查看插件详情
 plugin enable <name>           # 启用
 plugin disable <name>          # 禁用
 plugin reload <name>           # 热重载
-plugin remove <name>           # 移除（保留文件）
-plugin remove <name> -y        # 删除插件与扩展数据
+plugin remove <name>           # 卸载并删除插件文件与扩展数据
+plugin remove <name> -y        # 跳过交互确认
 ```
 
-`remove` 只禁用和卸载，`purge` 才删除文件和数据。建议先 remove 确认无影响后再 purge。
+`plugin remove` 会删除插件文件与扩展数据；`-y` 供非交互调用。
 
 ### SDK Cookbook
 
@@ -386,255 +374,6 @@ wit_bindgen::generate!({
 ```
 
 完整 host API 列表见 [WIT 定义文件](https://github.com/HyperSynapseNetwork/Phira-mp-plus/blob/main/wit/phira-plugin.wit)。
-# WIT ABI 规范
-
-> 本文档由 `wit_abi_contracts::generate_wit_docs()` 自动生成规范，请勿手动编辑。
-> 更新方式: 修改 WIT 文件后运行 `cargo test --test wit_abi_contracts` 验证一致性。
-
-## 当前状态
-
-| 属性 | 值 |
-|------|-----|
-| **运行时 ABI** | `abi-wit-v3` (WIT / Component Model) |
-| **目标 ABI** | `abi-wit-v3` |
-| **规范 WIT** | `wit/phira-plugin.wit` |
-| **MIGRATION_PHASE** | `3` (Stable: JSON bridge removed, WIT-only component ABI) |
-| **接口数量** | `15` |
-
-## 规范 WIT 接口
-
-WIT 文件定义了以下接口与 world `phira-plugin-v3`:
-
-### `phira-types`
-
-Core data types shared between host and guest.
-
-**导出:**
-
-- `touch-event-point`
-- `judge-event-item`
-- `plugin-info`
-- `http-response`
-- `game-end-record`
-- `json-value`
-- `api-result`
-
-### `phira-host`
-
-Host functions available to WASM plugins.
-
-**导出:**
-
-- `log`
-- `generate-uuid`
-- `current-time-ms`
-- `api-call`
-- `send-chat`
-- `http-request`
-
-### `phira-events`
-
-Events the host sends to plugins.
-
-**导出:**
-
-- `user-connect-info`
-- `user-disconnect-info`
-- `room-user-event`
-- `room-modify-info`
-- `game-end-info`
-- `player-touches-info`
-- `player-judges-info`
-- `round-complete-info`
-- `room-join-info`
-- `plugin-event`
-
-### `phira-query`
-
-User and room data query APIs available to plugins.
-
-**导出:**
-
-- `get-user`
-- `get-user-extra`
-- `set-user-extra`
-- `get-room`
-- `get-room-extra`
-- `list-rooms`
-- `list-online-users`
-- `is-user-online`
-
-### `phira-room-mgmt`
-
-Room management operations.
-
-**导出:**
-
-- `create-empty-room`
-- `kick-from-room`
-- `transfer-host`
-- `set-host`
-- `set-room-lock`
-- `set-room-hidden`
-- `close-room`
-- `set-room-phira-api-endpoint`
-
-### `phira-user-mgmt`
-
-User management and moderation.
-
-**导出:**
-
-- `kick-user`
-- `ban-user`
-- `unban-user`
-- `get-ban-list`
-- `is-banned`
-
-### `phira-messaging`
-
-Messaging — send messages and broadcast.
-
-**导出:**
-
-- `send-to-user`
-- `send-to-room`
-- `send-to-all`
-
-### `phira-persistence`
-
-Persistence read API — incremental event/snapshot queries.
-
-**导出:**
-
-- `query-events`
-- `query-room-snapshots`
-- `query-touches`
-- `query-judges`
-- `get-playtime`
-- `top-playtime`
-
-### `phira-admin`
-
-Admin Phira ID configuration.
-
-**导出:**
-
-- `list-admin-ids`
-- `is-admin`
-- `add-admin-id`
-- `remove-admin-id`
-- `set-admin-ids`
-
-### `phira-config`
-
-Plugin configuration (key-value, JSON, per-plugin config.json on disk).
-
-**导出:**
-
-- `get-config`
-- `set-config`
-- `list-config`
-- `reload-config`
-- `poll-config-changes`
-
-### `phira-crypto`
-
-Cryptographic operations (host-side key management).
-
-**导出:**
-
-- `sign`
-- `verify`
-- `sha256`
-- `get-node-public-key`
-
-
-### `phira-tcp`
-
-Plain TCP networking — connect/listen/send/accept/recv/close/peer-addr for WASM plugins.
-
-**导出:**
-
-- `connect`
-- `listen`
-- `send`
-- `accept`
-- `recv`
-- `close`
-- `peer-addr`
-
-连接事件由宿主通过 `on_api("tcp:event", [event_type, payload])` 派发，`event_type` 为 `tcp:accept`、`tcp:receive`、`tcp:error` 或 `tcp:disconnect`。`tcp:receive` 的 `payload` 为 `{handle, plugin_id, bytes_hex, raw_len}`：`bytes_hex` 是小写十六进制字符串（每字节 2 个字符），`raw_len` 是解码后的原始字节数。插件需先解码 `bytes_hex`；`recv` 拉取接口仍直接返回字节列表。
-
-### `phira-timer`
-
-Non-realtime timer for plugin-internal scheduling.
-
-**导出:**
-
-- `set-timer`
-- `clear-timer`
-
-### `phira-runtime`
-
-Runtime diagnostics.
-
-**导出:**
-
-- `status`
-- `events`
-- `commands`
-
-## World
-
-`phira-plugin-v3` — 导入上述所有接口，导出 `init`、`get-info`、`cleanup`、`on-event`、`on-api`。
-
-## Capability 边界
-
-宿主按插件稳定 ID 绑定 capability。关键映射：
-
-| 能力 | 典型接口 |
-|---|---|
-| `state.read` | 用户、房间、runtime、持久化查询 |
-| `send` | 消息发送 |
-| `ext` | extension 数据 |
-| `config` | 插件配置读写/重载 |
-| `file.read` / `file.write` | 插件私有文件 |
-| `plugin.call` / `plugin.register` | 插件 API 调用与内部路由/SSE 注册 |
-| `http` | 出站 HTTP |
-| `room.manage` | 房间管理写操作 |
-| `admin` | 踢人、封禁、管理员写操作 |
-
-未知方法映射为拒绝，未知 capability 也拒绝加载。管理员和房间管理能力不会因缺少 sidecar 自动授予。
-
-## 资源与故障语义
-
-- Wasmtime 启用 fuel；每次 guest 调用重新设置预算。
-- Store limiter 限制线性内存、实例、内存和表数量。
-- 每插件只允许一个执行中的调用；并发调用快速失败。
-- API/event 超时后插件进入 quarantine，后续调用被拒绝，直到显式重新启用或重载。
-- 进程内 `spawn_blocking` 不能强杀已经进入任意阻塞宿主函数的线程。完全不可信插件必须迁移到独立进程或容器边界。
-
-## 兼容性规则
-
-- 仅支持 `abi-wit-v3`
-- WIT 的破坏性修改必须提升 package/ABI 版本，而不是只修改 Rust 实现。
-- 新增字段优先使用可选类型或新增接口，避免改变已有 record/variant 的二进制契约。
-- 插件元数据中的显示名称不是安全身份；授权与清理均使用稳定插件 ID。
-
-## 发布门禁
-
-至少执行：
-
-```bash
-cargo check --locked --workspace --all-targets
-cargo check --locked -p phira-mp-plus-server --no-default-features --features wit-bindgen
-cargo test --locked --workspace
-cargo test --locked -p phira-mp-plus-server --test wit_abi_contracts
-cargo clippy --locked --workspace --all-targets
-```
-
-另需覆盖无限循环、内存增长、越权、初始化超时、事件超时、API 超时、trap 后重载和卸载清理。
 
 ---
 
@@ -730,4 +469,4 @@ fn on_event(&mut self, event: PluginEvent) -> Result<bool, String> {
 }
 ```
 
-> 完整源码：[HSNPhira-v2-PMP-plugin](https://github.com/FireflyF09/HSNPhira-v2-PMP-plugin)
+> 历史兼容示例（非通用契约）：[HSNPhira-v2-PMP-plugin](https://github.com/FireflyF09/HSNPhira-v2-PMP-plugin)

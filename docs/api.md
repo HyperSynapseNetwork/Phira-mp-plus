@@ -3,8 +3,8 @@
 本文档汇总 PMP 对外暴露的接口：
 
 - **HTTP / SSE / WebSocket** — 内部 HTTP/SSE/WS 端口（默认 12347）
-- **插件 API** — WASM 插件的 WIT host API 参考（自动生成自 `wit/phira-plugin.wit`）
-- **Capability 映射表** — 插件能力声明与 WIT 方法的映射
+- **插件 API** — WASM 插件的 WIT host API 参考（对应 `wit/phira-plugin.wit`）
+- **Capability 映射表** — 插件能力声明与 WIT 方法的映射（手写概览）
 - **OpenUDS** — Unix Domain Socket 管理 API
 
 ---
@@ -35,7 +35,7 @@ WebSocket 实时事件流。与 SSE 相同的事件内容，通过二进制 WebS
 
 插件被卸载（从插件注册表移除）时，其注册的 SSE 端点会一并注销，之后的请求返回 404。
 
-示例：HSNPhira 插件注册了 `/api/rooms/listen`。
+历史兼容示例（非通用契约）：HSNPhira 插件注册了 `/api/rooms/listen`。
 
 ### 插件路由
 
@@ -62,7 +62,7 @@ WASM 插件可在运行时通过 `http.register_route` 动态注册路由。路�
 
 ## 二、插件 API
 
-> 接口明细由 `scripts/docgen.sh` 生成到 `docs/api/`；本节是手写概览。
+> 本节是手写概览，WIT 共定义 16 个接口；方法数以 `wit/phira-plugin.wit` 为准。
 
 ### 接口概览
 
@@ -72,7 +72,7 @@ WASM 插件可在运行时通过 `http.register_route` 动态注册路由。路�
 | phira-host | 6 | 核心主机 API |
 | phira-events | 0 | 事件类型定义 |
 | phira-query | 8 | 用户/房间数据查询 |
-| phira-room-mgmt | 8 | 房间管理操作 |
+| phira-room-mgmt | 10 | 房间管理操作 |
 | phira-user-mgmt | 5 | 用户管理与封禁 |
 | phira-messaging | 3 | 消息发送与广播 |
 | phira-persistence | 6 | 持久化数据查询 |
@@ -80,9 +80,10 @@ WASM 插件可在运行时通过 `http.register_route` 动态注册路由。路�
 | phira-config | 5 | 插件配置管理 |
 | phira-crypto | 4 | 密码学操作 |
 | phira-timer | 2 | 非实时定时器 |
-| phira-tcp | 4 | TCP 网络连接 |
-| phira-runtime | 3 | 运行时诊断 |
-| exports（插件导出） | 5 | 插件生命周期与事件回调 |
+| phira-tcp | 7 | TCP 网络连接 |
+| phira-room-state | 4 | 结构化房间状态查询 |
+| phira-handler | 4 | 动态 handler 注册 |
+| phira-runtime | 8 | 运行时诊断（3 个方法 + 5 个插件导出） |
 
 ### phira-types
 
@@ -377,6 +378,30 @@ Hide or unhide a room (hidden rooms excluded from Web API).
 **参数**:
 - `room-id`: `string`
 - `hidden`: `bool`
+
+**返回值**: `api-result`
+
+**所需 Capability**: `room.manage`
+
+#### `set-room-tournament`
+
+Enable or disable tournament mode for a room.
+
+**参数**:
+- `room-id`: `string`
+- `tournament`: `bool`
+
+**返回值**: `api-result`
+
+**所需 Capability**: `room.manage`
+
+#### `set-room-live`
+
+Set the room live flag.
+
+**参数**:
+- `room-id`: `string`
+- `live`: `bool`
 
 **返回值**: `api-result`
 
@@ -826,6 +851,29 @@ Send raw bytes on an established connection.
 
 **所需 Capability**: `tcp`
 
+#### `accept`
+
+Accept a pending inbound connection from a listener (non-blocking; `null` when none).
+
+**参数**:
+- `handle`: `u64`
+
+**返回值**: `result<option<u64>, string>`
+
+**所需 Capability**: `tcp`
+
+#### `recv`
+
+Receive buffered data from a connection (non-blocking; `null` when none).
+
+**参数**:
+- `handle`: `u64`
+- `max-bytes`: `u32`
+
+**返回值**: `result<option<list<u8>>, string>`
+
+**所需 Capability**: `tcp`
+
 #### `close`
 
 Close a connection or stop a listener by handle.
@@ -834,6 +882,17 @@ Close a connection or stop a listener by handle.
 - `handle`: `u64`
 
 **返回值**: `result<_, string>`
+
+**所需 Capability**: `tcp`
+
+#### `peer-addr`
+
+Get the remote address of a connection.
+
+**参数**:
+- `handle`: `u64`
+
+**返回值**: `result<string, string>`
 
 **所需 Capability**: `tcp`
 
@@ -853,9 +912,108 @@ Close a connection or stop a listener by handle.
 插件需先对 `bytes_hex` 做十六进制解码；`recv` 拉取接口仍直接返回 `list<u8>`。
 
 ---
+### phira-room-state
+
+Structured room state query.
+
+#### `get-room-state`
+
+Get structured room state by room ID.
+
+**参数**:
+- `room-id`: `string`
+
+**返回值**: `result<room-state, string>`
+
+**所需 Capability**: `room-state`
+
+#### `get-room-players`
+
+Get all players in a room.
+
+**参数**:
+- `room-id`: `string`
+
+**返回值**: `result<list<room-player>, string>`
+
+**所需 Capability**: `room-state`
+
+#### `get-player-status`
+
+Check a player's membership and status in a room.
+
+**参数**:
+- `room-id`: `string`
+- `user-id`: `u32`
+
+**返回值**: `result<option<room-player>, string>`
+
+**所需 Capability**: `room-state`
+
+#### `list-rooms`
+
+List all active room IDs.
+
+**参数**:
+（无）
+
+**返回值**: `result<list<string>, string>`
+
+**所需 Capability**: `room-state`
+
+---
+### phira-handler
+
+Dynamic handler registration.
+
+#### `register-handler`
+
+Register a custom API method handled through `on-api`.
+
+**参数**:
+- `desc`: `handler-descriptor`
+
+**返回值**: `result<_, string>`
+
+**所需 Capability**: `handler`
+
+#### `unregister-handler`
+
+Unregister a previously registered handler.
+
+**参数**:
+- `method`: `string`
+
+**返回值**: `result<_, string>`
+
+**所需 Capability**: `handler`
+
+#### `list-handlers`
+
+List handlers currently registered by this plugin.
+
+**参数**:
+（无）
+
+**返回值**: `result<list<handler-descriptor>, string>`
+
+**所需 Capability**: `handler`
+
+#### `request-capability`
+
+Request a runtime capability update (host policy may reject).
+
+**参数**:
+- `capability`: `string`
+
+**返回值**: `result<bool, string>`
+
+**所需 Capability**: `handler`
+
+---
 ### phira-runtime
 
-Runtime diagnostics.
+Runtime diagnostics. 本接口 3 个方法；另有 5 个插件导出，合计 8。
 
 #### `status`
 
@@ -946,7 +1104,7 @@ Get registered command stats.
 
 ## 三、Capability 映射表
 
-> 自动生成。每项 Capability 对应一组 WIT 方法，主机根据插件的 manifest 授予。
+> 每项 Capability 对应一组 WIT 方法，主机根据插件的 manifest 授予。
 
 | Capability | 覆盖方法 | 默认可用 |
 |---|---|---|
@@ -954,16 +1112,18 @@ Get registered command stats.
 | `send` | phira-host.`send-chat`, phira-messaging.`send-to-user`, phira-messaging.`send-to-room`, phira-messaging.`send-to-all` | ✅ |
 | `ext` | phira-query.`get-user-extra`, phira-query.`set-user-extra`, phira-query.`get-room-extra` | ✅ |
 | `config` | phira-config.`get-config`, phira-config.`set-config`, phira-config.`list-config`, phira-config.`reload-config`, phira-config.`poll-config-changes` | ✅ |
-| `file.read` | （无） | ✅ |
-| `file.write` | （无） | ✅ |
-| `plugin.call` | （无） | ✅ |
-| `plugin.register` | （无） | ✅ |
+| `file.read` | （无） | ❌ 需 manifest |
+| `file.write` | （无） | ❌ 需 manifest |
+| `plugin.call` | （无） | ❌ 需 manifest |
+| `plugin.register` | （无） | ❌ 需 manifest |
 | `http` | phira-host.`http-request` | ❌ 需 manifest |
-| `room.manage` | phira-room-mgmt.`create-empty-room`, phira-room-mgmt.`kick-from-room`, phira-room-mgmt.`transfer-host`, phira-room-mgmt.`set-host`, phira-room-mgmt.`set-room-lock`, phira-room-mgmt.`set-room-hidden`, phira-room-mgmt.`close-room`, phira-room-mgmt.`set-room-phira-api-endpoint` | ❌ 需 manifest |
+| `room.manage` | phira-room-mgmt.`create-empty-room`, phira-room-mgmt.`kick-from-room`, phira-room-mgmt.`transfer-host`, phira-room-mgmt.`set-host`, phira-room-mgmt.`set-room-lock`, phira-room-mgmt.`set-room-hidden`, phira-room-mgmt.`set-room-tournament`, phira-room-mgmt.`set-room-live`, phira-room-mgmt.`close-room`, phira-room-mgmt.`set-room-phira-api-endpoint` | ❌ 需 manifest |
 | `admin` | phira-user-mgmt.`kick-user`, phira-user-mgmt.`ban-user`, phira-user-mgmt.`unban-user`, phira-user-mgmt.`get-ban-list`, phira-user-mgmt.`is-banned`, phira-admin.`list-admin-ids`, phira-admin.`is-admin`, phira-admin.`add-admin-id`, phira-admin.`remove-admin-id`, phira-admin.`set-admin-ids` | ❌ 需 manifest |
-| `crypto` | phira-crypto.`sign`, phira-crypto.`verify`, phira-crypto.`sha256` | ❌ 需 manifest |
-| `timer` | （无） | ❌ 需 manifest |
-| `tcp` | phira-tcp.`connect`, phira-tcp.`listen`, phira-tcp.`send`, phira-tcp.`close` | ❌ 需 manifest |
+| `crypto` | phira-crypto.`sign`, phira-crypto.`verify`, phira-crypto.`sha256`, phira-crypto.`get-node-public-key` | ❌ 需 manifest |
+| `timer` | phira-timer.`set-timer`, phira-timer.`clear-timer` | ✅ |
+| `tcp` | phira-tcp.`connect`, phira-tcp.`listen`, phira-tcp.`send`, phira-tcp.`accept`, phira-tcp.`recv`, phira-tcp.`close`, phira-tcp.`peer-addr` | ❌ 需 manifest |
+| `room-state` | phira-room-state.`get-room-state`, phira-room-state.`get-room-players`, phira-room-state.`get-player-status`, phira-room-state.`list-rooms` | ✅ |
+| `handler` | phira-handler.`register-handler`, phira-handler.`unregister-handler`, phira-handler.`list-handlers`, phira-handler.`request-capability` | ❌ 需 manifest |
 
 ---
 

@@ -4,22 +4,31 @@
 
 ---
 
-## 一键安装（推荐）
+## 一键安装与生命周期（推荐）
 
 无需克隆仓库，直接使用发布页脚本：
 
 ```sh
-curl -fsSL https://github.com/HyperSynapseNetwork/Phira-mp-plus/releases/latest/download/install.sh \
-  -o install.sh
-sudo sh install.sh                 # 安装 + 配置 + systemd + 健康检查
-sudo sh install.sh doctor          # 体检
-sudo sh install.sh upgrade --version v1.2.4
-sudo sh install.sh rollback        # 升级失败/手动回滚
-sudo sh install.sh uninstall       # 默认保留 data/config
+curl -fsSL https://github.com/HyperSynapseNetwork/Phira-mp-plus/releases/latest/download/install.sh -o install.sh
+sudo sh install.sh
 ```
 
-选项、退出码、安装器验收对照与安全说明见
-[installer.md](installer.md)。以下章节描述手工/容器/发行版部署。
+| 命令 | 说明 |
+|---|---|
+| `install`（默认） | 安装二进制与 `pmp-admin`、生成配置/systemd、健康检查 |
+| `upgrade` | 校验新版本、备份并重启；健康失败自动回滚（不可逆迁移时退出 9） |
+| `rollback` | 恢复 `.bak` 二进制并重启 |
+| `uninstall` | 停止并移除服务；默认保留 data/config/log |
+| `doctor` | 检查环境、配置、服务与数据库 |
+| `version` | 打印已安装版本 |
+
+常用选项：`--version vX.Y.Z`、`--db-url` / `--db-url-file`、`--prefix`、`--data-dir`、`--log-dir`、`--backup-dir`、`--no-service`、`--print-config`、`--non-interactive --json`、`--dry-run`、`--local-admin PATH`；完整列表见 `./install.sh --help`。
+
+退出码：`0` 成功；`2` 用法；`3` 环境不支持；`4` 下载/校验失败；`5` 数据库；`6` 配置；`7` 服务；`8` 健康失败；`9` 不可逆迁移后拒绝自动回滚。仅支持 Linux x86_64/aarch64。
+
+升级前保存二进制 `.bak`、`VERSION.bak`、配置副本与 DB schema 快照；下载受限时可设置 `HTTPS_PROXY`，或用 `--version vX.Y.Z` / `--local-binary PATH` 跳过在线查询。
+
+以下章节描述手工/容器/发行版部署。
 
 ## 一、环境配置
 
@@ -77,9 +86,9 @@ _phira._tcp.example.com. 300 IN SRV 0 5 12346 game.example.com.
 
 - 默认读取项目当前工作目录下的 `server_config.yml`。
 - 可用 `--config <FILE>` 指定其他 YAML 配置文件。
-- 配置文件不存在时使用内置默认值；配置文件存在但 YAML 解析失败、包含未知顶层字段或校验不通过时直接拒绝启动，避免拼写错误被静默忽略并继续使用默认安全策略。
-- YAML 可以只写需要覆盖的字段，其余字段使用结构体默认值。
-- 只有显式提供的命令行参数才覆盖 YAML：`--port`、`--http-port`、`--trusted-forwarded-http-port`、`--monitor`、`--plugins-dir`、`--ext-file`、`--no-cli`。未提供的 CLI 参数不会再用其默认值覆盖 YAML。
+- 配置文件不存在时使用内置默认值；配置文件存在但 YAML 解析失败或校验不通过时直接拒绝启动。
+- YAML 可以只写需要覆盖的字段，其余字段使用结构体默认值；未知字段会被忽略。
+- 只有显式提供的命令行参数才覆盖 YAML：`--port`、`--http-port`、`--forwarded-http-port`、`--monitor`、`--plugins-dir`、`--ext-file`、`--no-cli`。未提供的 CLI 参数不会再用其默认值覆盖 YAML。
 - `config reload` 仍遵循同一优先级：显式 `--monitor` 不会被 YAML 重载覆盖；运行时或数据库维护的管理员/压测凭据在 YAML 与持久化文件均未声明时保持不变。
 - `phira_api_endpoint` 在启动和重载时会去除首尾空白及末尾 `/`，并校验必须为 HTTP(S) URL。
 - `RUST_LOG`、`NO_COLOR`、`TERM`、`STY`、`TMUX` 等环境变量只影响日志或终端显示，不会覆盖业务配置项。
@@ -100,7 +109,8 @@ chat_enabled: true
 cli_enabled: true
 connection_rate_limit: 30
 connection_rate_window: 10
-round_data_retention_days: 7
+table_retention:
+  mp_events: { days: 30 }
 ```
 
 ### 完整配置示例
@@ -131,7 +141,6 @@ extensions_file: data/extensions.json
 # database_url: "postgres://user:password@localhost:5432/phira_mp_plus"
 table_retention:
   mp_events: { days: 30 }
-# touch_judge_retention_days: 7
 
 # ---- 功能开关 ----
 chat_enabled: true
@@ -142,7 +151,6 @@ cli_enabled: true
 # max_users_per_room: 100
 connection_rate_limit: 30
 connection_rate_window: 10
-round_data_retention_days: 7
 
 # ---- 展示 / 管理 ----
 # server_name: "My Phira Server"
@@ -177,17 +185,16 @@ wasm_runtime:
 | `cli_enabled` | `bool` | `true` | 是否启用交互式 TUI/CLI 管理控制台。`--no-cli` 会覆盖为 false。 |
 | `chat_enabled` | `bool` | `true` | 是否允许聊天；可通过 `config reload` 热更新。 |
 | `max_rooms` | `usize?` | 不限制 | 最大房间数。达到上限后会拒绝继续创建房间。 |
-| `max_users_per_room` | `usize?` | `100` | 每个房间最大玩家数。 |
+| `max_users_per_room` | `usize?` | 不限制 | 每个房间最大玩家数；设置时必须大于 0 且不超过 `max_sessions`。 |
 | `chat_history_limit` | `usize` | `50` | 每房间内存保留的最近聊天消息条数（新人加入时回放；0 = 不缓存）。 |
 | `max_sessions` | `usize` | `4096` | 在线/已注册会话硬上限；容量名额从认证前预留到 Session 生命周期结束。 |
 | `max_pending_auth` | `usize` | `256` | 并发认证握手上限；必须大于 0 且不超过 `max_sessions`。 |
-| `graceful_shutdown_timeout_secs` | `u64` | `20` | 会话通知、插件事件、持久化 flush 和后台任务退出共享的总时限。 |
+| `graceful_shutdown_timeout_secs` | `u64` | `20` | 会话通知、插件事件、持久化 flush 和后台任务退出共享的总时限；范围 1..=20，必须低于 systemd/Compose 的 30s 外部停止超时。 |
 | `log_retention_days` | `u32` | `7` | `log/` 日志保留天数（已完成日打包成 tar.gz，超保留期的明文/归档删除；0 = 不清理），默认 7 天。 |
 | `connection_rate_limit` | `u32` | `30` | 每个统计窗口内允许的连接次数。 |
 | `connection_rate_window` | `u32` | `10` | 连接限速窗口，单位秒。 |
-| `round_data_retention_days` | `u32` | `7` | Touches/Judges 轮次文件保留天数，`0` 表示不清理轮次文件。 |
-| `database_url` | `String` | `""` | PostgreSQL 连接串，格式 `postgres://user:password@host:port/dbname`。留空时使用本地默认连接（Unix socket peer auth）。**生产环境必须填写**；数据库需预先创建（PMP 只执行迁移，不会建库）。 |
-| `table_retention` | `map` | `{}` | 每表保留策略：`{ days?: u32, max_rows?: u64, time_col?: string }`；仅支持内置 PMP 表白名单，未配置的表不清理；清理按 `(time_col, 主键)` 分批执行。 |
+| `database_url` | `String` | 无（必填） | PostgreSQL 连接串，格式 `postgres://user:password@host:port/dbname`。空串/未设置启动失败，也可通过 `PM_DATABASE_URL` 提供；数据库需预先创建（PMP 只执行迁移，不会建库）。 |
+| `table_retention` | `map` | `{}` | 每表保留策略：`{ days?: u32, max_rows?: u64, time_col?: string }`；仅支持内置 PMP 表白名单，未配置的表不清理；清理按 `(time_col, 主键)` 分批执行。旧的全局 retention_days / table_row_caps 配置已移除，未知字段会被忽略。 |
 | `table_retention.mp_touches` / `table_retention.mp_judges` | `map` | 未设置 | 高频遥测单独配置；未配置时不清理。 |
 | `runtime` | `object` | 见下文 | 持久化内部策略。用于配置 PersistenceWorker。 |
 | `idle` | `object` | 见下文 | 空载调度提示。不得暂停或丢弃权威持久化与可靠插件事件；只允许降低非关键后台活动。 |
@@ -206,7 +213,7 @@ wasm_runtime:
 检查 GitHub 最新 Release；检测到新版本且无在线玩家超过 `min_idle_minutes` 时，
 自动下载匹配当前平台的资产、替换自身可执行文件并尝试重启。
 
-Release 必须同时发布 `SHA256SUMS`（或 `SHA256SUMS.txt`），且包含所选二进制的精确文件名与 SHA-256。下载使用 `data/update/<asset>.part` 持久临时文件、HTTP Range 续传与最多三次退避重试；校验失败会删除临时文件，绝不会进入替换阶段。
+Release 必须同时发布 `SHA256SUMS`（或 `SHA256SUMS.txt`），且包含所选二进制的精确文件名与 SHA-256。下载使用 `data/update/<asset>.part` 持久临时文件、HTTP Range 续传与最多三次退避重试；校验失败会删除临时文件，不会进入替换阶段。
 
 | 配置项 | 类型 | 默认值 | 说明 |
 |---|---:|---:|---|
@@ -232,7 +239,7 @@ auto_update:
 - 替换可执行文件后以相同参数 spawn 新进程接管，随后当前进程退出以释放监听
   端口（直接运行由新进程接管；systemd `Restart=on-failure` / Docker
   `restart: unless-stopped` 由服务管理器重启，二进制已替换）。新进程启动时若
-  端口尚未释放，listener 绑定处有约 3 秒重试窗口保证接管。
+  端口尚未释放，listener 绑定处提供约 3 秒重试窗口。
 - 更新流程在替换二进制后向 `data/update/updated-version` 写入目标版本号；
   下次启动时若与当前版本一致，会输出一次"更新完成：已更新到 vX"提示并清除
   标记（不一致则告警并清除，不重复提示）。
@@ -267,7 +274,7 @@ config reload
 
 命令会重新读取启动时 `--config` 指定的同一文件，而不是固定读取当前目录下的 `server_config.yml`。聊天开关和 monitor 列表可立即生效；YAML 或对应持久化文件明确提供的管理员/压测凭据也会同步。显式 `--monitor` 仍保持最高优先级，未由 YAML 或持久化源声明的数据库/运行时动态列表不会被误清空。
 
-端口、目录、数据库、连接限流以及持久化内部策略需要重启服务端。配置或相关持久化列表读取、解析、未知字段或校验失败时保留当前运行配置并返回明确错误，不会用空列表覆盖现有状态。
+端口、目录、数据库、连接限流以及持久化内部策略需要重启服务端。配置或相关持久化列表读取、解析或校验失败时保留当前运行配置并返回明确错误，不会用空列表覆盖现有状态；未知字段会被忽略。
 
 ### 有序关闭语义
 
@@ -277,7 +284,7 @@ config reload
 
 ### 统一 PostgreSQL 持久化
 
-PMP 需要 PostgreSQL，`database_url` 留空时自动尝试连接本地 PostgreSQL（Unix socket peer auth，无需密码）。数据库需预先创建（PMP 只执行迁移，不会建库）。所有结构化数据统一写入 PostgreSQL。
+PMP 需要 PostgreSQL，`database_url` 必填（也可通过 `PM_DATABASE_URL` 提供）；空串/未设置启动失败。数据库需预先创建（PMP 只执行迁移，不会建库）。所有结构化数据统一写入 PostgreSQL。
 
 当前会保存的主要信息：
 
@@ -309,7 +316,7 @@ table_retention:
 
 ```yaml
 runtime:
-  persistence_queue_capacity: 4096
+  persistence_queue_capacity: 2048
   persistence_dead_letter_path: data/persistence-dead-letter.jsonl  # null = 禁用
   phira_http:
     timeout_ms: 5000
@@ -323,10 +330,10 @@ runtime:
   high_frequency:
     channel_capacity: 4096
     max_batch_size: 256
-    flush_interval_ms: 5000
+    flush_interval_ms: 500
     max_retries: 3
-    overflow_capacity: 8192
-    overflow_max_age_ms: 30000
+    overflow_capacity: 1024
+    overflow_max_age_ms: 5000
     retry_max_age_ms: 30000
 ```
 
@@ -521,10 +528,14 @@ WAL 提供本地节点持久性，不是复制。它无法在宿主机文件系�
 pmp-admin backup create /path/to/backup/dir
 ```
 
-备份内容：
-- `data/` 目录（扩展数据、插件数据）
-- `plugins/` 目录（插件文件 + 能力文件）
+备份内容（必需项缺失时备份失败）：
 - `server_config.yml`
+- `data/persistence-worker.wal.jsonl`、`data/persistence-dead-letter.jsonl`、`data/extensions.json`
+- `plugins/`
+- `postgres.dump`（`pg_dump --format=custom --no-owner`）
+- `BACKUP.json`、`MANIFEST.sha256`
+
+`backup create` 要求 PATH 中有 `pg_dump`；Docker 镜像已包含 `postgresql-client`。
 
 #### 验证备份
 
@@ -534,9 +545,13 @@ pmp-admin backup verify /path/to/backup/dir
 
 #### 恢复
 
-手动将备份文件解压到目标目录，重启 PMP。
+当前仅支持 `--dry-run`：
 
-> 注意：当前备份不含自动恢复机制。需确保目标目录配置与备份时一致。
+```bash
+pmp-admin restore --dry-run /path/to/backup/dir
+```
+
+该命令只列出将恢复的文件和将被覆盖的目标，不写入。完整恢复需手动解包文件并导入 `postgres.dump`。
 
 ### 启动恢复
 
@@ -550,7 +565,7 @@ PMP 启动时自动执行恢复流程：
 6. **持久空房恢复** — 从 `mp_settings` 读取 `persistent_rooms` 列表并重建
 7. **DLQ 重放** — 先 rename active DLQ 文件再读取，避免与 Worker 并发写冲突。完成后删除 replaying 文件
 
-以上任一步骤失败时，服务进入 **not-ready** 状态（不接收客户端连接），必须人工干预。
+WAL、Schema、DLQ 等关键步骤失败时，服务进入 **not-ready** 状态（不接收客户端连接），必须人工干预。持久空房恢复默认只记录错误；设置 `runtime.persistent_rooms_required: true` 后恢复失败会中止启动。
 
 ### Playing 重连宽限
 
@@ -638,7 +653,7 @@ cp phira-mp-plus-server.bak /usr/local/bin/
 systemctl restart pmp
 
 # 2. 如需恢复数据
-手动将备份解压回目标目录后重启 PMP（pmp-admin 仅提供 `backup create` / `backup verify`）
+手动将备份解压回目标目录后重启 PMP（pmp-admin 提供 `backup create` / `backup verify` 与 `restore --dry-run`）
 ```
 
 #### 迁移注意事项

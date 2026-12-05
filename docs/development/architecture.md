@@ -38,7 +38,7 @@ Event → WAL (fsync) → Queue → Database/Dead-letter → ACK WAL
                               → TelemetryBatcher → DB batch commit
 ```
 
-WAL 保证崩溃恢复，dead-letter 保证数据库失败后不丢数据。
+WAL 覆盖本地崩溃后的未确认事件重放；dead-letter 保留数据库重试耗尽后已序列化的失败事件。两者都不是复制或端到端不丢数据保证：未写入 WAL 的内存队列、宿主机文件系统丢失和数据库自身故障仍可能造成数据丢失。
 
 ### 插件系统
 
@@ -55,5 +55,5 @@ PMP → wasmtime (component model)
 
 1. Room 状态变更必须经过 mailbox
 2. WAL ACK 仅在数据到达不可逆终态后发出
-3. 插件调用有 fuel/timeout 上限，不会阻塞 PMP 主循环
+3. 插件调用有 fuel/timeout 上限；阻塞的宿主调用仍会占住该插件的执行槽
 4. 会话发送有界队列，慢消费者不会阻塞其他客户端
