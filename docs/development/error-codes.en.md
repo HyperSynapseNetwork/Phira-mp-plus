@@ -65,7 +65,8 @@ Backups are handled by the standalone `pmp-admin` binary, not the server console
 ```bash
 pmp-admin backup create [output_dir]
 pmp-admin backup verify <path>
-pmp-admin restore --dry-run <backup_dir>
+pmp-admin backup restore --dry-run <backup_dir>
+pmp-admin backup restore <backup_dir> --yes [--overwrite]
 ```
 
 ### Security

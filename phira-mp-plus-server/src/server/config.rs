@@ -7,7 +7,7 @@ use crate::error::AppError;
 use crate::persistence::high_frequency::HighFrequencyConfig;
 use crate::phira_client::PhiraHttpPolicyConfig;
 use crate::plugin::WasmRuntimeConfig;
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 use std::collections::HashMap;
 use tokio::sync::RwLock;
 use uuid::Uuid;
@@ -341,7 +341,7 @@ impl Default for WelcomeConfig {
 }
 
 /// 单表保留策略：按行数上限 和/或 保留天数裁剪。
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct TableRetention {
     /// 行数上限：超过后清理最旧行至 80%（需 time_col 可用）。
@@ -350,6 +350,48 @@ pub struct TableRetention {
     pub days: Option<u32>,
     /// 时间列名（BIGINT 毫秒）。缺省时该表的裁剪跳过。
     pub time_col: Option<String>,
+}
+
+/// DEC-08: core data is kept forever; event streams and runtime telemetry are
+/// retained for 30 days by default. Operators can override any table in
+/// `table_retention`; setting `days: 0` disables the default for that table.
+pub fn default_table_retention() -> HashMap<String, TableRetention> {
+    fn thirty_days(time_col: &str) -> TableRetention {
+        TableRetention {
+            max_rows: None,
+            days: Some(30),
+            time_col: Some(time_col.to_string()),
+        }
+    }
+    let mut retention = HashMap::new();
+    retention.insert("mp_events".to_string(), thirty_days("created_at"));
+    retention.insert(
+        "mp_runtime_telemetry_batches".to_string(),
+        thirty_days("created_at"),
+    );
+    retention.insert(
+        "mp_runtime_telemetry_items".to_string(),
+        thirty_days("created_at"),
+    );
+    retention
+}
+
+/// Deserialize `table_retention` on top of the built-in defaults.
+///
+/// An explicit entry replaces the default policy for that table, while tables
+/// the operator did not mention keep the DEC-08 default. This makes a partial
+/// config such as `mp_events: { days: 7 }` an override instead of silently
+/// disabling retention for every other table.
+fn deserialize_table_retention<'de, D>(
+    deserializer: D,
+) -> Result<HashMap<String, TableRetention>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let configured = HashMap::<String, TableRetention>::deserialize(deserializer)?;
+    let mut retention = default_table_retention();
+    retention.extend(configured);
+    Ok(retention)
 }
 
 /// Phira-mp+ 增强配置（支持 YAML 文件、环境变量、CLI 参数三层覆盖）。
@@ -454,7 +496,12 @@ pub struct PlusConfig {
     /// 值为 `{ max_rows?, days?, time_col? }`。time_col 为表的时间列
     /// （BIGINT 毫秒），缺省时该表的裁剪跳过。替换旧全局
     /// persistence/touch_judge/round_data retention_days 与 table_row_caps。
-    #[serde(default)]
+    /// 未显式配置时使用 DEC-08 默认值：`mp_events` 与运行遥测表保留 30 天，
+    /// 核心数据永久保留。
+    #[serde(
+        default = "default_table_retention",
+        deserialize_with = "deserialize_table_retention"
+    )]
     pub table_retention: std::collections::HashMap<String, TableRetention>,
     #[serde(default)]
     pub admin_phira_ids: Vec<i32>,
@@ -515,7 +562,7 @@ impl Default for PlusConfig {
             phira_api_endpoint: "https://phira.5wyxi.com".to_string(),
             chat_enabled: true,
             database_url: String::new(),
-            table_retention: std::collections::HashMap::new(),
+            table_retention: default_table_retention(),
             admin_phira_ids: Vec::new(),
             filtered_player_ids: Vec::new(),
             wasm_runtime: WasmRuntimeConfig::default(),
@@ -1193,6 +1240,67 @@ mod tests {
         assert!(PlusConfig::default().monitors.is_empty());
         let partial: PlusConfig = serde_yaml::from_str("chat_enabled: true\n").unwrap();
         assert!(partial.monitors.is_empty());
+    }
+
+    #[test]
+    fn default_retention_covers_events_and_telemetry() {
+        // DEC-08: events/telemetry default to 30 days; core tables are not
+        // touched by the default policy.
+        let config = PlusConfig::default();
+        assert_eq!(config.table_retention.len(), 3);
+        for table in [
+            "mp_events",
+            "mp_runtime_telemetry_batches",
+            "mp_runtime_telemetry_items",
+        ] {
+            let policy = config
+                .table_retention
+                .get(table)
+                .unwrap_or_else(|| panic!("missing default retention for {table}"));
+            assert_eq!(policy.days, Some(30), "{table}");
+            assert_eq!(policy.max_rows, None, "{table}");
+            assert_eq!(policy.time_col.as_deref(), Some("created_at"), "{table}");
+        }
+        for core in ["mp_users", "playtime", "mp_rounds", "mp_round_results"] {
+            assert!(
+                !config.table_retention.contains_key(core),
+                "core table {core} must not be trimmed by default"
+            );
+        }
+
+        let partial: PlusConfig = serde_yaml::from_str("chat_enabled: true\n").unwrap();
+        assert_eq!(partial.table_retention, config.table_retention);
+    }
+
+    #[test]
+    fn explicit_retention_overrides_default_per_table() {
+        let config: PlusConfig = serde_yaml::from_str(
+            "table_retention:
+  mp_events: { days: 7, time_col: created_at }
+  mp_runtime_telemetry_items: { days: 0, time_col: created_at }
+",
+        )
+        .unwrap();
+        let events = config.table_retention.get("mp_events").unwrap();
+        assert_eq!(events.days, Some(7));
+        let items = config
+            .table_retention
+            .get("mp_runtime_telemetry_items")
+            .unwrap();
+        assert_eq!(
+            items.days,
+            Some(0),
+            "days: 0 must be able to disable a default"
+        );
+        let batches = config
+            .table_retention
+            .get("mp_runtime_telemetry_batches")
+            .unwrap();
+        assert_eq!(
+            batches.days,
+            Some(30),
+            "unspecified tables keep the default policy"
+        );
     }
 
     #[test]

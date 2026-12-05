@@ -113,7 +113,7 @@ cli_enabled: true
 connection_rate_limit: 30
 connection_rate_window: 10
 table_retention:
-  mp_events: { days: 30 }
+  mp_events: { days: 30, time_col: created_at }
 ```
 
 ### 完整配置示例
@@ -140,7 +140,7 @@ plugins_dir: plugins
 extensions_file: data/extensions.json
 # database_url: "postgres://user:password@localhost:5432/phira_mp_plus"
 table_retention:
-  mp_events: { days: 30 }
+  mp_events: { days: 30, time_col: created_at }
 
 # ---- 功能开关 ----
 chat_enabled: true
@@ -195,7 +195,7 @@ wasm_runtime:
 | `connection_rate_limit` | `u32` | `30` | 每个统计窗口内允许的连接次数。 |
 | `connection_rate_window` | `u32` | `10` | 连接限速窗口，单位秒。 |
 | `database_url` | `String` | 无（必填） | PostgreSQL 连接串，格式 `postgres://user:password@host:port/dbname`。空串/未设置启动失败，也可通过 `PM_DATABASE_URL` 提供；数据库需预先创建（PMP 只执行迁移，不会建库）。 |
-| `table_retention` | `map` | `{}` | 每表保留策略：`{ days?: u32, max_rows?: u64, time_col?: string }`；仅支持内置 PMP 表白名单，未配置的表不清理；清理按 `(time_col, 主键)` 分批执行。旧的全局 retention_days / table_row_caps 配置已移除，未知字段会被忽略。 |
+| `table_retention` | `map` | 事件/遥测 30 天 | 每表保留策略：`{ days?: u32, max_rows?: u64, time_col?: string }`；仅支持内置 PMP 表白名单，清理按 `(time_col, 主键)` 分批执行。DEC-08 默认仅清理 `mp_events`、`mp_runtime_telemetry_batches`、`mp_runtime_telemetry_items`（`days: 30`，`created_at`），核心数据永久保留；显式条目按表覆盖默认值（`days: 0` 关闭该表默认清理）。旧的全局 retention_days / table_row_caps 配置已移除，未知字段会被忽略。 |
 | `runtime` | `object` | 见下文 | 持久化内部策略。用于配置 PersistenceWorker。 |
 | `idle` | `object` | 见下文 | 空载调度提示。不得暂停或丢弃权威持久化与可靠插件事件；只允许降低非关键后台活动。 |
 | `server_name` | `String?` | 未设置 | 服务器展示名称，可用于欢迎语等场景。 |
@@ -298,12 +298,14 @@ PMP 需要 PostgreSQL，`database_url` 必填（也可通过 `PM_DATABASE_URL` �
 
 Touches/Judges 在 PG 中按 `round_uuid + player_id` 聚合到 `mp_round_player_data`：`touches`/`judges` 为聚合数据，`touch_batches`/`judge_batches` 为嵌套原始批（含 `seq`、`count`、`first_game_time`、`last_game_time`、`payload`），`round.data` 可一次读回完整数据。可观测性遥测另存 `mp_runtime_telemetry_batches` / `mp_runtime_telemetry_items`。
 
-保留时间由 `table_retention` 按表配置（`days` 或 `max_rows`）。Touches/Judges 明细与其他表一样按表名配置窗口。
+保留时间由 `table_retention` 按表配置（`days` 或 `max_rows`）。默认（DEC-08）仅对事件流与运行遥测生效：`mp_events`、`mp_runtime_telemetry_batches`、`mp_runtime_telemetry_items` 保留 30 天；核心用户/游玩/轮次数据永久保留。显式配置按表覆盖默认值（`days: 0` 关闭该表默认清理）。Touches/Judges 明细与其他表一样按表名配置窗口。
 
 ```yaml
 database_url: "postgres://user:password@localhost:5432/phira_mp_plus"
+# 默认已启用事件/遥测 30 天保留；此处仅演示按表覆盖：
 table_retention:
-  mp_events: { days: 30 }      # 0 = 不自动清理 PG 历史数据
+  mp_events: { days: 7, time_col: created_at }
+  mp_runtime_telemetry_items: { days: 0 }
 
 ```
 
@@ -531,7 +533,7 @@ pmp-admin backup create /path/to/backup/dir
 - `postgres.dump`（`pg_dump --format=custom --no-owner`）
 - `BACKUP.json`、`MANIFEST.sha256`
 
-`backup create` 要求 PATH 中有 `pg_dump`；Docker 镜像已包含 `postgresql-client`。
+`backup create` 要求 PATH 中有 `pg_dump`；Docker 镜像已包含 `postgresql-client`。全新安装（data 目录不存在或为空）允许 WAL/DLQ/extensions/plugins 记为 `absent`；已有数据目录但缺少 WAL 或 dead-letter 时默认失败（`--allow-empty` 可显式允许并记录 `absent`），避免静默产生不完整备份。
 
 #### 验证备份
 
@@ -539,15 +541,24 @@ pmp-admin backup create /path/to/backup/dir
 pmp-admin backup verify /path/to/backup/dir
 ```
 
+校验 `MANIFEST.sha256` 中的每个文件、确保没有未列入清单的文件，并要求 `postgres.dump` 非空。
+
 #### 恢复
 
-当前仅支持 `--dry-run`：
+恢复会先校验 manifest/SHA-256，再执行 `pg_restore --clean --if-exists` 导入数据库，最后恢复 config/WAL/DLQ/extensions/plugins：
 
 ```bash
-pmp-admin restore --dry-run /path/to/backup/dir
+# 1. 预演：只列出将恢复/覆盖的文件，不写入
+pmp-admin backup restore --dry-run /path/to/backup/dir
+
+# 2. 恢复前先备份当前状态
+pmp-admin backup create /path/to/pre-restore-backup
+
+# 3. 实际恢复（--yes 确认；目标已存在时需 --overwrite）
+pmp-admin backup restore /path/to/backup/dir --yes --overwrite
 ```
 
-该命令只列出将恢复的文件和将被覆盖的目标，不写入。完整恢复需手动解包文件并导入 `postgres.dump`。
+`pmp-admin restore ...` 是 `backup restore` 的别名。没有 `--yes` 不会写任何文件；目标文件已存在且未给 `--overwrite` 时明确拒绝覆盖。恢复要求 PATH 中有 `pg_restore`；`pg_restore` 缺失或失败时整体失败，文件恢复不会执行，并提示使用恢复前备份的 `postgres.dump` 手工回滚数据库。
 
 ### 启动恢复
 
@@ -620,7 +631,7 @@ PMP 配置支持 YAML 文件、环境变量、CLI 参数三层覆盖（优先 CL
 | `http_port` | `12347` | HTTP/SSE/WS 端口 |
 | `max_sessions` | `4096` | 最大在线会话数 |
 | `database_url` | - | PostgreSQL 连接串 |
-| `table_retention` | `{}` | 每表保留策略（days/max_rows） |
+| `table_retention` | 事件/遥测 30 天 | 每表保留策略（days/max_rows）；显式配置按表覆盖默认值 |
 
 完整配置说明见本文档「二、配置说明」。
 
@@ -649,7 +660,8 @@ cp phira-mp-plus-server.bak /usr/local/bin/
 systemctl restart phira-mp-plus
 
 # 2. 如需恢复数据
-手动将备份解压回目标目录后重启 PMP（pmp-admin 提供 `backup create` / `backup verify` 与 `restore --dry-run`）
+# 先 --dry-run 检查计划；实际恢复需要 --yes；目标已存在时加 --overwrite
+pmp-admin backup restore /tmp/pre-upgrade-backup --yes --overwrite
 ```
 
 #### 迁移注意事项

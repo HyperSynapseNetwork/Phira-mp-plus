@@ -536,6 +536,133 @@ async fn retention_trim_handles_composite_primary_keys() {
 }
 
 #[tokio::test]
+async fn default_retention_cleans_events_and_telemetry_but_keeps_core_tables() {
+    let Some(database) = IsolatedPgDatabase::create("pmp_retention_defaults").await else {
+        return;
+    };
+    let manager = phira_mp_plus_server::db::DbManager::new(&database.url)
+        .await
+        .expect("migrate isolated default-retention database");
+    let phira_mp_plus_server::db::DbManager::Pg(pool) = &manager;
+
+    let now = phira_mp_plus_server::db::now_ms();
+    let expired = now - 31 * 86_400_000;
+    let fresh = now - 86_400_000;
+
+    for (created_at, rows) in [(expired, 10), (fresh, 5)] {
+        sqlx::query(
+            "INSERT INTO mp_events (kind, payload, created_at)
+             SELECT 'default_retention_probe', '{}'::jsonb, $1
+             FROM generate_series(1, $2::int)",
+        )
+        .bind(created_at)
+        .bind(rows)
+        .execute(pool)
+        .await
+        .expect("seed mp_events");
+        sqlx::query(
+            "INSERT INTO mp_runtime_telemetry_batches
+                 (batch_uuid, kind, player_id, item_count, payload, created_at)
+             SELECT 'batch-' || g, 'probe', 1, 1, '{}'::jsonb, $1
+             FROM generate_series(1, $2::int) AS g",
+        )
+        .bind(created_at)
+        .bind(rows)
+        .execute(pool)
+        .await
+        .expect("seed telemetry batches");
+        sqlx::query(
+            "INSERT INTO mp_runtime_telemetry_items
+                 (batch_uuid, ordinal, kind, player_id, payload, created_at)
+             SELECT 'batch-' || g, 0, 'probe', 1, '{}'::jsonb, $1
+             FROM generate_series(1, $2::int) AS g",
+        )
+        .bind(created_at)
+        .bind(rows)
+        .execute(pool)
+        .await
+        .expect("seed telemetry items");
+    }
+
+    // Core tables carry an equally old timestamp; the DEC-08 default policy
+    // must not touch them.
+    sqlx::query(
+        "INSERT INTO mp_users (user_id, name, first_seen_at, last_seen_at, updated_at)
+         VALUES (9001, 'old-user', $1, $1, $1)",
+    )
+    .bind(expired)
+    .execute(pool)
+    .await
+    .expect("seed core user");
+    sqlx::query("INSERT INTO playtime (user_id, total_secs, session_start) VALUES (9001, 10, $1)")
+        .bind(expired)
+        .execute(pool)
+        .await
+        .expect("seed core playtime");
+    sqlx::query(
+        "INSERT INTO mp_rounds
+             (round_uuid, room_id, chart_id, chart_name, started_at, created_at, updated_at)
+         VALUES ('default-retention-round', 'room', 1, 'chart', $1, $1, $1)",
+    )
+    .bind(expired)
+    .execute(pool)
+    .await
+    .expect("seed core round");
+
+    let retention = phira_mp_plus_server::server::config::PlusConfig::default().table_retention;
+    assert!(
+        retention.contains_key("mp_events"),
+        "DEC-08 default must enable mp_events retention"
+    );
+    manager.cleanup_expired(&retention).await;
+
+    for table in [
+        "mp_events",
+        "mp_runtime_telemetry_batches",
+        "mp_runtime_telemetry_items",
+    ] {
+        let expired_rows: i64 = sqlx::query_scalar(&format!(
+            "SELECT count(*) FROM {table} WHERE created_at < $1"
+        ))
+        .bind(expired + 1)
+        .fetch_one(pool)
+        .await
+        .unwrap_or_else(|e| panic!("count expired {table}: {e}"));
+        assert_eq!(expired_rows, 0, "{table} expired rows must be deleted");
+        let total: i64 = sqlx::query_scalar(&format!("SELECT count(*) FROM {table}"))
+            .fetch_one(pool)
+            .await
+            .unwrap_or_else(|e| panic!("count retained {table}: {e}"));
+        assert_eq!(total, 5, "{table} must keep only rows inside 30 days");
+    }
+
+    let core_user: i64 = sqlx::query_scalar("SELECT count(*) FROM mp_users WHERE user_id = 9001")
+        .fetch_one(pool)
+        .await
+        .expect("count core user");
+    assert_eq!(
+        core_user, 1,
+        "core user data must survive default retention"
+    );
+    let core_playtime: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM playtime WHERE user_id = 9001")
+            .fetch_one(pool)
+            .await
+            .expect("count core playtime");
+    assert_eq!(core_playtime, 1, "playtime must survive default retention");
+    let core_round: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM mp_rounds WHERE round_uuid = $1")
+            .bind("default-retention-round")
+            .fetch_one(pool)
+            .await
+            .expect("count core round");
+    assert_eq!(core_round, 1, "round data must survive default retention");
+
+    drop(manager);
+    database.destroy().await;
+}
+
+#[tokio::test]
 async fn room_snapshot_stale_sequence_does_not_overwrite_newer_payload() {
     let Some(database) = IsolatedPgDatabase::create("pmp_snapshot").await else {
         return;
