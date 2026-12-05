@@ -91,7 +91,7 @@ Phira-mp-plus/
 ├── install.sh                       # 一键安装/升级/回滚/卸载
 ├── versioning.json                  # 六轴版本
 ├── wit/phira-plugin.wit             # Plugin ABI v3（16 接口）
-├── scripts/                         # check-*.py、docgen.sh、ci-monitor.sh
+├── scripts/                         # check-*.py、update-readme-benchmark.py、docgen.sh、ci-monitor.sh
 ├── docs/                            # 部署、CLI、API、插件开发与开发文档
 ├── phira-mp-plus-server/
 │   ├── locales/                     # Fluent（en-US/zh-CN/zh-TW）
@@ -112,6 +112,14 @@ Phira-mp-plus/
 ├── phira-plugin-sdk/                # 插件 SDK（wit_bindgen! 宏）
 └── phira-mp/                        # 上游协议层（phira-mp-common/macros）
 ```
+
+## 性能参考（CI 沙箱）
+
+本节由 [`.github/workflows/benchmark.yml`](.github/workflows/benchmark.yml) 在每次 Release 发布后自动更新：workflow 运行内置 `benchmark run ramp`，再由 [`scripts/update-readme-benchmark.py`](scripts/update-readme-benchmark.py) 按模板替换下方标记区间。它只是在 GitHub Actions runner 上运行的**进程内沙箱**参考，用于观察版本间趋势；**不是容量承诺、SLO 或真实外压结论**。真实容量取决于网络、客户端行为、磁盘/数据库与部署环境，请以自身环境压测为准。
+
+<!-- BENCHMARK:START -->
+> 等待首次 Release 自动生成。CI 进程内沙箱，不代表真实网络/数据库容量。
+<!-- BENCHMARK:END -->
 
 ## 终端兼容性
 

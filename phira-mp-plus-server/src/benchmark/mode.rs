@@ -37,6 +37,24 @@ pub struct ModeParams {
 }
 
 impl ModeParams {
+    /// 解析 RAM 上限：支持裸字节数 / `k` / `m` / `g` 后缀。
+    pub fn parse_ram_bytes(value: &str) -> Result<u64, String> {
+        let value = value.trim().to_ascii_lowercase();
+        let (num, mult) = if let Some(v) = value.strip_suffix('g') {
+            (v, 1u64 << 30)
+        } else if let Some(v) = value.strip_suffix('m') {
+            (v, 1u64 << 20)
+        } else if let Some(v) = value.strip_suffix('k') {
+            (v, 1u64 << 10)
+        } else {
+            (value.as_str(), 1u64)
+        };
+        let n: u64 = num
+            .parse()
+            .map_err(|_| format!("invalid RAM size: {value}; use e.g. 4096m, 4g, or raw bytes"))?;
+        Ok(n.saturating_mul(mult))
+    }
+
     pub fn validate(&self) -> Result<(), String> {
         match self.mode {
             BenchmarkMode::Fixed => {
@@ -54,5 +72,27 @@ impl ModeParams {
             }
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod ram_size_tests {
+    use super::ModeParams;
+
+    #[test]
+    fn parses_ram_suffixes_and_raw_bytes() {
+        assert_eq!(ModeParams::parse_ram_bytes("4096").unwrap(), 4096);
+        assert_eq!(ModeParams::parse_ram_bytes("4k").unwrap(), 4 * 1024);
+        assert_eq!(ModeParams::parse_ram_bytes("4m").unwrap(), 4 * 1024 * 1024);
+        assert_eq!(
+            ModeParams::parse_ram_bytes("4g").unwrap(),
+            4 * 1024 * 1024 * 1024
+        );
+        assert_eq!(
+            ModeParams::parse_ram_bytes(" 4G ").unwrap(),
+            4 * 1024 * 1024 * 1024
+        );
+        assert!(ModeParams::parse_ram_bytes("4x").is_err());
+        assert!(ModeParams::parse_ram_bytes("").is_err());
     }
 }

@@ -24,6 +24,25 @@ SPECS_DIR = ROOT / "phira-mp-plus-server" / "src" / "cli" / "commands" / "specs"
 MAIN_RS = ROOT / "phira-mp-plus-server" / "src" / "main.rs"
 INSTALL_SH = ROOT / "install.sh"
 TESTS_DIR = ROOT / "phira-mp-plus-server" / "tests"
+README_BENCHMARK_SCRIPT = ROOT / "scripts" / "update-readme-benchmark.py"
+README_BENCHMARK_TEMPLATE = ROOT / "scripts" / "templates" / "readme-benchmark.md"
+README_BENCHMARK_START = "<!-- BENCHMARK:START -->"
+README_BENCHMARK_END = "<!-- BENCHMARK:END -->"
+README_BENCHMARK_PLACEHOLDERS = [
+    "VERSION",
+    "DATE",
+    "PEAK_SESSIONS",
+    "PEAK_PLAYING_ROOMS",
+    "RAM_AVG",
+    "RAM_PEAK",
+    "CPU_AVG",
+    "CPU_PEAK",
+    "CMD_AVG",
+    "CMD_PEAK",
+    "DURATION",
+    "ENVIRONMENT",
+]
+README_BENCHMARK_SANDBOX_NOTE = "CI 进程内沙箱，不代表真实网络/数据库容量"
 
 FORBIDDEN_PHRASES = [
     "round_data_retention_days",
@@ -296,6 +315,61 @@ def check_forbidden_phrases() -> None:
                 fail(f"{rel(path)}: forbidden stale phrase: {phrase}")
 
 
+def check_readme_benchmark_section() -> None:
+    """Structural check for the auto-generated README benchmark block.
+
+    This does not run a benchmark. It only verifies that the generator and
+    template exist, that the generator is syntactically valid Python, and that
+    README keeps exactly one marker pair with the sandbox disclaimer.
+    """
+    if not README_BENCHMARK_SCRIPT.is_file():
+        fail(f"missing README benchmark updater: {rel(README_BENCHMARK_SCRIPT)}")
+    else:
+        try:
+            compile(
+                read(README_BENCHMARK_SCRIPT),
+                str(README_BENCHMARK_SCRIPT),
+                "exec",
+            )
+        except SyntaxError as exc:
+            fail(
+                f"{rel(README_BENCHMARK_SCRIPT)}: Python syntax error at "
+                f"line {exc.lineno}: {exc.msg}"
+            )
+
+    if not README_BENCHMARK_TEMPLATE.is_file():
+        fail(f"missing README benchmark template: {rel(README_BENCHMARK_TEMPLATE)}")
+    else:
+        template = read(README_BENCHMARK_TEMPLATE)
+        for placeholder in README_BENCHMARK_PLACEHOLDERS:
+            if f"${{{placeholder}}}" not in template:
+                fail(
+                    f"{rel(README_BENCHMARK_TEMPLATE)}: missing placeholder "
+                    f"${{{placeholder}}}"
+                )
+
+    readme = read(ROOT / "README.md")
+    starts = readme.count(README_BENCHMARK_START)
+    ends = readme.count(README_BENCHMARK_END)
+    if starts != 1 or ends != 1:
+        fail(
+            "README.md: benchmark markers must occur exactly once "
+            f"(START={starts}, END={ends})"
+        )
+        return
+    start = readme.index(README_BENCHMARK_START) + len(README_BENCHMARK_START)
+    end = readme.index(README_BENCHMARK_END)
+    if end <= start:
+        fail("README.md: BENCHMARK:START must precede BENCHMARK:END")
+        return
+    block = readme[start:end]
+    if README_BENCHMARK_SANDBOX_NOTE not in block:
+        fail(
+            "README.md: benchmark block must contain the sandbox disclaimer "
+            f"'{README_BENCHMARK_SANDBOX_NOTE}'"
+        )
+
+
 def main() -> int:
     check_links()
     check_repo_paths()
@@ -305,6 +379,7 @@ def main() -> int:
     check_wit_counts()
     check_cli_commands()
     check_forbidden_phrases()
+    check_readme_benchmark_section()
 
     if failures:
         print(f"docs check failed ({len(failures)} issue(s)):", file=sys.stderr)
@@ -313,7 +388,7 @@ def main() -> int:
         return 1
     print(
         "docs check passed: links, paths, cargo test targets, install/startup "
-        "options, WIT/CLI surfaces"
+        "options, WIT/CLI surfaces, README benchmark block"
     )
     return 0
 
