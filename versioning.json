@@ -2,7 +2,7 @@
   "manifest_version": 1,
   "scheme": "six independent axes",
   "axes": {
-    "server": "1.0.99",
+    "server": "1.0.100",
     "plugin_sdk": "1.0.57",
     "server_api": "0.1.0",
     "wit_abi": "0.3.0",
