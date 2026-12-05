@@ -18,18 +18,21 @@ pub(crate) const MAX_READ_BUF_PER_PLUGIN: usize = 4_194_304; // 4 MB
 pub(crate) const MAX_PENDING_EVENTS_PER_PLUGIN: usize = 64;
 
 /// Maximum total payload bytes buffered in a plugin's event channel (across
-/// both queues).  Bounds memory even when event count is within limits but
-/// individual receive payloads are large.
+/// both queues).  Receive payloads are charged by their hex-encoded length
+/// (2x decoded bytes). Bounds memory even when event count is within limits
+/// but individual receive payloads are large.
 pub(crate) const MAX_PENDING_EVENT_BYTES_PER_PLUGIN: usize = 4 * 1024 * 1024; // 4 MiB
 
-/// Maximum raw payload bytes for a SINGLE receive event.  A larger chunk is
-/// dropped immediately (per-event bound). Receive events that are merged
-/// into an existing queued receive must also stay within this bound.
+/// Maximum decoded bytes for a SINGLE receive event.  A larger chunk is
+/// dropped immediately (hex length must stay within `2 * MAX_EVENT_RAW_BYTES`).
+/// Receive events that are merged into an existing queued receive must also
+/// stay within this bound.
 pub(crate) const MAX_EVENT_RAW_BYTES: usize = 1024 * 1024; // 1 MiB
 
-/// Maximum total raw payload bytes buffered for a SINGLE connection's pending
-/// events.  Bounds per-connection memory even when the plugin-wide budget is
-/// not exhausted.
+/// Maximum total payload bytes buffered for a SINGLE connection's pending
+/// events.  Receive payloads are charged by their hex-encoded length (2x
+/// decoded bytes). Bounds per-connection memory even when the plugin-wide
+/// budget is not exhausted.
 pub(crate) const MAX_PENDING_EVENT_BYTES_PER_CONNECTION: usize = 2 * 1024 * 1024; // 2 MiB
 
 /// Reserved slice of the plugin event budget exclusively for lifecycle events

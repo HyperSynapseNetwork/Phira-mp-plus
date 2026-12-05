@@ -335,7 +335,8 @@ async fn tcp_read_task(
 
                         event_channel.push("tcp:receive".into(), serde_json::json!({
                             "handle": handle, "plugin_id": &plugin_id,
-                            "bytes": buf[..n].to_vec(),
+                            "bytes_hex": crate::plugin_tcp::encode_hex(&buf[..n]),
+                            "raw_len": n,
                         }));
                     }
                     Err(_e) => {

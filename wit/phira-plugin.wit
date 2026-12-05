@@ -388,12 +388,16 @@ interface phira-tcp {
 
     /// Accept an inbound connection from a listener (non-blocking).
     /// Returns null if no pending connection.
-    /// Host also dispatches `on-api("tcp:accept", [listener, conn])` on arrival.
+    /// Host also dispatches `on-api("tcp:event", [event_type, payload])` with
+    /// event_type `tcp:accept` on arrival.
     accept: func(handle: u64) -> result<option<u64>, string>;
 
     /// Receive buffered data from a connection (non-blocking).
     /// Returns null if no data available.
-    /// Host also dispatches `on-api("tcp:data", [conn, data])` on arrival.
+    /// Host also dispatches `on-api("tcp:event", [event_type, payload])` with
+    /// event_type `tcp:receive` on arrival. The payload is an object with
+    /// `handle` (u64), `plugin_id` (string), `bytes_hex` (lowercase hex string,
+    /// two characters per byte) and `raw_len` (decoded byte count).
     recv: func(handle: u64, max-bytes: u32) -> result<option<list<u8>>, string>;
 
     /// Close a connection or stop a listener by handle.

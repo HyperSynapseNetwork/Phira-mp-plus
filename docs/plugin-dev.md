@@ -543,15 +543,21 @@ Cryptographic operations (host-side key management).
 - `get-node-public-key`
 
 
-Federated networking — plugin-controlled TLS connections.
+### `phira-tcp`
+
+Plain TCP networking — connect/listen/send/accept/recv/close/peer-addr for WASM plugins.
 
 **导出:**
 
 - `connect`
 - `listen`
 - `send`
-- `set-read-timeout`
+- `accept`
+- `recv`
 - `close`
+- `peer-addr`
+
+连接事件由宿主通过 `on_api("tcp:event", [event_type, payload])` 派发，`event_type` 为 `tcp:accept`、`tcp:receive`、`tcp:error` 或 `tcp:disconnect`。`tcp:receive` 的 `payload` 为 `{handle, plugin_id, bytes_hex, raw_len}`：`bytes_hex` 是小写十六进制字符串（每字节 2 个字符），`raw_len` 是解码后的原始字节数。插件需先解码 `bytes_hex`；`recv` 拉取接口仍直接返回字节列表。
 
 ### `phira-timer`
 

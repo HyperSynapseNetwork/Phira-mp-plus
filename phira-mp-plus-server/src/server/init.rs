@@ -160,14 +160,17 @@ impl PlusServer {
                     + Sync,
             > = Arc::new(move |event_type, payload| {
                 let pm = Arc::clone(&pm_for_tcp);
-                let payload_clone = payload.clone();
+                // Extract plugin_id before moving the payload into the future;
+                // cloning the whole payload would duplicate large receive data.
+                let plugin_id = payload
+                    .get("plugin_id")
+                    .and_then(|v| v.as_str())
+                    .map(str::to_owned);
                 Box::pin(async move {
-                    // Extract plugin_id from the event payload to dispatch
-                    // to the correct plugin.
-                    if let Some(plugin_id) = payload_clone.get("plugin_id").and_then(|v| v.as_str()) {
+                    if let Some(plugin_id) = plugin_id {
                         let _ = pm
                             .call_plugin_api(
-                                plugin_id,
+                                &plugin_id,
                                 "tcp:event",
                                 vec![
                                     serde_json::json!(event_type),
