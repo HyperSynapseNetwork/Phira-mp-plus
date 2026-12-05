@@ -174,9 +174,14 @@ pub type HttpHandler = Arc<
 
 /// HttpHandle 内部 trait（用于类型擦除）
 pub trait HttpHandleInner: Send + Sync {
-    fn register(&self, path: &str, handler: HttpHandler);
+    fn register(&self, path: &str, handler: HttpHandler) -> Result<(), String>;
     /// Register a plugin-backed SSE stream.
-    fn register_sse(&self, path: &str, plugin: &str, event_types: &[String]);
+    fn register_sse(
+        &self,
+        path: &str,
+        plugin: &str,
+        event_types: &[String],
+    ) -> Result<(), String>;
 
     /// Register an HTTP route owned by `plugin`, optionally restricted to a
     /// single HTTP method. The host uses the ownership to revoke the route
@@ -190,9 +195,9 @@ pub trait HttpHandleInner: Send + Sync {
         path: &str,
         method: Option<&str>,
         handler: HttpHandler,
-    ) {
+    ) -> Result<(), String> {
         let _ = (plugin, method);
-        self.register(path, handler);
+        self.register(path, handler)
     }
 
     /// Remove every HTTP route and SSE stream registered by `plugin`.
@@ -217,8 +222,8 @@ impl HttpHandle {
         }
     }
 
-    pub fn register_route(&self, path: &str, handler: HttpHandler) {
-        self.inner.register(path, handler);
+    pub fn register_route(&self, path: &str, handler: HttpHandler) -> Result<(), String> {
+        self.inner.register(path, handler)
     }
 
     /// Register a route attributed to `plugin`. `method` limits the route to a
@@ -230,13 +235,18 @@ impl HttpHandle {
         path: &str,
         method: Option<&str>,
         handler: HttpHandler,
-    ) {
+    ) -> Result<(), String> {
         self.inner
-            .register_with_plugin(plugin, path, method, handler);
+            .register_with_plugin(plugin, path, method, handler)
     }
 
-    pub fn register_sse_stream(&self, path: &str, plugin: &str, event_types: &[String]) {
-        self.inner.register_sse(path, plugin, event_types);
+    pub fn register_sse_stream(
+        &self,
+        path: &str,
+        plugin: &str,
+        event_types: &[String],
+    ) -> Result<(), String> {
+        self.inner.register_sse(path, plugin, event_types)
     }
 
     /// Remove every HTTP route and SSE stream registered by `plugin`.
