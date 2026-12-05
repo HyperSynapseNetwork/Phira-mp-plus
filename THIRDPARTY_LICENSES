@@ -5,22 +5,22 @@ Phira-mp+ Third-Party Licenses
 ---
 Apache License 2.0
 
-  - cranelift-bforest v0.123.23
-  - cranelift-codegen-meta v0.123.23
-  - cranelift-codegen-shared v0.123.23
-  - cranelift-codegen v0.123.23
-  - cranelift-control v0.123.23
-  - cranelift-entity v0.123.23
-  - cranelift-frontend v0.123.23
-  - cranelift-native v0.123.23
+  - cranelift-bforest v0.123.24
+  - cranelift-codegen-meta v0.123.24
+  - cranelift-codegen-shared v0.123.24
+  - cranelift-codegen v0.123.24
+  - cranelift-control v0.123.24
+  - cranelift-entity v0.123.24
+  - cranelift-frontend v0.123.24
+  - cranelift-native v0.123.24
   - regalloc2 v0.12.2
   - target-lexicon v0.13.6
-  - wasmtime-environ v36.0.23
-  - wasmtime-internal-cache v36.0.23
-  - wasmtime-internal-cranelift v36.0.23
-  - wasmtime-internal-fiber v36.0.23
-  - wasmtime-internal-unwinder v36.0.23
-  - wasmtime v36.0.23
+  - wasmtime-environ v36.0.24
+  - wasmtime-internal-cache v36.0.24
+  - wasmtime-internal-cranelift v36.0.24
+  - wasmtime-internal-fiber v36.0.24
+  - wasmtime-internal-unwinder v36.0.24
+  - wasmtime v36.0.24
 
 
 ---
@@ -50,24 +50,24 @@ Apache License 2.0
   - phira-mp-common v0.1.0
   - phira-mp-macros v0.1.0
   - phira-plugin-sdk v1.0.57
-  - cranelift-assembler-x64-meta v0.123.23
-  - cranelift-assembler-x64 v0.123.23
-  - cranelift-bitset v0.123.23
-  - cranelift-isle v0.123.23
-  - cranelift-srcgen v0.123.23
-  - pulley-interpreter v36.0.23
-  - pulley-macros v36.0.23
+  - cranelift-assembler-x64-meta v0.123.24
+  - cranelift-assembler-x64 v0.123.24
+  - cranelift-bitset v0.123.24
+  - cranelift-isle v0.123.24
+  - cranelift-srcgen v0.123.24
+  - pulley-interpreter v36.0.24
+  - pulley-macros v36.0.24
   - ryu v1.0.23
   - sync_wrapper v1.0.2
-  - wasmtime-internal-asm-macros v36.0.23
-  - wasmtime-internal-component-macro v36.0.23
-  - wasmtime-internal-component-util v36.0.23
-  - wasmtime-internal-jit-debug v36.0.23
-  - wasmtime-internal-jit-icache-coherence v36.0.23
-  - wasmtime-internal-math v36.0.23
-  - wasmtime-internal-slab v36.0.23
-  - wasmtime-internal-versioned-export-macros v36.0.23
-  - wasmtime-internal-wit-bindgen v36.0.23
+  - wasmtime-internal-asm-macros v36.0.24
+  - wasmtime-internal-component-macro v36.0.24
+  - wasmtime-internal-component-util v36.0.24
+  - wasmtime-internal-jit-debug v36.0.24
+  - wasmtime-internal-jit-icache-coherence v36.0.24
+  - wasmtime-internal-math v36.0.24
+  - wasmtime-internal-slab v36.0.24
+  - wasmtime-internal-versioned-export-macros v36.0.24
+  - wasmtime-internal-wit-bindgen v36.0.24
 
 
 ---
@@ -1084,6 +1084,7 @@ MIT License
   - windows-result v0.4.1
   - windows-strings v0.5.1
   - windows-sys v0.48.0
+  - windows-sys v0.52.0
   - windows-sys v0.59.0
   - windows-sys v0.60.2
   - windows-sys v0.61.2
