@@ -957,7 +957,7 @@ mod tests {
         std::fs::write(&target, b"old").unwrap();
         std::fs::write(&staged, b"new").unwrap();
 
-        replace_executable(staged.to_str().unwrap(), &target).unwrap();
+        super::replace_executable(staged.to_str().unwrap(), &target).unwrap();
         assert_eq!(std::fs::read(&target).unwrap(), b"new");
         assert_eq!(
             std::fs::read(dir.join("server.bak")).unwrap(),
