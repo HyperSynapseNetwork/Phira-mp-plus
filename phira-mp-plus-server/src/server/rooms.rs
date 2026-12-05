@@ -60,13 +60,11 @@ impl PlusServerState {
     /// 首个加入的普通玩家**不会**静默成为房主（房主只能由房主创建者或
     /// 管理员 `room host` 设置）。
     ///
-    /// TODO(Phase2-WorkD): This method bypasses RoomCommandGateway — it creates
-    /// the Room struct directly and inserts it into state.rooms. No mailbox
-    /// command exists for room creation. A future RoomActorCommand::CreateRoom
-    /// variant could unify this path with the actor lifecycle.
-    ///
-    /// persistent_empty and phira_api_endpoint are now routed through the
-    /// gateway after the room actor is registered.
+    /// Creation is the bootstrap point before a room mailbox exists: the
+    /// broadcast bus is built and inserted into the registry, then its
+    /// persistent_empty / phira_api_endpoint / actor state are initialized
+    /// through the gateway (`init_empty_room`). This path does not mutate any
+    /// existing room.
     pub async fn create_empty_room(
         self: &Arc<Self>,
         room_id: &str,

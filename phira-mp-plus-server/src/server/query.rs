@@ -730,11 +730,9 @@ fn server_state_query_dispatch(
             rx.recv_timeout(runtime_state_query_timeout())
                 .unwrap_or(Err("room.close timeout".to_string()))
         }
-        // TODO(Phase2-WorkD): room.create_empty bypasses gateway — calls
-        // s.create_empty_room() directly. No RoomActorCommand::CreateRoom
-        // variant exists yet; room creation is fundamentally different from
-        // room mutation. Consider adding a mailbox-based create flow once
-        // the actor owns the full room lifecycle.
+        // Room creation is the bootstrap path before a mailbox exists: the
+        // broadcast bus is built and registered first, then initialized through
+        // the gateway (`init_empty_room`). It does not mutate an existing room.
         "room.create_empty" => {
             let room_id = args
                 .first()
