@@ -16,37 +16,44 @@ jobs:
         with:
           fetch-depth: 0
       - uses: actions-rust-lang/setup-rust-toolchain@166cdcfd11aee3cb47222f9ddb555ce30ddb9659 # v1
-      - name: Resolve from the previous minimal lock
+      - name: Duplicate report
         run: |
           set -euo pipefail
-          git show origin/main:Cargo.lock > Cargo.lock
           cargo metadata --format-version 1 > /tmp/metadata.json
           python3 - <<'PY'
+          import collections
+          import json
           import tomllib
-          d = tomllib.load(open("Cargo.lock", "rb"))
-          names = [p["name"] for p in d["package"]]
-          print("metadata packages:", len(d["package"]))
-          print("metadata termwiz:", "termwiz" in names)
+
+          lock = tomllib.load(open("Cargo.lock", "rb"))
+          names = collections.defaultdict(set)
+          for p in lock["package"]:
+              names[p["name"]].add(p["version"])
+          dups = {n: v for n, v in names.items() if len(v) > 1}
+          print("LOCK packages:", len(lock["package"]),
+                "duplicate names:", len(dups),
+                "extra versions:", sum(len(v) - 1 for v in dups.values()))
+
+          meta = json.load(open("/tmp/metadata.json"))
+          packages = {p["id"]: p for p in meta["packages"]}
+          nodes = {n["id"]: n for n in meta["resolve"]["nodes"]}
+          seen = set()
+          stack = list(meta["workspace_members"])
+          while stack:
+              current = stack.pop()
+              if current in seen:
+                  continue
+              seen.add(current)
+              stack.extend(nodes[current]["dependencies"])
+          names = collections.defaultdict(set)
+          for current in seen:
+              p = packages[current]
+              names[p["name"]].add(p["version"])
+          dups = {n: v for n, v in names.items() if len(v) > 1}
+          print("REACHABLE packages:", len(seen),
+                "duplicate names:", len(dups),
+                "extra versions:", sum(len(v) - 1 for v in dups.values()))
+          for name in sorted(dups):
+              print(f"  {name}: {', '.join(sorted(dups[name]))}")
           PY
-          cp Cargo.lock /tmp/Cargo.lock.metadata
-      - name: Run cargo update afterwards
-        run: |
-          set -euo pipefail
-          cargo update
-          python3 - <<'PY'
-          import tomllib
-          d = tomllib.load(open("Cargo.lock", "rb"))
-          names = [p["name"] for p in d["package"]]
-          print("update packages:", len(d["package"]))
-          print("update termwiz:", "termwiz" in names)
-          PY
-          git diff --stat -- Cargo.lock
-      - name: Compare lock files
-        run: |
-          set -euo pipefail
-          python3 - <<'PY'
-          import tomllib
-          for label, path in [("metadata", "/tmp/Cargo.lock.metadata"), ("update", "Cargo.lock")]:
-              d = tomllib.load(open(path, "rb"))
-              print(label, len(d["package"]))
-          PY
+          cargo tree --duplicates
