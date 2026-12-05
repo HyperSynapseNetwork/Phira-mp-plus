@@ -156,6 +156,46 @@ async fn bump_room_seq(
     seq
 }
 
+/// Whether a fully-ready room may open a round without an explicit start.
+///
+/// Normal rooms keep the official behaviour: all players ready starts the
+/// round immediately. Tournament rooms are orchestrated externally, so ready
+/// players stay in WaitForReady until an operator explicitly starts the round;
+/// an explicit admin start always wins.
+fn should_auto_start(tournament: bool, admin_started: bool, all_ready: bool) -> bool {
+    admin_started || (!tournament && all_ready)
+}
+
+/// Whether the host should be handed to another member after a removal.
+///
+/// Normal rooms fall back to the next member so the room always has a live
+/// host. Tournament rooms keep host control with the external orchestrator:
+/// no member is promoted automatically, and the room is left on the system
+/// host until `SetHost` names the next host.
+fn should_auto_transfer_host(tournament: bool, is_host: bool, should_drop: bool) -> bool {
+    is_host && !tournament && !should_drop
+}
+
+/// Release host control to the system host (`-1`).
+///
+/// Tournament rooms use this when the current host leaves or is kicked: no
+/// member is promoted automatically, and the orchestrator later assigns the
+/// next host through `SetHost`.
+async fn release_host_to_system(
+    lc: &dyn RoomLifecycle,
+    state: &mut crate::room_actor::actor::RoomState,
+) {
+    let _seq = bump_room_seq(lc, state).await;
+    state.control.host_id = None;
+    state.control.system_host = true;
+    lc.send_msg(Message::NewHost { user: -1 }).await;
+    lc.publish_update(PartialRoomData {
+        host: Some(-1),
+        ..Default::default()
+    })
+    .await;
+}
+
 /// Refuse a room command whose absolute actor deadline has passed.
 ///
 /// Counts the refusal as a blocked late commit and returns the matching error
@@ -424,6 +464,8 @@ enum ReadyCheckOutcome {
 /// 返回 [`ReadyCheckOutcome`] 供调用方区分等待/成功/失败——round
 /// open 失败时此前已 Ready 的用户会收到 CancelReady，避免客户端与服务器
 /// Ready 状态发散。
+/// Tournament rooms only open with an explicit admin start; a fully-ready
+/// player set stays in WaitForReady for the external orchestrator.
 /// Room monitors are observers: their Ready/CancelReady is a silent no-op
 /// (DEC-02). Kept as a tiny predicate so the behaviour is unit-testable
 /// without constructing a full actor.
@@ -452,15 +494,23 @@ async fn check_all_ready(
                 return ReadyCheckOutcome::Waiting;
             }
             let ready_count = total.iter().filter(|it| started.contains(&it.id)).count();
-            if ready_count < total.len() {
+            let all_ready = ready_count == total.len();
+            if !all_ready {
                 debug!(
                     room = %lc.room().id, ready = ready_count, total = total.len(),
                     "waiting for ready"
                 );
+            } else if as_.state.control.tournament && !*admin_started {
+                debug!(
+                    room = %lc.room().id,
+                    "all players ready; waiting for an explicit tournament start"
+                );
             }
             // Admin start (force start) skips the per-user ready check — all
             // players are moved directly into the game without waiting for Ready.
-            if *admin_started || total.iter().all(|it| started.contains(&it.id)) {
+            // Tournament rooms never auto-start from the ready set; the external
+            // orchestrator opens the round explicitly.
+            if should_auto_start(as_.state.control.tournament, *admin_started, all_ready) {
                 // All ready — transition to Playing
                 let prev_ready_countdown = as_.state.ready_countdown_started_at.take();
                 if *admin_started {
@@ -1459,39 +1509,41 @@ impl RoomCommandHandler {
                 // Host transfer when the kicked user was the host (same
                 // choke-point rule as RemoveUser): hand the host to the next
                 // remaining user, or revert to the system host for an empty
-                // persistent room.
-                if !should_drop && as_.state.control.host_id == Some(*target_id) {
-                    let remaining = lc.users().await;
-                    if let Some(next) = remaining.into_iter().next() {
-                        let _seq = bump_room_seq(lc, &mut as_.state).await;
-                        as_.state.control.host_id = Some(next.id);
-                        as_.state.control.system_host = false;
-                        let next_name = next.name.clone();
-                        lc.room()
-                            .send_system_msg(&|lang| {
-                                let mut a = fluent::FluentArgs::new();
-                                a.set("name", &next_name);
-                                crate::l10n::translate_system(lang, "host-transferred-to", &a)
+                // persistent room. Tournament rooms never promote a member; the
+                // orchestrator assigns the next host through SetHost.
+                let was_host = as_.state.control.host_id == Some(*target_id);
+                if !should_drop && was_host {
+                    if should_auto_transfer_host(
+                        as_.state.control.tournament,
+                        was_host,
+                        should_drop,
+                    ) {
+                        let remaining = lc.users().await;
+                        if let Some(next) = remaining.into_iter().next() {
+                            let _seq = bump_room_seq(lc, &mut as_.state).await;
+                            as_.state.control.host_id = Some(next.id);
+                            as_.state.control.system_host = false;
+                            let next_name = next.name.clone();
+                            lc.room()
+                                .send_system_msg(&|lang| {
+                                    let mut a = fluent::FluentArgs::new();
+                                    a.set("name", &next_name);
+                                    crate::l10n::translate_system(lang, "host-transferred-to", &a)
+                                })
+                                .await;
+                            lc.send_msg(Message::NewHost { user: next.id }).await;
+                            next.try_send(ServerCommand::ChangeHost(true), room_seq(lc))
+                                .await;
+                            lc.publish_update(PartialRoomData {
+                                host: Some(next.id),
+                                ..Default::default()
                             })
                             .await;
-                        lc.send_msg(Message::NewHost { user: next.id }).await;
-                        next.try_send(ServerCommand::ChangeHost(true), room_seq(lc))
-                            .await;
-                        lc.publish_update(PartialRoomData {
-                            host: Some(next.id),
-                            ..Default::default()
-                        })
-                        .await;
-                    } else if as_.state.control.persistent_empty {
-                        let _seq = bump_room_seq(lc, &mut as_.state).await;
-                        as_.state.control.host_id = None;
-                        as_.state.control.system_host = true;
-                        lc.send_msg(Message::NewHost { user: -1 }).await;
-                        lc.publish_update(PartialRoomData {
-                            host: Some(-1),
-                            ..Default::default()
-                        })
-                        .await;
+                        } else if as_.state.control.persistent_empty {
+                            release_host_to_system(lc, &mut as_.state).await;
+                        }
+                    } else {
+                        release_host_to_system(lc, &mut as_.state).await;
                     }
                 }
                 lc.dispatch_plugin_event(PluginEvent::RoomModify {
@@ -2361,51 +2413,53 @@ impl RoomCommandHandler {
                         // leave path was broken because `host_id` was never
                         // cleared (assign_room_host_if_missing bails when
                         // `host_id.is_some()`).
-                        if !should_drop
-                            && as_.state.control.host_id == Some(*user_id)
-                            && !as_.state.control.tournament
-                        {
-                            let remaining = lc.users().await;
-                            if let Some(next) = remaining.into_iter().next() {
-                                // Transfer host to the next remaining user.  The
-                                // old host has already left the room, so no
-                                // ChangeHost(false) to them.
-                                let _seq = bump_room_seq(lc, &mut as_.state).await;
-                                as_.state.control.host_id = Some(next.id);
-                                as_.state.control.system_host = false;
-                                let next_name = next.name.clone();
-                                lc.room()
-                                    .send_system_msg(&|lang| {
-                                        let mut a = fluent::FluentArgs::new();
-                                        a.set("name", &next_name);
-                                        crate::l10n::translate_system(
-                                            lang,
-                                            "host-transferred-to",
-                                            &a,
-                                        )
+                        //
+                        // Tournament rooms never promote a member automatically:
+                        // the host is released to the system host so the
+                        // orchestrator can name the next host through SetHost.
+                        let was_host = as_.state.control.host_id == Some(*user_id);
+                        if !should_drop && was_host {
+                            if should_auto_transfer_host(
+                                as_.state.control.tournament,
+                                was_host,
+                                should_drop,
+                            ) {
+                                let remaining = lc.users().await;
+                                if let Some(next) = remaining.into_iter().next() {
+                                    // Transfer host to the next remaining user.  The
+                                    // old host has already left the room, so no
+                                    // ChangeHost(false) to them.
+                                    let _seq = bump_room_seq(lc, &mut as_.state).await;
+                                    as_.state.control.host_id = Some(next.id);
+                                    as_.state.control.system_host = false;
+                                    let next_name = next.name.clone();
+                                    lc.room()
+                                        .send_system_msg(&|lang| {
+                                            let mut a = fluent::FluentArgs::new();
+                                            a.set("name", &next_name);
+                                            crate::l10n::translate_system(
+                                                lang,
+                                                "host-transferred-to",
+                                                &a,
+                                            )
+                                        })
+                                        .await;
+                                    lc.send_msg(Message::NewHost { user: next.id }).await;
+                                    next.try_send(ServerCommand::ChangeHost(true), room_seq(lc))
+                                        .await;
+                                    lc.publish_update(PartialRoomData {
+                                        host: Some(next.id),
+                                        ..Default::default()
                                     })
                                     .await;
-                                lc.send_msg(Message::NewHost { user: next.id }).await;
-                                next.try_send(ServerCommand::ChangeHost(true), room_seq(lc))
-                                    .await;
-                                lc.publish_update(PartialRoomData {
-                                    host: Some(next.id),
-                                    ..Default::default()
-                                })
-                                .await;
-                            } else if as_.state.control.persistent_empty {
-                                // Room became empty but is persistent — revert to
-                                // the system host (-1) so the room stays joinable
-                                // as an empty room with host "?".
-                                let _seq = bump_room_seq(lc, &mut as_.state).await;
-                                as_.state.control.host_id = None;
-                                as_.state.control.system_host = true;
-                                lc.send_msg(Message::NewHost { user: -1 }).await;
-                                lc.publish_update(PartialRoomData {
-                                    host: Some(-1),
-                                    ..Default::default()
-                                })
-                                .await;
+                                } else if as_.state.control.persistent_empty {
+                                    // Room became empty but is persistent — revert to
+                                    // the system host (-1) so the room stays joinable
+                                    // as an empty room with host "?".
+                                    release_host_to_system(lc, &mut as_.state).await;
+                                }
+                            } else {
+                                release_host_to_system(lc, &mut as_.state).await;
                             }
                         }
                         // 插件回调是 response-after（spawn，不经过 room
@@ -2760,6 +2814,32 @@ mod tests {
             result.error_message().as_deref(),
             Some("command deadline elapsed")
         );
+    }
+
+    #[test]
+    fn auto_start_matrix_respects_tournament() {
+        // Normal rooms keep the official all-ready start.
+        assert!(should_auto_start(false, false, true));
+        // Tournament rooms wait for an explicit start when everyone is ready.
+        assert!(!should_auto_start(true, false, true));
+        // An explicit admin start still opens a tournament round.
+        assert!(should_auto_start(true, true, true));
+        // Admin start does not require every player to be ready.
+        assert!(should_auto_start(true, true, false));
+        // Incomplete ready sets never auto-start a normal room.
+        assert!(!should_auto_start(false, false, false));
+    }
+
+    #[test]
+    fn host_transfer_matrix_respects_tournament() {
+        // Normal rooms promote the next member when the host is removed.
+        assert!(should_auto_transfer_host(false, true, false));
+        // Tournament rooms leave host assignment to the orchestrator.
+        assert!(!should_auto_transfer_host(true, true, false));
+        // A non-host removal never changes host control.
+        assert!(!should_auto_transfer_host(false, false, false));
+        // A dropped room has no host left to transfer.
+        assert!(!should_auto_transfer_host(false, true, true));
     }
 
     #[test]

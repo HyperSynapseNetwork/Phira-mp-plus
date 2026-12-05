@@ -152,7 +152,7 @@ help groups
 
 **`live true/false`：** 房间 live 状态（建房自动置 true，此处可手动开关，供 Panel/PPB 等外部集成使用）。
 
-**`tournament true`：** 赛事模式房间（房间级配置，非全局）。开启后禁用 PMP 默认交互行为——准备倒计时自动开赛、每轮结算广播、房主自动转移、cycle 自动轮换、Playing 期 late-join 确认、聊天，全部交由外部编排（如 PPB，经 OpenUDS `room.set_tournament` 设置）。
+**`tournament true`：** 赛事模式房间（房间级配置，非全局）。开启后禁用 PMP 默认交互行为——准备倒计时自动开赛、全员 Ready 自动开赛、每轮结算广播、房主自动转移（离房/踢人均交还系统房主）、cycle 自动轮换、Playing 期 late-join 确认、聊天，全部交由外部编排（如 PPB，经 OpenUDS `room.set_tournament` 设置）。显式管理员/房主开始命令仍然可用，下一任房主由编排方通过 `SetHost` 指定。
 
 **输出:** 执行结果消息
 
