@@ -33,6 +33,11 @@ jobs:
           rm -f Cargo.lock
           cargo metadata --format-version 1 > /dev/null
           git diff --stat -- Cargo.lock
+      - name: Diagnose ratatui feature graph
+        run: |
+          cargo tree -e features -p ratatui || true
+          cargo tree -i termwiz || true
+          cargo metadata --format-version 1 | python3 -c 'import json,sys; d=json.load(sys.stdin); [print(n["id"], n["features"]) for n in d["resolve"]["nodes"] if "ratatui" in n["id"] or "termwiz" in n["id"] or "termina" in n["id"]]'
       - name: Commit Cargo.lock
         run: |
           set -euo pipefail
