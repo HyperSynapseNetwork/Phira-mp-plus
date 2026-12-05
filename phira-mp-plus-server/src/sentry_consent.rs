@@ -129,9 +129,9 @@ pub fn write_consent(path: &Path, consent: SentryConsent) -> io::Result<()> {
             "cannot persist an undecided Sentry consent",
         )
     })?;
-    let parent = path.parent().ok_or_else(|| {
-        io::Error::new(io::ErrorKind::InvalidInput, "consent path has no parent")
-    })?;
+    let parent = path
+        .parent()
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "consent path has no parent"))?;
     std::fs::create_dir_all(parent)?;
 
     let temp = parent.join(format!(
@@ -199,10 +199,22 @@ mod tests {
 
     #[test]
     fn consent_file_contents_are_strict() {
-        assert_eq!(SentryConsent::from_file_contents("yes\n"), SentryConsent::Granted);
-        assert_eq!(SentryConsent::from_file_contents(" NO "), SentryConsent::Denied);
-        assert_eq!(SentryConsent::from_file_contents("maybe"), SentryConsent::Undecided);
-        assert_eq!(SentryConsent::from_file_contents(""), SentryConsent::Undecided);
+        assert_eq!(
+            SentryConsent::from_file_contents("yes\n"),
+            SentryConsent::Granted
+        );
+        assert_eq!(
+            SentryConsent::from_file_contents(" NO "),
+            SentryConsent::Denied
+        );
+        assert_eq!(
+            SentryConsent::from_file_contents("maybe"),
+            SentryConsent::Undecided
+        );
+        assert_eq!(
+            SentryConsent::from_file_contents(""),
+            SentryConsent::Undecided
+        );
     }
 
     #[test]
@@ -261,7 +273,11 @@ mod tests {
         );
 
         // Non-TTY => never prompt / never enable, even with recorded consent.
-        for consent in [SentryConsent::Undecided, SentryConsent::Granted, SentryConsent::Denied] {
+        for consent in [
+            SentryConsent::Undecided,
+            SentryConsent::Granted,
+            SentryConsent::Denied,
+        ] {
             assert_eq!(
                 startup_decision(true, true, consent, false, false),
                 SentryStartupDecision::Disabled
@@ -269,7 +285,11 @@ mod tests {
         }
 
         // JSON output mode behaves like non-TTY.
-        for consent in [SentryConsent::Undecided, SentryConsent::Granted, SentryConsent::Denied] {
+        for consent in [
+            SentryConsent::Undecided,
+            SentryConsent::Granted,
+            SentryConsent::Denied,
+        ] {
             assert_eq!(
                 startup_decision(true, true, consent, true, true),
                 SentryStartupDecision::Disabled

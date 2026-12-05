@@ -812,7 +812,8 @@ mod redaction_tests {
         // Negative control: raw JSON encodes `=` as `\u003d`, which the plain
         // `token=` pattern does not match. Without the escaped pattern the
         // secret below leaked verbatim.
-        let line = r#"{"level":"INFO","fields":{"message":"token\u003dabc123&next\u003d1"},"target":"x"}"#;
+        let line =
+            r#"{"level":"INFO","fields":{"message":"token\u003dabc123&next\u003d1"},"target":"x"}"#;
         let redacted = super::redact_line(line);
         assert!(!redacted.contains("abc123"), "{redacted}");
         assert!(redacted.contains("token=[REDACTED]"), "{redacted}");
@@ -828,7 +829,8 @@ mod redaction_tests {
         assert!(redacted.contains("authorization: [REDACTED]"), "{redacted}");
         serde_json::from_str::<serde_json::Value>(&redacted).expect("valid JSON after redaction");
 
-        let token = r#"{"level":"INFO","fields":{"message":"x-phira-token\u003a qqq"},"target":"x"}"#;
+        let token =
+            r#"{"level":"INFO","fields":{"message":"x-phira-token\u003a qqq"},"target":"x"}"#;
         let redacted = super::redact_line(token);
         assert!(!redacted.contains("qqq"), "{redacted}");
         assert!(redacted.contains("token: [REDACTED]"), "{redacted}");
