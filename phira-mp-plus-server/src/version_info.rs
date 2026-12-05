@@ -14,6 +14,20 @@ pub fn versioning() -> Value {
     serde_json::from_str(VERSIONING_JSON).unwrap_or_else(|_| serde_json::json!({}))
 }
 
+/// The `server` axis from `versioning.json`.
+///
+/// Falls back to the crate package version when the manifest is malformed so
+/// diagnostics never report an empty release name.
+pub fn server_version() -> String {
+    versioning()
+        .get("axes")
+        .and_then(Value::as_object)
+        .and_then(|axes| axes.get("server"))
+        .and_then(Value::as_str)
+        .map(str::to_string)
+        .unwrap_or_else(|| env!("CARGO_PKG_VERSION").to_string())
+}
+
 /// The six axes as `key=value` pairs, server first.
 pub fn axes() -> Vec<(&'static str, String)> {
     let manifest = versioning();
