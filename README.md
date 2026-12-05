@@ -298,7 +298,8 @@ Phira-mp-plus/
 │       ├── benchmark/               #   Benchmark 模块
 │       │   ├── mod.rs               #    模块入口
 │       │   ├── mode.rs              #    模式与参数（fixed/ramp）
-│       │   ├── harness.rs           #    进程内负载生成器
+│       │   ├── sandbox.rs           #    独立内存状态/配额与清理
+│       │   ├── harness.rs           #    沙箱内负载生成器
 │       │   ├── sampler.rs           #    进程内 CPU/RAM 采样
 │       │   ├── environment.rs       #    环境检测
 │       │   └── report.rs            #    报告生成与格式化
@@ -379,7 +380,7 @@ Phira-mp-plus/
 │       ├── rate_limiter.rs          #   速率限制
 │       ├── event_bus.rs             #   EventBus (MpEvent 广播)
 │       ├── runtime_diagnostics.rs   #   Runtime 诊断常量
-│       ├── benchmark/               #   基准测试模块（模式/负载生成器/采样/报告）
+│       ├── benchmark/               #   基准测试模块（沙箱/负载生成器/采样/报告）
 │       ├── db.rs                    #   PostgreSQL 持久化 (DbManager)
 │       ├── error.rs                 #   错误类型
 │       ├── l10n.rs                  #   Fluent i18n
@@ -442,7 +443,7 @@ Phira-mp-plus/
 | 错误 | 0 |
 
 > [!NOTE]
-> - 进程内基准测试用虚拟会话（负数 id）+ `bench-` 房间压测**服务器状态容量**（`state.users` / `state.rooms`），不走真实网络栈——测的是服务器能同时维持多少会话与游玩房间，不代表真实 TCP 连接上限。
+> - 进程内基准测试在**独立沙箱**中运行：沙箱拥有自己的 `users` / `rooms` / 房间 actor / 配额 / 内存 round store / 空插件管理器 / no-op 持久化，压测期间不写生产 `state.users` / `state.rooms` / PostgreSQL / 插件。测量的是沙箱状态机可维持的会话与游玩房间数量，不走真实网络栈，不代表真实 TCP 连接上限。
 > - 上面数字在负载较轻时测得（每房触控频率较低）；提高每房负载密度（更多触控/判定/回合结算）后 CPU 会向上限靠近。
 > - 复现：`benchmark run ramp --cpu <P> --ram <S> [--duration <D>|--forever]`。
 

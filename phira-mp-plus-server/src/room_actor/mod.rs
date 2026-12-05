@@ -232,6 +232,22 @@ impl RoomCommandGateway {
             .map(|entry| entry.monitor_telemetry_tx.clone())
     }
 
+    /// Drop every per-room mailbox sender and cached snapshot.
+    ///
+    /// Each room actor loop exits when its control channel closes, so this is
+    /// the synchronous teardown path for isolated sandboxes (benchmark) where
+    /// an async per-room `CloseRoom` round-trip may be skipped on cancellation.
+    /// Production shutdown stops actors through the normal close/supervisor
+    /// path; this method exists for state that is owned solely by the caller.
+    pub fn close_all_mailboxes(&self) {
+        if let Ok(mut mailboxes) = self.room_mailboxes.write() {
+            mailboxes.clear();
+        }
+        if let Ok(mut snapshots) = self.snapshots.write() {
+            snapshots.clear();
+        }
+    }
+
     /// 网关单调命令序号（Room Actor 排序点观测）。`finish_command`
     /// 在每条命令完成后 `fetch_add`；`BindAndSnapshot` 处理器读取它作为
     /// cutover token——快照反映的是所有 `command_id <= token` 命令提交后的

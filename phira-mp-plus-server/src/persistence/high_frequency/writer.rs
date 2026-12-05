@@ -86,6 +86,9 @@ pub struct HighFrequencyWriter {
     /// a returned worker cannot be re-started, so pretending it is open would
     /// let callers retry into a dead channel.
     shutdown_state: AtomicU8,
+    /// Sandbox mode: every enqueue is accepted and discarded. Production always
+    /// constructs a spawned writer with this flag cleared.
+    sink_disabled: AtomicBool,
 }
 
 // Shutdown state machine values.
@@ -99,7 +102,44 @@ const SHUTDOWN_TERMINATED_FAILED: u8 = 5;
 /// timed out).  The worker may still be alive; shutdown may be retried.
 const SHUTDOWN_CONTROL_NOT_SENT: u8 = 6;
 
+fn new_stats() -> Arc<HighFrequencyStats> {
+    Arc::new(HighFrequencyStats {
+        received: AtomicU64::new(0),
+        committed: AtomicU64::new(0),
+        dropped: AtomicU64::new(0),
+        retrying: AtomicU64::new(0),
+        oldest_batch_at: AtomicU64::new(0),
+        received_points: AtomicU64::new(0),
+        committed_points: AtomicU64::new(0),
+        dropped_points: AtomicU64::new(0),
+        queue_full_count: AtomicU64::new(0),
+        last_database_error_at: AtomicU64::new(0),
+        admission_sequence: AtomicU64::new(1),
+        last_accepted_sequence: AtomicU64::new(0),
+        committed_sequence: AtomicU64::new(0),
+        continuous_committed_watermark: AtomicU64::new(0),
+        sequence_tracker: Mutex::new(SequenceTracker::new()),
+    })
+}
+
 impl HighFrequencyWriter {
+    /// Build an inert writer that accepts and discards all telemetry.
+    ///
+    /// No background task and no database handle are created. Used only by
+    /// isolated sandboxes (benchmark); production always calls [`Self::spawn`].
+    pub fn noop() -> Self {
+        let (tx, _rx) = mpsc::channel(1);
+        Self {
+            tx,
+            overflow_tx: None,
+            closed: AtomicBool::new(false),
+            stats: new_stats(),
+            admission_gate: tokio::sync::Mutex::new(()),
+            shutdown_state: AtomicU8::new(SHUTDOWN_OPEN),
+            sink_disabled: AtomicBool::new(true),
+        }
+    }
+
     /// Spawn the background writer task and return a handle.
     ///
     /// The task runs until [`shutdown`](Self::shutdown) is called or the
@@ -107,23 +147,7 @@ impl HighFrequencyWriter {
     pub fn spawn(config: HighFrequencyConfig, db: Arc<DbManager>) -> Self {
         let capacity = config.channel_capacity.max(16);
         let (tx, mut rx) = mpsc::channel::<HfMessage>(capacity);
-        let stats = Arc::new(HighFrequencyStats {
-            received: AtomicU64::new(0),
-            committed: AtomicU64::new(0),
-            dropped: AtomicU64::new(0),
-            retrying: AtomicU64::new(0),
-            oldest_batch_at: AtomicU64::new(0),
-            received_points: AtomicU64::new(0),
-            committed_points: AtomicU64::new(0),
-            dropped_points: AtomicU64::new(0),
-            queue_full_count: AtomicU64::new(0),
-            last_database_error_at: AtomicU64::new(0),
-            admission_sequence: AtomicU64::new(1),
-            last_accepted_sequence: AtomicU64::new(0),
-            committed_sequence: AtomicU64::new(0),
-            continuous_committed_watermark: AtomicU64::new(0),
-            sequence_tracker: Mutex::new(SequenceTracker::new()),
-        });
+        let stats = new_stats();
         let worker_stats = Arc::clone(&stats);
         let worker_db = Arc::clone(&db);
 
@@ -156,6 +180,7 @@ impl HighFrequencyWriter {
             stats,
             admission_gate: tokio::sync::Mutex::new(()),
             shutdown_state: AtomicU8::new(SHUTDOWN_OPEN),
+            sink_disabled: AtomicBool::new(false),
         }
     }
 
@@ -167,6 +192,9 @@ impl HighFrequencyWriter {
     /// Returns `Ok(EnqueueOutcome::MainQueue)`, `Ok(EnqueueOutcome::OverflowQueue)`,
     /// `Ok(EnqueueOutcome::Dropped)`, or `Err(String)` when closed.
     pub async fn enqueue(&self, mut item: HighFrequencyItem) -> Result<EnqueueOutcome, String> {
+        if self.sink_disabled.load(Ordering::Acquire) {
+            return Ok(EnqueueOutcome::MainQueue);
+        }
         if item.user_id < 0 {
             return Ok(EnqueueOutcome::MainQueue);
         }
@@ -285,6 +313,9 @@ impl HighFrequencyWriter {
     /// Waits for the background task to write the current batch to the
     /// database and reply, using the caller's timeout as the deadline.
     pub async fn flush(&self, timeout: Duration) -> Result<(), String> {
+        if self.sink_disabled.load(Ordering::Acquire) {
+            return Ok(());
+        }
         let (reply, rx) = oneshot::channel();
         if self.closed.load(Ordering::Acquire) {
             return Err("high frequency writer is shutting down".to_string());
@@ -325,6 +356,9 @@ impl HighFrequencyWriter {
     /// After shutdown the writer is permanently closed, regardless of whether
     /// the final flush succeeds or fails.  Timeout is 10 seconds.
     pub async fn shutdown(&self, timeout: Duration) -> Result<(), String> {
+        if self.sink_disabled.load(Ordering::Acquire) {
+            return Ok(());
+        }
         let (reply, rx) = oneshot::channel();
         // A SINGLE absolute deadline covers admission-gate wait + control send
         // + worker processing + reply: every phase consumes from the same
