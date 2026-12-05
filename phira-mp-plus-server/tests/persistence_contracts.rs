@@ -643,8 +643,9 @@ async fn default_retention_cleans_events_and_telemetry_but_keeps_core_tables() {
         .await
         .expect("count core user");
     assert_eq!(core_user, 1, "core user data must survive default retention");
-    let core_playtime: i64 = sqlx::query_scalar("SELECT count(*) FROM playtime WHERE user_id = 9001")
-        .fetch_one(pool)
+    let core_playtime: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM playtime WHERE user_id = 9001")
+            .fetch_one(pool)
         .await
         .expect("count core playtime");
     assert_eq!(core_playtime, 1, "playtime must survive default retention");
