@@ -309,10 +309,10 @@ mod tests {
         );
         router.add("/host-route", tagged_handler("host"));
 
-        assert_eq!(router.remove_plugin("plugin-a"), 2);
+        // plugin-b re-registered the GET slot, so it owns that route now;
+        // only plugin-a's POST slot is revoked.
+        assert_eq!(router.remove_plugin("plugin-a"), 1);
 
-        // plugin-a's method-specific slots are gone, including the one sharing
-        // a path with plugin-b.
         assert_eq!(
             resolve_tag(&router, Method::GET, "/api/shared"),
             Some(json!({"tag": "b-get"}))
