@@ -4,6 +4,16 @@
 
 ## 快速开始
 
+无需克隆仓库，使用发布页脚本：
+
+```sh
+curl -fsSL https://github.com/HyperSynapseNetwork/Phira-mp-plus/releases/latest/download/install.sh -o install.sh
+sudo sh install.sh
+```
+
+从源码仓库运行时，下面的 `./install.sh` 等价。旧版本 Release 尚未附带脚本时，可从
+`https://raw.githubusercontent.com/HyperSynapseNetwork/Phira-mp-plus/main/install.sh` 获取。
+
 ```sh
 # 交互式安装（TTY 下中文引导；非 TTY 自动转为无人值守）
 sudo ./install.sh

@@ -197,7 +197,8 @@ jobs:
             phira-mp-plus-server-linux-musl \
             phira-mp-plus-server-linux-arm64-musl \
             phira-mp-plus-server-windows-x86_64 \
-            phira-plugin-sdk.tar.gz > SHA256SUMS
+            phira-plugin-sdk.tar.gz \
+            install.sh > SHA256SUMS
           # SBOMs are produced per workspace crate; ship and checksum them too.
           for sbom in *.cdx.json; do
             [ -e "$sbom" ] && sha256sum "$sbom" >> SHA256SUMS
@@ -215,6 +216,7 @@ jobs:
             phira-mp-plus-server-linux-arm64-musl
             phira-mp-plus-server-windows-x86_64
             phira-plugin-sdk.tar.gz
+            install.sh
             SHA256SUMS
             *.cdx.json
           prerelease: false
