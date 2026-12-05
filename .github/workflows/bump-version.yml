@@ -75,6 +75,21 @@ jobs:
           python3 scripts/sync-workspace-version.py "${{ steps.version.outputs.version }}"
           python3 scripts/check-versioning.py --write
 
+      - name: 确认版本号未发布
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          TAG="${{ steps.version.outputs.tag }}"
+          if git ls-remote --exit-code --tags origin "refs/tags/$TAG" >/dev/null 2>&1; then
+            echo "::error::tag $TAG already exists; choose a higher version"
+            exit 1
+          fi
+          if gh release view "$TAG" --repo "${GITHUB_REPOSITORY}" >/dev/null 2>&1; then
+            echo "::error::release $TAG already exists; choose a higher version"
+            exit 1
+          fi
+
       - name: 提交并打标签
         run: |
           set -euo pipefail
