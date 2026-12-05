@@ -1,47 +1,80 @@
 # 测试指南
 
-## 运行测试
+本文件只列仓库中实际存在的测试目标与命令。CI 权威配置是 `.github/workflows/build.yml`。
+
+## 本地命令
 
 ```bash
-# 全部测试
-cargo test --workspace --all-features
-
-# 仅单元测试
-cargo test --lib
-
-# 仅集成测试
-cargo test --test admin_command_contracts
-
-# WAL 测试
-cargo test --lib -- wal
+cargo fmt --all -- --check
+cargo check --locked --workspace --all-targets --all-features
+cargo check --locked --workspace --all-targets
+cargo test --locked --workspace --all-features
+cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
+python3 scripts/sync-workspace-version.py --check
+python3 scripts/check-versioning.py --check
+sh install.sh --self-test
 ```
 
-## 测试类型
+`cargo test` 运行各 crate `src/` 内的单元测试和 `phira-mp-plus-server/tests/*.rs` 集成测试。
 
-| 类型 | 位置 | 说明 |
-|------|------|------|
-| 单元测试 | `src/*/tests/` | 模块内部测试 |
-| 集成测试 | `tests/*.rs` | 端到端契约测试 |
-| WAL fuzz | `wal.rs` tests | 损坏/截断/并发 |
-| 状态机 | `room.rs` tests | Room 状态转换 |
-| 故障注入 | `wal.rs` fault_* | 删除/清零/并发 |
-| WASM | `wasm_host.rs` tests | 插件 API 测试 |
+## 集成测试目标
+
+单跑某个目标：
+
+```bash
+cargo test --locked -p phira-mp-plus-server --all-features --test <target>
+```
+
+| target | 内容 |
+|---|---|
+| `admin_command_contracts` | 管理 `_` 命令解码与 `--` 续行 |
+| `auth_concurrency_contracts` | 认证回滚、锁顺序、注册代次；扫描 `src/session.rs` 等源码做结构化断言 |
+| `backup_admin_tests` | `#![cfg(unix)]`；启动 `pmp-admin` 二进制，注入 fake `pg_dump` |
+| `command_surface_contracts` | 命令 audience、数量限制、帮助文本 |
+| `docs_contracts` | README、`docs/`、`server_config.yml`、config-schema 与代码契约 |
+| `persistence_contracts` | PG JSONB/迁移/留存、WAL replay/marker；PG 用例见下文 |
+| `phira_http_contracts` | 扫描 Phira HTTP 客户端源码路径与禁用模式 |
+| `room_state_machine_tests` | 通过 `room_actor/test_harness.rs` 驱动真实 `RoomCommandHandler` |
+| `sse_tests` | `SseHub` 与 `PluginHttpServer` 的 SSE 广播、注册、卸载 |
+| `wasm_api_tests` | `#[cfg(feature = "wit-bindgen")]`；加载 `test-plugin.component.wasm` |
+| `wasm_lifecycle_tests` | 检查 fixture 文件存在；验证 `abi-wit-v3` |
+| `wit_abi_contracts` | 校验 `wit/phira-plugin.wit`、`plugin_abi` 与文档一致性 |
 
 ## WASM fixture
 
-WASM 测试依赖预编译组件。WIT 变更后需重建：
+`wasm_api_tests` 和 `wasm_lifecycle_tests` 读取 `phira-mp-plus-server/tests/test-plugin.component.wasm`。fixture 由 `tests/test-plugin` crate 构建，CI 在测试前执行：
 
 ```bash
-cargo build --package test-wasm-plugin --target wasm32-unknown-unknown
-wasm-tools component new \
-  target/wasm32-unknown-unknown/release/test_wasm_plugin.wasm \
-  -o phira-mp-plus-server/tests/test-plugin.component.wasm
+rustup target add wasm32-unknown-unknown
+make -C phira-mp-plus-server/tests/test-plugin
 ```
 
-## 故障注入测试
+`tests/test-plugin/Makefile` 调用 `cargo build --target wasm32-unknown-unknown --release` 和 `wasm-tools component new`。构建需要 `wasm-tools`；Makefile 注释中列出的安装命令是 `cargo install wasm-tools`。
+
+## PostgreSQL 集成测试
+
+`persistence_contracts` 中需要数据库的用例读取两个环境变量：
+
+- `PM_TEST_DATABASE_URL`：测试库连接 URL。
+- `PM_REQUIRE_PG_TESTS`：设置后，缺少 `PM_TEST_DATABASE_URL` 时 panic；未设置时相关用例直接返回。
+
+CI 的 `db-tests` job 使用 `postgres:16`，执行：
 
 ```bash
-cargo test --lib -- fault_
+PM_TEST_DATABASE_URL=postgres://pmp:pmp@localhost:5432/pmp_test \
+PM_REQUIRE_PG_TESTS=1 \
+cargo test --locked -p phira-mp-plus-server --all-features --test persistence_contracts
 ```
 
-涵盖：WAL 删除、清零、并发 compact+admit、checksum 损坏。
+升级用例 `old_database_with_duplicate_user_visits_upgrades_cleanly` 使用 URL 前缀连接 `postgres` 库、创建临时数据库并在结束时删除，测试账号需要建库权限。
+
+## CI job
+
+| job | 内容 |
+|---|---|
+| `check` | 版本脚本、WASM fixture、`install.sh --self-test`、fmt、check（all-features 与默认 features）、test、clippy |
+| `db-tests` | 真实 PostgreSQL `persistence_contracts` |
+| `check-windows` | `cargo check --target x86_64-pc-windows-msvc` |
+| `license-check` | `cargo about` 生成并比对 `THIRDPARTY_LICENSES` |
+| `deploy-config` | 校验 `docker-compose.yml`、`.dockerignore`、systemd unit |
+| `build` | 仅在 `main` push 执行发布矩阵构建 |
