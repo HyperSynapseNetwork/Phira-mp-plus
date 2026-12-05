@@ -114,7 +114,14 @@ jobs:
       - name: Verify committed third-party licenses
         run: |
           cargo about generate notice.hbs --output-file /tmp/THIRDPARTY_LICENSES
-          diff -u THIRDPARTY_LICENSES /tmp/THIRDPARTY_LICENSES
+          # The workspace version is bumped by auto-patch after each merge; the
+          # regeneration workflow follows it. Ignore only that version line so
+          # PRs are not blocked by the one-commit lag.
+          sed -E 's/^  - phira-mp-plus-server v[0-9][^ ]*$/  - phira-mp-plus-server vX/' \
+            THIRDPARTY_LICENSES > /tmp/committed.txt
+          sed -E 's/^  - phira-mp-plus-server v[0-9][^ ]*$/  - phira-mp-plus-server vX/' \
+            /tmp/THIRDPARTY_LICENSES > /tmp/generated.txt
+          diff -u /tmp/committed.txt /tmp/generated.txt
 
   deploy-config:
     needs: auto-patch
