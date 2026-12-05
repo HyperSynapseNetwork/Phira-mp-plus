@@ -19,6 +19,7 @@ use crate::persistence::PersistenceEvent;
 use crate::plugin::PluginEvent;
 use crate::room::{InternalRoomState, Room, RoomControlSnapshot};
 use crate::round_store::{RoundMeta, RoundStoreBackend};
+use crate::session::User;
 use async_trait::async_trait;
 use phira_mp_common::{Message, PartialRoomData, RoomEvent, RoomId, ServerCommand};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -296,20 +297,31 @@ impl RoomLifecycle for MockRoomLifecycle {
     }
 
     async fn on_user_leave(&self, member: &RoomMember) -> bool {
-        self.players
-            .lock()
-            .expect("mock lifecycle poisoned")
-            .retain(|player| player.id != member.id);
-        self.monitors
-            .lock()
-            .expect("mock lifecycle poisoned")
-            .retain(|monitor| monitor.id != member.id);
-        !member.monitor
-            && self
-                .players
+        // Mirror Room::on_user_leave: remove only the identity's own role
+        // list, and keep the room alive while either identity list is
+        // non-empty (DEC-03). The handler still applies persistent_empty.
+        if member.monitor {
+            self.monitors
                 .lock()
                 .expect("mock lifecycle poisoned")
-                .is_empty()
+                .retain(|monitor| monitor.id != member.id);
+        } else {
+            self.players
+                .lock()
+                .expect("mock lifecycle poisoned")
+                .retain(|player| player.id != member.id);
+        }
+        let players_empty = self
+            .players
+            .lock()
+            .expect("mock lifecycle poisoned")
+            .is_empty();
+        let monitors_empty = self
+            .monitors
+            .lock()
+            .expect("mock lifecycle poisoned")
+            .is_empty();
+        players_empty && monitors_empty
     }
 
     async fn remove_room(&self, _room_id: &RoomId) {
@@ -475,6 +487,29 @@ impl RoomHarness {
                 true,
                 Arc::clone(&self.lifecycle.outbox),
             ));
+    }
+
+    /// Drive the real `AddUser` handler with a live `User` connection. Used to
+    /// cover the DEC-05 first-player host promotion without booting a full
+    /// server/session handshake.
+    pub async fn execute_add_user(
+        &mut self,
+        user: Arc<User>,
+        monitor: bool,
+    ) -> super::RoomCommandResult {
+        let deadline = Instant::now() + Duration::from_secs(30);
+        let cmd = RoomActorCommand::AddUser {
+            room_id: self.actor.room_id.clone(),
+            user_id: user.id,
+            user_name: user.name.clone(),
+            connection: Some(user),
+            monitor,
+            deadline,
+            origin: None,
+            reply: reply_sender(),
+        };
+        let ctx = RoomCommandContext::new(&self.lifecycle, &mut self.actor);
+        RoomCommandHandler::execute_with_actor(ctx, &cmd).await
     }
 
     pub fn is_playing(&self) -> bool {

@@ -196,7 +196,8 @@ pub trait RoomLifecycle: Send + Sync {
     // ── User lifecycle ──────────────────────────────────────────
 
     /// Handle a user leaving the room. Returns `true` if the room should be
-    /// dropped.
+    /// dropped (both players and monitors are gone; callers still apply
+    /// `persistent_empty`).
     async fn on_user_leave(&self, member: &RoomMember) -> bool;
 
     /// Remove the room from the server's room registry.

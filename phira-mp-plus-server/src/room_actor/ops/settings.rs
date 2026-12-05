@@ -205,7 +205,9 @@ impl RoomCommandGateway {
         endpoint: Option<String>,
         persistent_empty: bool,
     ) -> Result<Value, String> {
-        // 空房间保持系统房主（host=-1）：首个加入者不应自动成为房主。
+        // 空房间初始化时保持系统房主（host=-1）；首个加入的普通玩家由
+        // AddUser 按 DEC-05 提升为房主，join_room 在 JoinRoom(Ok) 之后补发
+        // 唯一的 ChangeHost(true)。
         self.set_host(state, room_id, None)
             .await
             .map_err(|e| format!("init_empty_room: set system host failed: {e}"))?;

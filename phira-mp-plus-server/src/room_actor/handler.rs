@@ -472,6 +472,20 @@ fn is_room_monitor(as_: &crate::room_actor::actor::RoomActorState, user_id: i32)
     as_.state.members.monitors.contains(&user_id)
 }
 
+/// DEC-05: a hostless room promotes its first ordinary player to host.
+///
+/// This is the only automatic host assignment. It runs in `AddUser` without
+/// broadcasting anything; the join path observes the new host and defers the
+/// single `ChangeHost(true)` to the post-response compat queue so it can never
+/// arrive before `JoinRoom(Ok)`. Monitors are never eligible.
+fn should_promote_first_player(
+    host_id: Option<i32>,
+    player_count_before_add: usize,
+    monitor: bool,
+) -> bool {
+    !monitor && host_id.is_none() && player_count_before_add == 0
+}
+
 async fn check_all_ready(
     lc: &dyn RoomLifecycle,
     as_: &mut crate::room_actor::actor::RoomActorState,
@@ -1482,14 +1496,22 @@ impl RoomCommandHandler {
                 let as_ = ctx.expect_actor_state();
                 as_.player_data.remove(target_id);
                 as_.display_names.remove(target_id);
-                as_.state.members.users.retain(|id| *id != *target_id);
-                as_.state.members.monitors.retain(|id| *id != *target_id);
+                // Identity-scoped membership removal: the same account id may
+                // be present as a player and as a GameMonitor (`-id`), so a
+                // monitor kick must never delete the player entry (and vice
+                // versa). Use the identity recorded on the removed member.
+                if was_monitor {
+                    as_.state.members.monitors.retain(|id| *id != *target_id);
+                } else {
+                    as_.state.members.users.retain(|id| *id != *target_id);
+                }
                 as_.state.progress_subscribers.remove(target_id);
                 // Host transfer when the kicked user was the host (same
                 // choke-point rule as RemoveUser): hand the host to the next
-                // remaining user, or revert to the system host for an empty
-                // persistent room. Tournament rooms never promote a member; the
-                // orchestrator assigns the next host through SetHost.
+                // remaining player, or revert to the system host when no player
+                // remains (persistent empty room or monitor-only room).
+                // Tournament rooms never promote a member; the orchestrator
+                // assigns the next host through SetHost.
                 let was_host = as_.state.control.host_id == Some(*target_id);
                 if !should_drop && was_host {
                     if should_auto_transfer_host(
@@ -1518,7 +1540,10 @@ impl RoomCommandHandler {
                                 ..Default::default()
                             })
                             .await;
-                        } else if as_.state.control.persistent_empty {
+                        } else {
+                            // No online player remains. A monitor may still keep
+                            // the room alive; the host must not stay pointing at
+                            // an offline user (DEC-05).
                             release_host_to_system(lc, &mut as_.state).await;
                         }
                     } else {
@@ -2259,13 +2284,20 @@ impl RoomCommandHandler {
                     as_.state.members.monitors.push(*user_id);
                 } else {
                     as_.state.members.users.push(*user_id);
-                    // Host is NEVER auto-assigned to the first joiner here.
-                    // Player-created rooms get their host at actor init (from
-                    // `creator_id`); server-created empty rooms and rooms
-                    // explicitly set to the system host (`room host <id> ?`)
-                    // keep `host_id = None` so they report host -1. A joiner
-                    // must never silently take over a system-hosted room, and
-                    // joining an empty room must not make the joiner host.
+                    // DEC-05: the first ordinary player in a hostless room
+                    // (persistent empty room, server-created room, or a room
+                    // whose previous host left) becomes host. This assignment
+                    // is deliberately silent: join_room reads it back through
+                    // `assign_room_host_if_missing(announce=false)` and defers
+                    // the single ChangeHost(true) until after JoinRoom(Ok).
+                    if should_promote_first_player(
+                        as_.state.control.host_id,
+                        current_count,
+                        *monitor,
+                    ) {
+                        as_.state.control.host_id = Some(*user_id);
+                        as_.state.control.system_host = false;
+                    }
                 }
                 // 插件事件是 response-after——成员变更（join）是权威
                 // 状态提交，插件回调绝不阻塞 Actor reply。
@@ -2333,7 +2365,9 @@ impl RoomCommandHandler {
                         }
                         if should_drop {
                             lc.remove_room(&lc.room().id).await;
-                            lc.record_playtime_room_leave(*user_id);
+                            if !was_monitor {
+                                lc.record_playtime_room_leave(*user_id);
+                            }
                             // The room is gone: never run check_all_ready or any
                             // further broadcast against a removed room.
                             return ok(RoomCommandPayload::UserRemoved {
@@ -2347,12 +2381,22 @@ impl RoomCommandHandler {
                         let as_ = ctx.expect_actor_state();
                         as_.player_data.remove(user_id);
                         as_.display_names.remove(user_id);
-                        as_.state.members.users.retain(|id| *id != *user_id);
-                        as_.state.members.monitors.retain(|id| *id != *user_id);
+                        // Identity-scoped removal: the same account id may be a
+                        // player and a GameMonitor (`-id`) at once, so removing
+                        // one role must not erase the other role's membership.
+                        if was_monitor {
+                            as_.state.members.monitors.retain(|id| *id != *user_id);
+                        } else {
+                            as_.state.members.users.retain(|id| *id != *user_id);
+                        }
                         // 用户离开房间 → 停止进度通知。
                         as_.state.progress_subscribers.remove(user_id);
-                        // 离开房间 → 累计在房游玩时长。
-                        lc.record_playtime_room_leave(*user_id);
+                        // 离开房间 → 累计在房游玩时长。Monitors never accrue
+                        // playtime (DEC-04); the join path also skips
+                        // `playtime_room_enter` for them.
+                        if !was_monitor {
+                            lc.record_playtime_room_leave(*user_id);
+                        }
                         // Host transfer on host leave.  This is the single choke
                         // point for ALL removal paths (explicit LeaveRoom, host
                         // disconnect, dangle-grace) — every one funnels through
@@ -2402,10 +2446,12 @@ impl RoomCommandHandler {
                                         ..Default::default()
                                     })
                                     .await;
-                                } else if as_.state.control.persistent_empty {
-                                    // Room became empty but is persistent — revert to
-                                    // the system host (-1) so the room stays joinable
-                                    // as an empty room with host "?".
+                                } else {
+                                    // No online player remains. A monitor may keep
+                                    // the room alive; the host must not stay on an
+                                    // offline user (DEC-05). Persistent empty rooms
+                                    // also keep the system host (-1) so the room
+                                    // stays joinable with host "?".
                                     release_host_to_system(lc, &mut as_.state).await;
                                 }
                             } else {
@@ -2745,6 +2791,23 @@ impl RoomCommandHandler {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn first_ordinary_player_promotes_host_only_in_hostless_empty_room() {
+        assert!(should_promote_first_player(None, 0, false));
+        assert!(
+            !should_promote_first_player(None, 0, true),
+            "a monitor must never become host"
+        );
+        assert!(
+            !should_promote_first_player(Some(7), 0, false),
+            "an existing host must not be replaced by a joiner"
+        );
+        assert!(
+            !should_promote_first_player(None, 1, false),
+            "only the first player in a hostless room is promoted"
+        );
+    }
 
     #[test]
     fn origin_token_stale_pure_predicate() {
