@@ -2,7 +2,7 @@
 
 本文件只列仓库中可核实的事实；细节以源码、Cargo 配置、workflow 与 `docs/` 为准。
 
-## 项目
+## 项目概览
 
 Phira 多人游戏服务端，Rust workspace；见 `README.md`、`Cargo.toml`。包含 TCP 游戏协议、每房间 Actor 状态机、PostgreSQL/WAL 持久化、WIT/WASM 插件、CLI/TUI 与 HTTP/OpenUDS 管理接口。
 
@@ -11,9 +11,9 @@ Phira 多人游戏服务端，Rust workspace；见 `README.md`、`Cargo.toml`。
 | 路径 | 内容 |
 |---|---|
 | `phira-mp-plus-server/` | 主服务 crate；`[features]` 含 `postgres`、`plugin-system`、`wit-bindgen`、`sentry` |
-| `src/main.rs` | 进程入口、信号处理、优雅停机阶段 |
+| `src/main.rs`、`src/bin/pmp-admin.rs` | 服务端入口；`pmp-admin` backup/restore 入口 |
 | `src/server/` | `state.rs`（`PlusServerState`/`ServerHandles`）、`config.rs`、`accept.rs`、`init.rs`、`rooms.rs`、`query.rs`、`events.rs`、`snapshot.rs`、`recovery.rs` |
-| `src/session*.rs` | `session.rs`、`session_auth.rs`、`session_lifecycle.rs`、`session_dispatch.rs`、`session_permissions.rs`、`session_room.rs` |
+| `src/session*.rs` | 会话、认证、生命周期、命令分发、权限、房间命令（`session.rs` 等） |
 | `src/room.rs`、`src/room_actor/` | `Room` 广播总线；per-room mailbox、`RoomCommandGateway`、`RoomActorState`、`test_harness.rs` |
 | `src/persistence/` | `worker.rs`、`wal/`、`high_frequency/`、`queries.rs`、`events.rs`、`rounds.rs`、`users.rs` |
 | `src/db.rs`、`migrations/` | PostgreSQL 连接/迁移；迁移文件按时间戳命名 |
@@ -44,7 +44,7 @@ Crate 依赖：`phira-mp-common` → `phira-mp-macros`；`phira-mp-plus-server` 
 
 `docs/development/architecture.md`、`docs/development/testing.md`、`docs/deployment.md`、`docs/api.md`、`docs/plugin-dev.md`、`docs/versioning.md`、`docs/cli.md`。
 
-## 命令（与 CI 一致）
+## 构建与测试命令
 
 `.github/workflows/build.yml` 的 `check` job：
 
@@ -108,7 +108,7 @@ cargo test --locked -p phira-mp-plus-server --all-features --test persistence_co
 - `db-tests` 使用 `postgres:16` service，数据库 `pmp_test`；`backup_admin_tests` 不需要真实 PostgreSQL。
 - WASM fixture 构建需要 wasm32 target 与 `wasm-tools`（Makefile 注释列出 `cargo install wasm-tools`）。`openuds/` 在 `lib.rs` 中为 `#[cfg(unix)]`。
 
-## 源码中的契约
+## 源码事实索引
 
 - **wire**：`phira-mp-common/src/lib.rs` 的 `PROTOCOL_VERSION: u8 = 1`；同文件定义 packet 编解码与 `HEARTBEAT_*` 常量。
 - **ABI**：`plugin_abi/mod.rs` 只声明 `abi-wit-v3`；`wit/phira-plugin.wit` 的 package/world 为 `phira:plugin` / `phira-plugin-v3`。

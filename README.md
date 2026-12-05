@@ -31,7 +31,7 @@
 **Phira-mp+（PMP）** 是 [phira-mp](https://github.com/HyperSynapseNetwork/phira-mp) 的增强版多人游戏服务端，支持 WASM 插件系统。
 
 > [!WARNING]
-> 本项目使用了**AI**进行开发
+> 本项目使用了**AI**进行开发；根目录 `AGENTS.md` 提供项目结构、真实命令与关键不变量，供编码代理参考。
 
 ### 核心特性
 
