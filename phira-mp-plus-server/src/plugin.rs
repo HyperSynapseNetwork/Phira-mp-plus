@@ -120,10 +120,6 @@ pub struct PluginMeta {
     pub path: String,
     pub state: PluginState,
     pub enabled: bool,
-    /// Maximum concurrent API/event calls for this plugin (0 = use server default).
-    /// Set via capabilities.json: { "max_concurrent_calls": 4 }
-    /// Defaults to 1 (serialized execution).
-    pub max_concurrent_calls: usize,
 }
 
 pub trait PluginHost: Send {
@@ -154,10 +150,13 @@ struct PluginSlotInner {
     instance_id: String,
     /// Current number of in-flight executions.
     inflight: AtomicUsize,
-    /// Maximum concurrent executions (Atomically updatable).
-    max_concurrent: AtomicUsize,
     quarantined: AtomicBool,
 }
+
+/// Plugin API/event calls are serialized behind the host mutex: there is no
+/// per-plugin concurrency setting.  This constant documents (and enforces) the
+/// single execution slot; see `docs/plugin-dev.md`.
+const MAX_CONCURRENT_PLUGIN_CALLS: usize = 1;
 
 type PluginSlot = Arc<PluginSlotInner>;
 
@@ -198,15 +197,8 @@ impl PluginSlotInner {
             meta_cache: StdRwLock::new(meta),
             instance_id,
             inflight: AtomicUsize::new(0),
-            max_concurrent: AtomicUsize::new(1),
             quarantined: AtomicBool::new(false),
         })
-    }
-
-    /// Set the maximum concurrent execution count.
-    /// Used by plugins that request higher concurrency (e.g. PDFP adapter).
-    fn set_max_concurrent(&self, max: usize) {
-        self.max_concurrent.store(max.max(1), Ordering::Release);
     }
 
     fn lock(&self) -> std::sync::LockResult<std::sync::MutexGuard<'_, Box<dyn PluginHost>>> {
@@ -217,7 +209,7 @@ impl PluginSlotInner {
         if self.quarantined.load(Ordering::Acquire) {
             return Err(PluginExecutionWaitError::Quarantined);
         }
-        let max = self.max_concurrent.load(Ordering::Acquire);
+        let max = MAX_CONCURRENT_PLUGIN_CALLS;
         let current = self.inflight.load(Ordering::Acquire);
         if current >= max {
             return Err(PluginExecutionWaitError::Capacity);
@@ -323,7 +315,6 @@ pub mod wasm {
                     path: path.to_string(),
                     state: PluginState::Loaded,
                     enabled: true,
-                    max_concurrent_calls: 1,
                 },
                 services,
                 runtime,
@@ -853,17 +844,6 @@ impl PluginManager {
             }
 
             let slot = PluginSlotInner::new(plugin, instance_id.clone());
-            if meta.max_concurrent_calls > 1 {
-                // Unusual: non-default concurrency. Log it for observability.
-                tracing::info!(
-                    plugin = %meta.info.name,
-                    max_concurrent = meta.max_concurrent_calls,
-                    "plugin requests concurrent execution"
-                );
-            }
-            {
-                slot.set_max_concurrent(meta.max_concurrent_calls);
-            }
             self.wasm_services.register_plugin_runtime(&instance_id);
             self.plugins.write().await.push(slot);
             Ok(meta)
@@ -1010,13 +990,11 @@ impl PluginManager {
             let _execution = call_slot
                 .wait_for_execution_until(execution_deadline)
                 .map_err(|err| format!("{err:?}"))?;
-            // NOTE: The Mutex still serializes API calls even when
-            // max_concurrent_calls > 1. True parallelism requires
-            // PluginHost::call_api(&self) instead of &mut self, or
-            // using RwLock<()> with read-lock for API calls and
-            // write-lock for lifecycle (init/cleanup).
-            // For now, the execution permit prevents admission beyond
-            // max_concurrent_calls, and the Mutex ensures safety.
+            // The host mutex serializes API calls and the execution permit
+            // admits a single in-flight call per plugin (see
+            // MAX_CONCURRENT_PLUGIN_CALLS). True parallelism would require
+            // PluginHost::call_api(&self) instead of &mut self, or an RwLock
+            // with read-locks for API calls and a write-lock for lifecycle.
             call_slot
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())

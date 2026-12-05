@@ -1,8 +1,17 @@
 # Changelog
 
-## Unreleased
+## 1.0.111
 
-## 1.0.82
+### Added
+
+- Release pipeline: `Bump Version` accepts optional multi-line release notes,
+  writes them into the annotated tag, and `Release` uses them as the GitHub
+  release description (falling back to the commit log since the previous tag).
+  Release tags must point at a commit that is an ancestor of `origin/main`.
+- Release quality gate now also runs `cargo fmt --check` and
+  `scripts/check-docs.py`.
+- Docker Compose requires `POSTGRES_PASSWORD` from `.env` (see
+  `.env.example`); no default password is shipped.
 
 ### Security
 
@@ -27,9 +36,11 @@
 - Graceful shutdown budget defaults to 20s; a second SIGINT force-exits.
 - Auto-update finishes through the shared shutdown pipeline and exits with the
   restart code instead of spawning a replacement process.
-- Sentry is initialised before the tracing subscriber and never sends PII by
-  default; the repository no longer ships an upstream DSN.
 - Default welcome copy no longer advertises third-party sites.
+- Plugin documentation no longer advertises `max_concurrent_calls`: plugin
+  calls are serialized per instance and the setting was never parsed.
+- Privacy policy retention wording now matches DEC-08 (core data kept,
+  events/telemetry default to 30 days via `table_retention`).
 
 ### Fixed
 

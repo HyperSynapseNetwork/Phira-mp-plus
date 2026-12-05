@@ -48,7 +48,7 @@ fn plugin_abi_constants_are_locked() {
 }
 
 #[test]
-fn canonical_wit_contains_world_phira_plugin_v2() {
+fn canonical_wit_contains_world_phira_plugin_v3() {
     let wit = read_canonical();
     assert!(
         wit.contains("world phira-plugin-v3"),

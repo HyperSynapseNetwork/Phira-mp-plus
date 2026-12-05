@@ -270,7 +270,6 @@ impl WitPluginComponent {
         Ok(Arc::new(crate::wit_host::WitHostContext {
             state_query,
             extensions: Arc::clone(&services.extensions),
-            room_commands: Arc::clone(&server.room_commands),
             ban_manager: Arc::clone(&server.ban_manager),
             event_bus: Arc::clone(&server.event_bus),
             capabilities,
@@ -883,7 +882,6 @@ mod tests {
         Arc::new(crate::wit_host::WitHostContext {
             state_query,
             extensions: Arc::clone(&extensions),
-            room_commands: Arc::new(crate::room_actor::RoomCommandGateway::new()),
             ban_manager: Arc::new(crate::ban::BanManager::new(extensions)),
             event_bus: Arc::new(crate::event_bus::EventBus::new(1024)),
             capabilities: Arc::new(crate::wasm_host_helpers::default_capabilities()),
