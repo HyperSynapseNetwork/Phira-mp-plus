@@ -238,6 +238,13 @@ pub fn room_id_is_hidden(room_id: &str) -> bool {
     room_id.starts_with('-')
 }
 
+/// DEC-03: online monitors keep a room alive. The room may only be dropped
+/// after both the player and monitor registries are empty (the caller still
+/// applies `persistent_empty`).
+fn room_should_drop(players_empty: bool, monitors_empty: bool) -> bool {
+    players_empty && monitors_empty
+}
+
 impl Room {
     pub fn new(
         id: RoomId,
@@ -539,8 +546,15 @@ impl Room {
 
     // ── User leave / cleanup ─────────────────────────────────────────
 
-    /// Handle a user leaving the room. Removes them from users/monitors lists,
-    /// cleans up any cached data, and returns `true` if the room should be dropped.
+    /// Handle a user leaving the room. Removes them from users/monitors lists
+    /// (only the identity they hold — a monitor removal never removes a player
+    /// with the same account id and vice versa) and returns `true` when the
+    /// room should be dropped.
+    ///
+    /// A room is dropped only when **both** the player and monitor lists are
+    /// empty and the room is not `persistent_empty` (DEC-03). Online monitors
+    /// therefore keep an otherwise empty room alive; a monitor leaving an
+    /// already-empty room triggers the same cleanup as the last player leaving.
     #[must_use]
     pub async fn on_user_leave(&self, user: &super::session::User) -> bool {
         let is_monitor = user.monitor.load(Ordering::Relaxed);
@@ -568,23 +582,22 @@ impl Room {
                 .is_some_and(|current| !std::ptr::eq(Arc::as_ptr(&current), user))
         });
 
-        if is_monitor {
-            self.has_active_monitors().await;
+        let players_empty = self.users().await.is_empty();
+        let monitors_empty = self.monitors().await.is_empty();
+        if !room_should_drop(players_empty, monitors_empty) {
+            // Host reassignment (player leaves) is handled by the caller (actor
+            // handler or force_move path) through the RoomCommandGateway.
             return false;
         }
 
-        let users = self.users().await;
-        if users.is_empty() {
-            // Room is empty — let the caller decide whether to drop or preserve.
-            // The caller (session_room, force_move, or actor handler) checks
-            // the persistent_empty flag and removes the room from the global map.
-            info!("room users all disconnected");
-            return true;
+        // Room is empty — let the caller apply the persistent_empty flag before
+        // removing it from the global map. We also check it here so any future
+        // caller that forgets the flag cannot delete a persistent room.
+        if self.control_snapshot().persistent_empty {
+            return false;
         }
-
-        // Host reassignment is handled by the caller (actor handler or
-        // force_move path) through the RoomCommandGateway.
-        false
+        info!("room users all disconnected");
+        true
     }
 }
 
@@ -592,6 +605,17 @@ impl Room {
 mod tests {
     use super::*;
     use phira_mp_common::{Message, ServerCommand};
+
+    #[test]
+    fn room_drops_only_when_players_and_monitors_are_gone() {
+        assert!(room_should_drop(true, true));
+        assert!(
+            !room_should_drop(true, false),
+            "an online monitor must keep an otherwise empty room alive"
+        );
+        assert!(!room_should_drop(false, true));
+        assert!(!room_should_drop(false, false));
+    }
 
     #[test]
     fn default_snapshot_fallback() {

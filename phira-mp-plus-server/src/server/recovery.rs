@@ -30,6 +30,7 @@ use std::sync::Arc;
 use crate::db::DbManager;
 use crate::room_actor::RoomSnapshot;
 use anyhow::Result;
+use phira_mp_common::RoomId;
 use tracing::{error, info, warn};
 
 use super::state::PlusServerState;
@@ -60,6 +61,15 @@ impl std::fmt::Display for RecoveryStage {
 /// Log entry into a recovery stage.
 fn log_stage(stage: &RecoveryStage) {
     info!("startup recovery: stage = {stage}");
+}
+
+/// DEC-05: a restored host must still be a current online room member.
+/// Startup recovery recreates empty rooms before any client joins, so the
+/// snapshot host is normally offline and the room must fall back to the system
+/// host (`-1`); the first ordinary player then becomes host through the normal
+/// `AddUser` path. Kept pure so the decision is unit-testable.
+fn restored_room_host(host: Option<i32>, online: bool, room_member: bool) -> Option<i32> {
+    host.filter(|_| online && room_member)
 }
 
 /// Run all startup recovery steps.
@@ -345,20 +355,49 @@ async fn restore_persistent_rooms(state: &Arc<PlusServerState>, db: &DbManager) 
                                     );
                                 }
                             }
-                            // Apply host state.  The host_id is the owning
-                            // user; after a restart that user may not be online
-                            // yet, but when they reconnect the room actor hands
-                            // them host rights.  Keeping the stored host is
-                            // correct — it prevents a transient visitor from
-                            // becoming host while the owner is away.
+                            // Apply host state. DEC-05: the host must be a
+                            // current online room member. Startup recreation
+                            // happens before any client joins, so a persisted
+                            // host is offline and must NOT be restored — the
+                            // room falls back to the system host (-1) and the
+                            // first ordinary player becomes host after joining.
+                            // Keeping an offline host would also make SetHost<Some>
+                            // fail its room-membership check.
                             if let Some(host_id) = snapshot.host {
+                                let host_online = state.users.read().await.contains_key(&host_id);
+                                let host_is_room_member = {
+                                    let room = match RoomId::try_from(room_id.clone()) {
+                                        Ok(rid) => {
+                                            let rooms = state.rooms.read().await;
+                                            rooms.get(&rid).map(Arc::clone)
+                                        }
+                                        Err(_) => None,
+                                    };
+                                    match room {
+                                        Some(room) => {
+                                            room.users().await.iter().any(|user| user.id == host_id)
+                                        }
+                                        None => false,
+                                    }
+                                };
+                                let recovered_host = restored_room_host(
+                                    Some(host_id),
+                                    host_online,
+                                    host_is_room_member,
+                                );
                                 if let Err(e) = state
                                     .room_commands
-                                    .set_host(state, room_id, Some(host_id))
+                                    .set_host(state, room_id, recovered_host)
                                     .await
                                 {
                                     warn!(
                                         "startup recovery: failed to set host for room {room_id}: {e}"
+                                    );
+                                } else if recovered_host.is_none() {
+                                    info!(
+                                        "startup recovery: host {host_id} for room {room_id} \
+                                         is offline or not a room member; keeping the system \
+                                         host (-1)"
                                     );
                                 }
                             }
@@ -990,5 +1029,25 @@ fn reconstruct_event(
                 payload: Arc::new(payload),
             })
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::restored_room_host;
+
+    #[test]
+    fn offline_or_non_member_host_is_not_restored() {
+        // DEC-05: restarting must never restore a host that is not currently
+        // online inside the room; the room falls back to the system host.
+        assert_eq!(restored_room_host(Some(7), false, true), None);
+        assert_eq!(restored_room_host(Some(7), true, false), None);
+        assert_eq!(restored_room_host(Some(7), false, false), None);
+        assert_eq!(
+            restored_room_host(Some(7), true, true),
+            Some(7),
+            "an online room member may keep the persisted host"
+        );
+        assert_eq!(restored_room_host(None, true, true), None);
     }
 }

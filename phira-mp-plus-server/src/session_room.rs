@@ -767,11 +767,13 @@ pub async fn join_room(
     // point must remove the actor membership and registry entry.
     join_guard.disarm();
 
-    // The actor AddUser promotes the first non-monitor joiner to host
-    // WITHOUT broadcasting ChangeHost(true). Run this only after the
+    // The actor AddUser promotes the first ordinary player in a hostless room
+    // to host WITHOUT broadcasting ChangeHost(true). Run this only after the
     // user.room slot commit: a failed commit must not leave a host behind.
-    // Cancellation from here on leaves the user joined (the guard is disarmed)
-    // and a later join/assign can still promote a host.
+    // `became_host` is true when AddUser promoted this user; the single
+    // ChangeHost(true) is deferred to the post-response queue so it cannot
+    // arrive before JoinRoom(Ok). Cancellation from here on leaves the user
+    // joined (the guard is disarmed) and a later join can still promote a host.
     let became_host = user
         .server
         .assign_room_host_if_missing(&room, &user, monitor, false)
