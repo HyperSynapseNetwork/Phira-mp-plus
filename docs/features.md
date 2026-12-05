@@ -116,8 +116,8 @@
 ## 六、HTTP / SSE / WebSocket（`plugin_http.rs`）
 
 监听 `http_port`（默认 12347）；可选 `trusted_forwarded_http_port`
-- **GET /health/live**：存活探针
-- **GET /health/ready**：就绪探针（supervisor degraded → 503）
+- **GET /health/live**：进程存活探针；不访问 PostgreSQL、WAL 或持久化 worker
+- **GET /health/ready**：就绪探针；supervisor degraded、优雅停机、WAL/持久化 worker 降级（重放未完成、WAL degraded/fatal、ACK 积压超阈值）、PostgreSQL 不可用 → 503；PostgreSQL 探针结果缓存 1s
 - **GET /api/events**：SSE 主事件流（15s keep-alive；ready + 房间事件）
 - **GET /api/ws**：WebSocket（二进制帧承载 SseEvent）
 - **ANY /{path} catch-all**：插件动态注册路由（路径参数、JSON body 转发）
