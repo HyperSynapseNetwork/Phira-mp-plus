@@ -32,7 +32,7 @@ crate-type = ["cdylib"]
 [dependencies]
 phira-plugin-sdk = { path = "../phira-plugin-sdk" }
 serde_json = "1.0"
-wit-bindgen = "0.58"
+wit-bindgen = "0.57"
 
 [features]
 default = ["wit-bindgen"]
@@ -123,8 +123,6 @@ cp target/wasm32-unknown-unknown/release/my_plugin.component.wasm \
 允许值为 `state.read`、`send`、`ext`、`config`、`file.read`、`file.write`、`plugin.call`、`plugin.register`、`http`、`room.manage`、`admin`、`crypto`、`timer`、`tcp`、`room-state`、`handler`。未知值会拒绝加载。`room.manage`、`admin` 和 `http` 等能力必须显式授予；不要用可变的插件显示名称作为授权身份。
 
 缺少 sidecar 时仅获得 `state.read`、`send`、`ext`、`config`、`timer`、`room-state`；其余能力必须显式授予。插件应提交最小 capability 清单，不要依赖默认集合。
-
->TODO:支持第一次安装任意插件时通过CLI审批其申请的权限
 
 ## 资源与超时语义
 
@@ -249,7 +247,7 @@ ABI：`abi-wit-v3`。插件使用 WIT 接口与宿主通信。定义文件：`wi
 | `on-event` | `func(event: plugin-event) -> result<bool, string>` | 事件处理 |
 | `on-api` | `func(method: string, args: list<json-value>) -> api-result` | API 调用入口 |
 
-### 宿主导入（15 个接口，72 个函数）
+### 宿主导入（16 个接口，72 个宿主函数）
 
 #### phira-host
 
@@ -326,7 +324,7 @@ cp my_plugin.component.wasm plugins/
 cp my_plugin.capabilities.json plugins/
 ```
 
-热加载：`plugin reload my_plugin`
+热加载：`plugin reload`
 
 ### 插件配置
 
@@ -354,7 +352,7 @@ plugin list                    # 列出所有插件
 plugin info <name>             # 查看插件详情
 plugin enable <name>           # 启用
 plugin disable <name>          # 禁用
-plugin reload <name>           # 热重载
+plugin reload                  # 重载全部插件
 plugin remove <name>           # 卸载并删除插件文件与扩展数据
 plugin remove <name> -y        # 跳过交互确认
 ```

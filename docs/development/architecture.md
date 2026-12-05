@@ -27,7 +27,7 @@ Client → Session Actor → Room Actor Mailbox → Room State
 | 组件 | Actor 化程度 |
 |------|-------------|
 | Session | Mailbox 化，命令路径单写者 |
-| Room 控制面 | Mailbox 化（16 个命令） |
+| Room 控制面 | Mailbox 化 |
 | Room 数据面 | 经 Room Actor mailbox 串行化，状态字段由状态锁保护 |
 | Supervisor | 关键任务注册与健康跟踪 |
 

@@ -221,186 +221,40 @@ phira-mp-plus-server [OPTIONS]
   -c, --config <FILE>        YAML 配置文件路径 [默认: "server_config.yml"]
   -h, --help                 显示帮助
   -V, --version              显示版本
-
-空载模式仅改变非关键后台活动的调度偏好，不会暂停权威持久化或可靠插件事件。更多配置项见 [docs/deployment.md](docs/deployment.md)。
 ```
+
+更多配置项见 [docs/deployment.md](docs/deployment.md)。
 
 ## 项目结构
 
-<details>
-<summary>完整项目结构（点击展开）</summary>
-
 ```
 Phira-mp-plus/
-│
-├── Cargo.toml                       # 工作区根 (workspace)
-├── Cargo.lock
-├── LICENSE                          # Apache-2.0
-├── README.md
-├── server_config.yml                # YAML 配置文件
-├── wit/                             # WIT 接口定义
-│   └── phira-plugin.wit             #   Plugin ABI v3 WIT (16 interfaces)
-│
-├── scripts/
-│   └── docgen.sh                    #   WIT → Markdown 文档生成脚本
-│
-├── data/                            # 运行时数据目录
-│   ├── extensions.json              #   插件扩展数据
-│   └── plugins/                     #   插件私有数据
-├── log/                             # 运行日志（每小时轮转）
-│
-├── docs/                            # 文档
-│   ├── features.md                  #   功能总览（相对 Phira-mp 新增 + 兼容矩阵）
-│   ├── deployment.md                #   部署/配置/运维
-│   ├── api.md                       #   对外 API（HTTP/SSE/WS + 插件 API + 能力表 + OpenUDS）
-│   ├── cli.md                       #   CLI 命令参考
-│   ├── plugin-dev.md                #   插件开发指南
-│   ├── operations/
-│   │   └── config-schema.json       #   配置 JSON Schema
-│   └── development/                 #   开发文档
-│
-├── phira-mp-plus-server/            # 服务端核心 (crate)
-│   ├── Cargo.toml
-│   ├── locales/                     #   Fluent i18n (en/zh-CN/zh-TW)
+├── Cargo.toml / Cargo.lock          # 工作区根
+├── server_config.yml                # 默认配置示例
+├── install.sh                       # 一键安装/升级/回滚/卸载
+├── versioning.json                  # 六轴版本
+├── wit/phira-plugin.wit             # Plugin ABI v3（16 接口）
+├── scripts/                         # check-*.py、docgen.sh、ci-monitor.sh
+├── docs/                            # 部署、CLI、API、插件开发与开发文档
+├── phira-mp-plus-server/
+│   ├── locales/                     # Fluent（en-US/zh-CN/zh-TW）
+│   ├── migrations/                  # 追加式 SQL 迁移
+│   ├── tests/                       # 集成与契约测试
 │   └── src/
-│       ├── main.rs                  #   进程入口 & 生命周期
-│       ├── lib.rs                   #   模块导出
-│       ├── bin/
-│       │   └── pmp-admin.rs         #   独立管理工具 (backup/restore)
-│       ├── server/                  #   Server 模块 (11 子模块)
-│       │   ├── mod.rs               #    模块声明 + re-export
-│       │   ├── state.rs             #    PlusServerState/PlusServer 结构
-│       │   ├── init.rs              #    PlusServer::new 初始化
-│       │   ├── accept.rs            #    TCP 监听 accept 循环
-│       │   ├── config.rs            #    PlusConfig / LiveConfig / RuntimeConfig
-│       │   ├── events.rs            #    事件订阅/发布
-│       │   ├── query.rs             #    ServerStateQuery dispatch
-│       │   ├── snapshot.rs          #    RoomSnapshot / build_snapshot
-│       │   ├── rooms.rs             #    房间管理方法
-│       │   ├── recovery.rs          #    启动状态恢复
-│       │   ├── proxy_protocol.rs    #    PROXY protocol 支持
-│       │   ├── disconnect.rs        #    disconnect_banned_user
-│       ├── benchmark/               #   Benchmark 模块
-│       │   ├── mod.rs               #    模块入口
-│       │   ├── mode.rs              #    模式与参数（fixed/ramp）
-│       │   ├── sandbox.rs           #    独立内存状态/配额与清理
-│       │   ├── harness.rs           #    沙箱内负载生成器
-│       │   ├── sampler.rs           #    进程内 CPU/RAM 采样
-│       │   ├── environment.rs       #    环境检测
-│       │   └── report.rs            #    报告生成与格式化
-│       ├── cli.rs                   #   CLI 生命周期、输入循环
-│       ├── cli/dispatch.rs          #   顶层命令路由
-│       ├── cli/commands/            #   命令模块
-│       │   ├── admin.rs             #   admin-id / ban / extension
-│       │   ├── benchmark.rs         #   benchmark run (fixed/ramp)
-│       │   ├── broadcast.rs         #   消息广播
-│       │   ├── plugin.rs            #   WASM 插件管理
-│       │   ├── room.rs              #   房间管理
-│       │   └── runtime/             #   runtime 诊断子命令
-│       ├── cli_tui.rs               #   TUI 终端 (ratatui + crossterm)
-│       ├── command_registry.rs      #   命令注册表
-│       ├── session.rs               #   会话生命周期
-│       ├── session_auth.rs          #   会话认证
-│       ├── session_dispatch.rs      #   命令分发
-│       ├── session_permissions.rs   #   会话权限
-│       ├── session_room.rs          #   房间协议
-│       ├── session_telemetry.rs     #   遥测处理 (Touch/Judge → HighFrequencyWriter)
-│       ├── session_actor.rs         #   Session Actor mailbox
-│       ├── supervisor_actor.rs      #   后台任务注册、退出检测与有序关闭
-│       ├── room.rs                  #   房间广播接口 (Actor 已独占 members/monitors/live 状态)
-│       ├── backup.rs                #   备份与恢复 (仅 pmp-admin binary)
-│       ├── crypto.rs                #   HMAC 签名 (sha2)
-│       ├── plugin_tcp/              #   插件原始 TCP Actor
-│       ├── play_history.rs          #   游玩历史
-│       ├── room_actor/              #   Room Actor 命令网关
-│       │   ├── mod.rs               #    RoomCommandGateway
-│       │   ├── actor.rs             #    RoomActorState / RoomSnapshot
-│       │   ├── mailbox.rs           #    per-room mailbox
-│       │   ├── command.rs           #    RoomActorCommand 枚举
-│       │   ├── handler.rs           #    命令执行
-│       │   ├── context.rs           #    命令上下文
-│       │   ├── result.rs            #    命令结果
-│       │   ├── audit.rs             #    审计日志
-│       │   └── ops/                 #    操作
-│       │       ├── mod.rs
-│       │       ├── control.rs       #      SetLock/SetCycle/SetHidden
-│       │       ├── membership.rs    #      AddUser/RemoveUser
-│       │       ├── session.rs       #      Chat/Create/Join/Leave
-│       │       ├── settings.rs      #      SetHost/SetChart/SetEndpoint
-│       │       └── telemetry.rs     #      AddTouches/AddJudges/SetDisplayName
-│       ├── persistence/             #   持久化管道
-│       │   ├── mod.rs               #   模块入口
-│       │   ├── pipeline.rs          #   写入管道分发
-│       │   ├── wal/                 #   Write-Ahead Log (A 类事件)
-│       │   ├── high_frequency/      #   高频写入 (Touch/Judge, 绕过 WAL, PostgreSQL COPY)
-│       │   ├── worker.rs            #   PersistenceWorker 主循环
-│       │   ├── stats.rs             #   写入统计 (含 per-type 细分)
-│       │   ├── message.rs           #   PersistenceEvent 枚举
-│       │   ├── telemetry.rs         #   批量 INSERT
-│       │   ├── rounds.rs            #   Round 持久化
-│       │   ├── admin.rs             #   管理员数据
-│       │   ├── benchmark.rs         #   Benchmark 报告持久化
-│       │   ├── diagnostics.rs       #   队列健康诊断
-│       │   ├── events.rs            #   事件持久化
-│       │   ├── queries.rs           #   查询方法
-│       │   ├── schema.rs            #   Schema 常量
-│       │   └── users.rs             #   用户数据持久化
-│       ├── proxy_protocol.rs        #   可信代理支持
-│       ├── round_store.rs           #   轮次数据存储
-│       ├── internal_hooks.rs        #   内部静态注册
-│       ├── plugin.rs                #   插件管理器
-│       ├── plugin_abi/              #   Plugin ABI 边界
-│       │   ├── mod.rs               #    导出 / wit_abi bindgen
-│       │   └── plan.rs              #    ABI 版本常量（稳定）
-│       ├── plugin_http/             #   HTTP 动态路由
-│       │   ├── router.rs            #    DynamicRouter
-│       │   ├── sse.rs               #    SseHub / EventStream
-│       │   └── websocket.rs         #    WebSocket handler
-│       ├── wasm_host.rs             #   WASM 运行时
-│       ├── wasm_host_helpers.rs     #   capability/config helpers
-│       ├── wit_host/                #   WIT host trait 实现
-│       ├── extensions.rs            #   扩展 KV 存储
-│       ├── ban.rs                   #   封禁系统
-│       ├── phira_client.rs          #   Phira HTTP RetryClient
-│       ├── rate_limiter.rs          #   速率限制
-│       ├── event_bus.rs             #   EventBus (MpEvent 广播)
-│       ├── runtime_diagnostics.rs   #   Runtime 诊断常量
-│       ├── benchmark/               #   基准测试模块（沙箱/负载生成器/采样/报告）
-│       ├── db.rs                    #   PostgreSQL 持久化 (DbManager)
-│       ├── error.rs                 #   错误类型
-│       ├── l10n.rs                  #   Fluent i18n
-│       ├── logging.rs               #   tracing 配置
-│       └── terminal.rs              #   终端检测
-│   └── tests/                       # 集成 & 合约测试
-│       ├── admin_command_contracts.rs
-│       ├── command_surface_contracts.rs
-│       ├── docs_contracts.rs
-│       ├── persistence_contracts.rs
-│       ├── phira_http_contracts.rs
-│       ├── room_state_machine_tests.rs
-│       ├── wit_abi_contracts.rs      #   16 接口 conformance (Phase 5)
-│       ├── wasm_lifecycle_tests.rs
-│       ├── wasm_api_tests.rs
-│       ├── sse_tests.rs
-│       ├── test-plugin.component.wasm
-│       └── test-plugin/
-│           ├── Cargo.toml, Makefile
-│           └── src/lib.rs
-│
-├── phira-mp-plus-server-api/        # 共享类型 crate
-│   └── src/lib.rs                   #   PluginEvent / HttpHandle / ServerStateQuery
-│
-├── phira-plugin-sdk/                # WASM 插件 SDK
-│   ├── Cargo.toml
-│   └── src/lib.rs                   #   wit_bindgen! 宏
-│
-├── phira-mp/                        # 上游 phira-mp 协议层
-│   ├── phira-mp-common/             #   网络协议
-│   │   └── src/                     #   ClientCommand / ServerCommand / Stream 帧协议
-│   └── phira-mp-macros/             #   #[derive(BinaryData)] 过程宏
+│       ├── main.rs                  # 进程入口与生命周期
+│       ├── server/                  # accept/config/init/rooms/query/state…
+│       ├── room_actor/              # 每房间 mailbox、命令与 handler
+│       ├── session*.rs              # 会话认证/分发/重连
+│       ├── cli/                     # CLI 命令与 specs
+│       ├── persistence/             # WAL、高频写入、worker、查询
+│       ├── plugin*.rs / wit_host/   # WASM 插件宿主与 WIT host
+│       ├── openuds/                 # Unix Domain Socket 管理 API（仅 Unix）
+│       ├── benchmark/               # 进程内沙箱压测
+│       └── db.rs / extensions.rs / ban.rs / logging.rs / l10n.rs
+├── phira-mp-plus-server-api/        # 公共类型 crate
+├── phira-plugin-sdk/                # 插件 SDK（wit_bindgen! 宏）
+└── phira-mp/                        # 上游协议层（phira-mp-common/macros）
 ```
-
-</details>
 
 ## 终端兼容性
 

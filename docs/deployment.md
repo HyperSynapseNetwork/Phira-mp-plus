@@ -168,6 +168,7 @@ wasm_runtime:
   max_event_concurrency: 8
   event_queue_capacity: 2048
   call_timeout_ms: 2000
+  init_timeout_ms: 10000
 ```
 
 ### 配置项说明
@@ -178,13 +179,13 @@ wasm_runtime:
 | `http_port` | `u16` | `12347` | PMP HTTP/SSE/WebSocket 端口 |
 | `cors_allow_origins` | `Vec<String>` | `[]` | 允许跨域调用 HTTP API 的浏览器 Origin（如 `https://hns.example`）；默认同源 only。 |
 | `http_bind_address` | `String` | `127.0.0.1` | HTTP/SSE/WebSocket 监听地址。默认仅本机；直接对外需显式改为 `0.0.0.0` 或具体网卡地址。 |
-| `monitors` | `Vec<i32>` | `[2]` | Phira 用户 ID 白名单，允许用 room monitor 协议旁观的用户。 |
+| `monitors` | `Vec<i32>` | `[]` | Phira 用户 ID 白名单，允许用 room monitor 协议旁观的用户。 |
 | `phira_api_endpoint` | `String` | `https://phira.5wyxi.com` | 全局 Phira API 地址。认证默认访问它；房间未配置覆盖时，查谱面、查成绩也访问它。 |
 | `plugins_dir` | `String` | `plugins` | WASM 插件目录。服务端启动时会自动创建。 |
 | `extensions_file` | `String?` | `data/extensions.json` | 扩展数据持久化 JSON 路径。 |
 | `cli_enabled` | `bool` | `true` | 是否启用交互式 TUI/CLI 管理控制台。`--no-cli` 会覆盖为 false。 |
 | `chat_enabled` | `bool` | `true` | 是否允许聊天；可通过 `config reload` 热更新。 |
-| `max_rooms` | `usize?` | 不限制 | 最大房间数。达到上限后会拒绝继续创建房间。 |
+| `max_rooms` | `usize?` | 不限制 | 最大房间数。达到上限后会拒绝继续创建房间；`production` profile 必须设为正整数。 |
 | `max_users_per_room` | `usize?` | 不限制 | 每个房间最大玩家数；设置时必须大于 0 且不超过 `max_sessions`。 |
 | `chat_history_limit` | `usize` | `50` | 每房间内存保留的最近聊天消息条数（新人加入时回放；0 = 不缓存）。 |
 | `max_sessions` | `usize` | `4096` | 在线/已注册会话硬上限；容量名额从认证前预留到 Session 生命周期结束。 |
@@ -195,7 +196,6 @@ wasm_runtime:
 | `connection_rate_window` | `u32` | `10` | 连接限速窗口，单位秒。 |
 | `database_url` | `String` | 无（必填） | PostgreSQL 连接串，格式 `postgres://user:password@host:port/dbname`。空串/未设置启动失败，也可通过 `PM_DATABASE_URL` 提供；数据库需预先创建（PMP 只执行迁移，不会建库）。 |
 | `table_retention` | `map` | `{}` | 每表保留策略：`{ days?: u32, max_rows?: u64, time_col?: string }`；仅支持内置 PMP 表白名单，未配置的表不清理；清理按 `(time_col, 主键)` 分批执行。旧的全局 retention_days / table_row_caps 配置已移除，未知字段会被忽略。 |
-| `table_retention.mp_touches` / `table_retention.mp_judges` | `map` | 未设置 | 高频遥测单独配置；未配置时不清理。 |
 | `runtime` | `object` | 见下文 | 持久化内部策略。用于配置 PersistenceWorker。 |
 | `idle` | `object` | 见下文 | 空载调度提示。不得暂停或丢弃权威持久化与可靠插件事件；只允许降低非关键后台活动。 |
 | `sentry_dsn` | `String?` | 未设置 | Sentry 错误监控 DSN。设置有效的 Sentry DSN 可启用自动错误和 Panic 捕获，留空或省略则不启用。 |
@@ -263,6 +263,7 @@ auto_update:
 | `max_event_concurrency` | `8` | 单个有序事件内并行执行的插件数量上限；事件之间仍按队列顺序处理。 |
 | `event_queue_capacity` | `2048` | 可靠低/中频插件事件队列容量。 |
 | `call_timeout_ms` | `2000` | init/event/API 的墙钟期限。fuel 约束 guest CPU，但进程内宿主阻塞调用不能获得 OS 级强杀保证。 |
+| `init_timeout_ms` | `10000` | 插件 init（WASM 加载与初始化）的一次性墙钟期限。 |
 
 插件 capability 从同目录 sidecar `<plugin>.capabilities.json` 读取。缺失时只授予非特权默认能力；未知 capability 会拒绝加载。
 
@@ -296,12 +297,9 @@ PMP 需要 PostgreSQL，`database_url` 必填（也可通过 `PM_DATABASE_URL` �
 
 所有会变化的数据都会记录修改时间，并尽量使用全局 `sequence` 保留事件/快照/结算的写入顺序，方便外部面板或插件增量读取。
 
-Touches/Judges 在 PG 中采用“双层结构”：
+Touches/Judges 在 PG 中按 `round_uuid + player_id` 聚合到 `mp_round_player_data`：`touches`/`judges` 为聚合数据，`touch_batches`/`judge_batches` 为嵌套原始批（含 `seq`、`count`、`first_game_time`、`last_game_time`、`payload`），`round.data` 可一次读回完整数据。可观测性遥测另存 `mp_runtime_telemetry_batches` / `mp_runtime_telemetry_items`。
 
-- `mp_round_touch_batches` / `mp_round_judge_batches`：追加式明细批次表，是高频遥测的主要持久化结构；每批都有全局 `sequence`、`created_at`、`count`、`first_game_time`、`last_game_time` 和 JSONB 数据，适合外部面板增量同步。
-- `mp_round_player_data`：按 `round_uuid + player_id` 聚合的持久化快照，用于 `round.data` 一次性读回完整 Touches/Judges。
-
-保留时间由 `table_retention` 按表配置（`days` 或 `max_rows`）。Touches/Judges 属于高频遥测，可单独设置更短的窗口。
+保留时间由 `table_retention` 按表配置（`days` 或 `max_rows`）。Touches/Judges 明细与其他表一样按表名配置窗口。
 
 ```yaml
 database_url: "postgres://user:password@localhost:5432/phira_mp_plus"
@@ -360,7 +358,6 @@ persist.judges          # 参数：since_sequence?, limit?, round_uuid?, player_
 
 ```bash
 room set <房间ID> phira_api_endpoint https://phira.example.com
-room set <房间ID> endpoint https://phira.example.com
 room set <房间ID> phira_api_endpoint default
 ```
 
@@ -638,11 +635,11 @@ pmp-admin backup create /tmp/pre-upgrade-backup
 
 # 2. 替换二进制
 cp phira-mp-plus-server /usr/local/bin/
-systemctl restart pmp
+systemctl restart phira-mp-plus
 
 # 3. 验证
-systemctl status pmp
-journalctl -u pmp -n 50
+systemctl status phira-mp-plus
+journalctl -u phira-mp-plus -n 50
 ```
 
 #### 回滚步骤
@@ -650,7 +647,7 @@ journalctl -u pmp -n 50
 ```bash
 # 1. 恢复旧二进制
 cp phira-mp-plus-server.bak /usr/local/bin/
-systemctl restart pmp
+systemctl restart phira-mp-plus
 
 # 2. 如需恢复数据
 手动将备份解压回目标目录后重启 PMP（pmp-admin 提供 `backup create` / `backup verify` 与 `restore --dry-run`）
@@ -674,7 +671,7 @@ systemctl restart pmp
 
 #### 关键资源
 
-- **数据库连接池**：默认 20 连接，高并发下需增加
+- **数据库连接池**：默认 10 连接，高并发下需增加
 - **插件内存**：每个插件上限 64 MB，10 个插件用满可能 640 MB
 - **文件数**：`data/` + `plugins/` + WAL 文件，通常 < 1000
 
@@ -690,12 +687,12 @@ systemctl restart pmp
 ss -tlnp | grep 12346
 
 # 查看日志
-journalctl -u pmp -n 100 --no-pager
+journalctl -u phira-mp-plus -n 100 --no-pager
 ```
 
 #### 玩家无法连接
 
-1. `systemctl status pmp` 确认服务器运行
+1. `systemctl status phira-mp-plus` 确认服务器运行
 2. 在服务器交互式控制台执行 `rooms` 查看房间列表
 3. 检查防火墙端口
 4. 检查认证服务可用性
@@ -712,7 +709,7 @@ journalctl -u pmp -n 100 --no-pager
 plugin list          # 查看插件状态
 plugin info <name>   # 查看详情和错误
 plugin disable <name> # 临时禁用
-plugin reload <name>  # 热重载
+plugin reload         # 重载全部插件
 ```
 
 ### 事故处理
@@ -724,7 +721,7 @@ plugin reload <name>  # 热重载
 **处理**：
 1. 检查 PostgreSQL 状态：`systemctl status postgresql`
 2. 数据库恢复后 PMP 自动重试并恢复
-3. 如自动恢复失败：`systemctl restart pmp`
+3. 如自动恢复失败：`systemctl restart phira-mp-plus`
 
 #### 2. WAL 损坏
 

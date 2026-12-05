@@ -26,12 +26,12 @@
 
 | Command | Description |
 |---------|-------------|
-| `room list` | List active rooms |
+| `rooms` | List active rooms |
 | `room info <id>` | Show room details |
 | `room close <id>` | Force-close a room |
 | `room kick <id> <user>` | Kick user from room |
-| `room lock <id>` | Lock/unlock room |
-| `room cycle <id>` | Toggle auto-cycle |
+| `room set <id> lock <true\|false>` | Lock/unlock room |
+| `room set <id> cycle <true\|false>` | Toggle auto-cycle |
 
 ### Plugin Management
 
@@ -41,7 +41,7 @@
 | `plugin info <name>` | Show plugin metadata |
 | `plugin enable <name>` | Enable a disabled plugin |
 | `plugin disable <name>` | Disable a plugin |
-| `plugin reload [name]` | Reload all or specific plugin |
+| `plugin reload` | Reload all plugins |
 | `plugin remove <name>` | Delete plugin files + extension data (prompts on a TTY) |
 | `plugin remove <name> -y` | Same, without prompting (OpenUDS/automation) |
 
