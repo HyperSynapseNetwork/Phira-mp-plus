@@ -553,7 +553,7 @@ async fn default_retention_cleans_events_and_telemetry_but_keeps_core_tables() {
         sqlx::query(
             "INSERT INTO mp_events (kind, payload, created_at)
              SELECT 'default_retention_probe', '{}'::jsonb, $1
-             FROM generate_series(1, $2)",
+             FROM generate_series(1, $2::int)",
         )
         .bind(created_at)
         .bind(rows)
@@ -564,7 +564,7 @@ async fn default_retention_cleans_events_and_telemetry_but_keeps_core_tables() {
             "INSERT INTO mp_runtime_telemetry_batches
                  (batch_uuid, kind, player_id, item_count, payload, created_at)
              SELECT 'batch-' || g, 'probe', 1, 1, '{}'::jsonb, $1
-             FROM generate_series(1, $2) AS g",
+             FROM generate_series(1, $2::int) AS g",
         )
         .bind(created_at)
         .bind(rows)
@@ -575,7 +575,7 @@ async fn default_retention_cleans_events_and_telemetry_but_keeps_core_tables() {
             "INSERT INTO mp_runtime_telemetry_items
                  (batch_uuid, ordinal, kind, player_id, payload, created_at)
              SELECT 'batch-' || g, 0, 'probe', 1, '{}'::jsonb, $1
-             FROM generate_series(1, $2) AS g",
+             FROM generate_series(1, $2::int) AS g",
         )
         .bind(created_at)
         .bind(rows)
