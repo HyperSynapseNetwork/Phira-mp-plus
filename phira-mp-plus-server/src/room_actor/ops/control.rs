@@ -36,7 +36,6 @@ impl RoomCommandGateway {
         .into_untyped()
     }
 
-
     /// 让房间进入准备阶段（CLI `room ready`，无用户 ID）。
     ///
     /// 与 [`Self::start_room`]（admin 强开）不同：本方法以
@@ -92,7 +91,6 @@ impl RoomCommandGateway {
         .into_untyped()
     }
 
-
     // ── HostStart ─────────────────────────────────────────────────────────
 
     /// Host-initiated game start. Routes through the per-room mailbox.
@@ -124,5 +122,4 @@ impl RoomCommandGateway {
         )
         .into_untyped()
     }
-
 }

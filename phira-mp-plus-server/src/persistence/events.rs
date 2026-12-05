@@ -29,48 +29,48 @@ impl DbManager {
     ) -> bool {
         let Self::Pg(pool) = self;
         let Ok(mut transaction) = pool.begin().await else {
-                return false;
-            };
-            let runtime_insert = sqlx::query(
-                "INSERT INTO mp_user_room_history
+            return false;
+        };
+        let runtime_insert = sqlx::query(
+            "INSERT INTO mp_user_room_history
                    (user_id, room_id, room_uuid, joined_at, created_at)
                  VALUES ($1, $2, $3, $4, $4)
                  ON CONFLICT (user_id, room_uuid, joined_at) DO NOTHING",
-            )
-            .bind(user_id)
-            .bind(room_id)
-            .bind(room_uuid)
-            .bind(joined_at)
-            .execute(&mut *transaction)
-            .await;
-            let runtime_insert = match runtime_insert {
-                Ok(result) => result,
-                Err(_) => return false,
-            };
-            if runtime_insert.rows_affected() == 0 {
-                return transaction.commit().await.is_ok();
-            }
-            let payload = serde_json::json!({
-                "user_id": user_id,
-                "room_id": room_id,
-                "room_uuid": room_uuid,
-                "joined_at": joined_at,
-            });
-            if sqlx::query(
-                "INSERT INTO mp_events (kind, room_id, user_id, payload, created_at)
-                 VALUES ('room.join', $1, $2, $3, $4)",
-            )
-            .bind(room_id)
-            .bind(user_id)
-            .bind(payload)
-            .bind(joined_at)
-            .execute(&mut *transaction)
-            .await
-            .is_err()
-            {
-                return false;
-            }
+        )
+        .bind(user_id)
+        .bind(room_id)
+        .bind(room_uuid)
+        .bind(joined_at)
+        .execute(&mut *transaction)
+        .await;
+        let runtime_insert = match runtime_insert {
+            Ok(result) => result,
+            Err(_) => return false,
+        };
+        if runtime_insert.rows_affected() == 0 {
             return transaction.commit().await.is_ok();
+        }
+        let payload = serde_json::json!({
+            "user_id": user_id,
+            "room_id": room_id,
+            "room_uuid": room_uuid,
+            "joined_at": joined_at,
+        });
+        if sqlx::query(
+            "INSERT INTO mp_events (kind, room_id, user_id, payload, created_at)
+                 VALUES ('room.join', $1, $2, $3, $4)",
+        )
+        .bind(room_id)
+        .bind(user_id)
+        .bind(payload)
+        .bind(joined_at)
+        .execute(&mut *transaction)
+        .await
+        .is_err()
+        {
+            return false;
+        }
+        return transaction.commit().await.is_ok();
     }
 
     /// Upsert the canonical room snapshot and append its audit event in one
@@ -112,7 +112,6 @@ impl DbManager {
         .await
         .is_ok()
     }
-
 }
 
 #[cfg(feature = "postgres")]
@@ -125,10 +124,7 @@ async fn record_room_snapshot_pg(
     let now = now_ms();
     // Snapshots carry the actor event sequence; a replayed older snapshot must
     // not overwrite a newer canonical one.
-    let room_seq = payload
-        .get("room_seq")
-        .and_then(Value::as_u64)
-        .unwrap_or(0) as i64;
+    let room_seq = payload.get("room_seq").and_then(Value::as_u64).unwrap_or(0) as i64;
     let mut transaction = pool.begin().await?;
     let snapshot_write = sqlx::query(
         "INSERT INTO mp_room_snapshots

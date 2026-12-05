@@ -8,12 +8,12 @@ use crate::plugin::PluginManager;
 use crate::plugin_http::SseHub;
 use phira_mp_common::RoomId;
 use std::collections::HashSet;
-use std::time::Instant;
-use uuid::Uuid;
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Weak};
+use std::time::Instant;
 use tokio::net::TcpListener;
 use tokio::sync::{mpsc, Mutex, Notify, RwLock, Semaphore};
+use uuid::Uuid;
 
 use super::config::{IdMap, LiveConfig, PlusConfig, SafeMap};
 
@@ -267,7 +267,11 @@ impl<'a> SessionHandle<'a> {
     }
 
     pub async fn set_game_monitor(self, player_id: i32, session: Weak<crate::session::Session>) {
-        self.state.game_monitors.write().await.insert(player_id, session);
+        self.state
+            .game_monitors
+            .write()
+            .await
+            .insert(player_id, session);
     }
 }
 
@@ -306,7 +310,9 @@ impl<'a> PersistenceHandle<'a> {
         &self.state.persistence_worker
     }
 
-    pub fn high_frequency(self) -> &'a Arc<crate::persistence::high_frequency::HighFrequencyWriter> {
+    pub fn high_frequency(
+        self,
+    ) -> &'a Arc<crate::persistence::high_frequency::HighFrequencyWriter> {
         &self.state.high_frequency_writer
     }
 

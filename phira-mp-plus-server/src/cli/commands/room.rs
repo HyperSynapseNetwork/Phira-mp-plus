@@ -48,10 +48,7 @@ impl CliHandler {
                         "  {} 不指定用户 ID = 让房间进入准备状态",
                         c::dim("▸")
                     ));
-                    self.out(format!(
-                        "  {} 指定用户 ID = 强制该玩家准备",
-                        c::dim("▸")
-                    ));
+                    self.out(format!("  {} 指定用户 ID = 强制该玩家准备", c::dim("▸")));
                 } else if args.len() == 2 {
                     // 没给用户 ID = 进入准备状态（等待玩家 ready，不 admin 强开）
                     self.room_enter_ready_phase(args[1]).await;
@@ -365,7 +362,12 @@ impl CliHandler {
                     let room_uuid = self.find_room(args[1]).await.map(|r| r.uuid.to_string());
                     match room_uuid {
                         Some(uuid) => {
-                            match self.state.ban_manager.whitelist_remove_user(&uuid, uid).await {
+                            match self
+                                .state
+                                .ban_manager
+                                .whitelist_remove_user(&uuid, uid)
+                                .await
+                            {
                                 Ok(_) => self.out(format!(
                                     "  {} 用户 {} 已移出房间 {} 的白名单",
                                     c::green("✓"),
@@ -394,7 +396,11 @@ impl CliHandler {
                             if list.is_empty() {
                                 self.out(format!("  ◆ 房间 {} 白名单为空（开放加入）", args[1]));
                             } else {
-                                self.out(format!("  ◆ 房间 {} 白名单（{} 人）:", args[1], list.len()));
+                                self.out(format!(
+                                    "  ◆ 房间 {} 白名单（{} 人）:",
+                                    args[1],
+                                    list.len()
+                                ));
                                 for id in list {
                                     self.out(format!("    · 用户 #{id}"));
                                 }
@@ -556,16 +562,28 @@ impl CliHandler {
             Some(phira_mp_common::StrippedRoomState::WaitingForReady) => "WaitForReady",
             Some(phira_mp_common::StrippedRoomState::Playing) => "Playing",
         };
-        let locked = if control.locked { c::yellow("锁定") } else { c::dim("未锁定") };
-        let cycling = if control.cycle { c::cyan("轮换") } else { c::dim("不轮换") };
-        let hidden = if control.hidden { c::magenta("隐藏") } else { c::dim("公开") };
+        let locked = if control.locked {
+            c::yellow("锁定")
+        } else {
+            c::dim("未锁定")
+        };
+        let cycling = if control.cycle {
+            c::cyan("轮换")
+        } else {
+            c::dim("不轮换")
+        };
+        let hidden = if control.hidden {
+            c::magenta("隐藏")
+        } else {
+            c::dim("公开")
+        };
         let chart_info = match snap.as_ref().and_then(|s| s.chart) {
             Some(cid) => format!("id={}", cid),
             None => "未选择".to_string(),
         };
         let endpoint_override = control.phira_api_endpoint.clone();
-        let endpoint_info = endpoint_override
-            .unwrap_or_else(|| self.state.config.phira_api_endpoint.clone());
+        let endpoint_info =
+            endpoint_override.unwrap_or_else(|| self.state.config.phira_api_endpoint.clone());
         let endpoint_mode = if control.phira_api_endpoint.is_some() {
             "房间覆盖"
         } else {
@@ -677,10 +695,7 @@ impl CliHandler {
             .set_ready(&self.state, room_id, user_id, admin_deadline, None)
             .await
         {
-            Ok(_) => self.out(format!(
-                "  {} 已强制准备用户 #{}",
-                c::green("✓"), user_id
-            )),
+            Ok(_) => self.out(format!("  {} 已强制准备用户 #{}", c::green("✓"), user_id)),
             Err(e) => self.out(format!("  {} {}", c::red("✗"), e)),
         }
     }
@@ -813,7 +828,8 @@ impl CliHandler {
                             if v { "" } else { "解除" }
                         ));
                         // 与独立 `room lock` 一致：广播给游戏客户端，使锁状态即时生效。
-                        room.send(phira_mp_common::Message::LockRoom { lock: v }).await;
+                        room.send(phira_mp_common::Message::LockRoom { lock: v })
+                            .await;
                     }
                     Err(e) => self.out(format!("  {} {}", c::red("✗"), e)),
                 }
@@ -834,7 +850,8 @@ impl CliHandler {
                             if v { "开启" } else { "关闭" }
                         ));
                         // 与独立 `room cycle` 一致：广播给游戏客户端，使轮换状态即时生效。
-                        room.send(phira_mp_common::Message::CycleRoom { cycle: v }).await;
+                        room.send(phira_mp_common::Message::CycleRoom { cycle: v })
+                            .await;
                     }
                     Err(e) => self.out(format!("  {} {}", c::red("✗"), e)),
                 }
@@ -976,12 +993,16 @@ impl CliHandler {
             }
             "chart-id" => {
                 let room_state = if let Some(server) = room.server.upgrade() {
-                    server.room_snapshot(&room.id.to_string())
+                    server
+                        .room_snapshot(&room.id.to_string())
                         .map(|s| s.stripped)
                 } else {
                     None
                 };
-                if !matches!(room_state, Some(phira_mp_common::StrippedRoomState::SelectingChart) | None) {
+                if !matches!(
+                    room_state,
+                    Some(phira_mp_common::StrippedRoomState::SelectingChart) | None
+                ) {
                     self.out(format!("  {} 只能在选曲阶段更换谱面", c::yellow("!")));
                     return;
                 }
@@ -1029,9 +1050,7 @@ impl CliHandler {
                     .set_chart(&self.state, room_id, cid, &chart_name, 0, None, None)
                     .await
                 {
-                    Ok(_) => {
-                        self.out(format!("  {} 谱面已切换为 ID {}", c::green("✓"), cid))
-                    }
+                    Ok(_) => self.out(format!("  {} 谱面已切换为 ID {}", c::green("✓"), cid)),
                     Err(e) => self.out(format!("  {} 切换谱面失败: {}", c::red("✗"), e)),
                 }
             }

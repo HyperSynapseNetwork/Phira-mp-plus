@@ -34,21 +34,19 @@ impl RoomCommandGateway {
                 reply,
             })
             .await;
-        let result = self
-            .finish_command(
-                state,
-                RoomCommandKind::BindAndSnapshot.action(),
-                room_id,
-                started,
-                result,
-            );
+        let result = self.finish_command(
+            state,
+            RoomCommandKind::BindAndSnapshot.action(),
+            room_id,
+            started,
+            result,
+        );
         let payload = result
             .into_payload()
             .ok_or_else(|| "bind_and_snapshot failed".to_string())?;
         serde_json::from_value(payload["snapshot"].clone())
             .map_err(|e| format!("bind_and_snapshot payload decode failed: {e}"))
     }
-
 
     // ── SetChart ──────────────────────────────────────────────────────────
 
@@ -69,7 +67,8 @@ impl RoomCommandGateway {
         deadline: Option<Instant>,
         origin: RoomOrigin,
     ) -> Result<Value, String> {
-        let deadline = deadline.unwrap_or_else(|| Instant::now() + std::time::Duration::from_secs(30));
+        let deadline =
+            deadline.unwrap_or_else(|| Instant::now() + std::time::Duration::from_secs(30));
         let started = Instant::now();
         let rid = room_id.to_string();
         let cname = chart_name.to_string();
@@ -84,10 +83,15 @@ impl RoomCommandGateway {
                 reply,
             })
             .await;
-        self.finish_command(state, RoomCommandKind::SetChart.action(), room_id, started, result)
-            .into_untyped()
+        self.finish_command(
+            state,
+            RoomCommandKind::SetChart.action(),
+            room_id,
+            started,
+            result,
+        )
+        .into_untyped()
     }
-
 
     // ── SetReady ──────────────────────────────────────────────────────────
 
@@ -110,10 +114,15 @@ impl RoomCommandGateway {
                 reply,
             })
             .await;
-        self.finish_command(state, RoomCommandKind::SetReady.action(), room_id, started, result)
-            .into_untyped()
+        self.finish_command(
+            state,
+            RoomCommandKind::SetReady.action(),
+            room_id,
+            started,
+            result,
+        )
+        .into_untyped()
     }
-
 
     // ── CancelReady ───────────────────────────────────────────────────────
 
@@ -128,18 +137,25 @@ impl RoomCommandGateway {
         let started = Instant::now();
         let rid = room_id.to_string();
         let result = self
-            .room_mailbox(&rid, Some(deadline), |reply| RoomActorCommand::CancelReady {
-                room_id: rid.clone(),
-                user_id,
-                deadline,
-                origin,
-                reply,
+            .room_mailbox(&rid, Some(deadline), |reply| {
+                RoomActorCommand::CancelReady {
+                    room_id: rid.clone(),
+                    user_id,
+                    deadline,
+                    origin,
+                    reply,
+                }
             })
             .await;
-        self.finish_command(state, RoomCommandKind::CancelReady.action(), room_id, started, result)
-            .into_untyped()
+        self.finish_command(
+            state,
+            RoomCommandKind::CancelReady.action(),
+            room_id,
+            started,
+            result,
+        )
+        .into_untyped()
     }
-
 
     // ── SubmitResult ──────────────────────────────────────────────────────
 
@@ -162,33 +178,41 @@ impl RoomCommandGateway {
         deadline: Option<Instant>,
         origin: RoomOrigin,
     ) -> Result<Value, String> {
-        let deadline = deadline.unwrap_or_else(|| Instant::now() + std::time::Duration::from_secs(30));
+        let deadline =
+            deadline.unwrap_or_else(|| Instant::now() + std::time::Duration::from_secs(30));
         let started = Instant::now();
         let rid = room_id.to_string();
         let result = self
-            .room_mailbox(&rid, Some(deadline), |reply| RoomActorCommand::SubmitResult {
-                room_id: rid.clone(),
-                user_id,
-                record_id,
-                score,
-                accuracy,
-                perfect,
-                good,
-                bad,
-                miss,
-                max_combo,
-                full_combo,
-                std,
-                std_score,
-                deadline,
-                origin,
-                reply,
+            .room_mailbox(&rid, Some(deadline), |reply| {
+                RoomActorCommand::SubmitResult {
+                    room_id: rid.clone(),
+                    user_id,
+                    record_id,
+                    score,
+                    accuracy,
+                    perfect,
+                    good,
+                    bad,
+                    miss,
+                    max_combo,
+                    full_combo,
+                    std,
+                    std_score,
+                    deadline,
+                    origin,
+                    reply,
+                }
             })
             .await;
-        self.finish_command(state, RoomCommandKind::SubmitResult.action(), room_id, started, result)
-            .into_untyped()
+        self.finish_command(
+            state,
+            RoomCommandKind::SubmitResult.action(),
+            room_id,
+            started,
+            result,
+        )
+        .into_untyped()
     }
-
 
     // ── AbortRound ────────────────────────────────────────────────────────
 
@@ -200,7 +224,8 @@ impl RoomCommandGateway {
         deadline: Option<Instant>,
         origin: RoomOrigin,
     ) -> Result<Value, String> {
-        let deadline = deadline.unwrap_or_else(|| Instant::now() + std::time::Duration::from_secs(30));
+        let deadline =
+            deadline.unwrap_or_else(|| Instant::now() + std::time::Duration::from_secs(30));
         let started = Instant::now();
         let rid = room_id.to_string();
         let result = self
@@ -212,8 +237,13 @@ impl RoomCommandGateway {
                 reply,
             })
             .await;
-        self.finish_command(state, RoomCommandKind::AbortRound.action(), room_id, started, result)
-            .into_untyped()
+        self.finish_command(
+            state,
+            RoomCommandKind::AbortRound.action(),
+            room_id,
+            started,
+            result,
+        )
+        .into_untyped()
     }
-
 }

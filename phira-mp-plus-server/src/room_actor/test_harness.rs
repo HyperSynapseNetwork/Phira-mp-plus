@@ -55,7 +55,10 @@ impl TestRoundStore {
     }
 
     pub fn opened_rounds(&self) -> Vec<RoundMeta> {
-        self.opened.lock().expect("test round store poisoned").clone()
+        self.opened
+            .lock()
+            .expect("test round store poisoned")
+            .clone()
     }
 }
 
@@ -138,7 +141,10 @@ impl MockRoomLifecycle {
     }
 
     pub fn state_updates(&self) -> Vec<PartialRoomData> {
-        self.updates.lock().expect("mock lifecycle poisoned").clone()
+        self.updates
+            .lock()
+            .expect("mock lifecycle poisoned")
+            .clone()
     }
 
     pub fn room_events(&self) -> Vec<RoomEvent> {
@@ -164,10 +170,7 @@ impl MockRoomLifecycle {
 
     /// Direct per-member sends captured from `RoomMember::try_send`.
     pub fn member_commands(&self) -> Vec<ServerCommand> {
-        self.outbox
-            .lock()
-            .expect("member outbox poisoned")
-            .clone()
+        self.outbox.lock().expect("member outbox poisoned").clone()
     }
 
     pub fn plugin_event_count(&self) -> usize {
@@ -266,10 +269,7 @@ impl RoomLifecycle for MockRoomLifecycle {
     }
 
     fn publish_runtime_event(&self, event: MpEvent) -> usize {
-        let mut events = self
-            .runtime_events
-            .lock()
-            .expect("mock lifecycle poisoned");
+        let mut events = self.runtime_events.lock().expect("mock lifecycle poisoned");
         events.push(event);
         events.len()
     }
@@ -360,23 +360,13 @@ impl RoomHarness {
         let player_members: Vec<RoomMember> = players
             .iter()
             .map(|(id, name)| {
-                RoomMember::fake_with_outbox(
-                    *id,
-                    *name,
-                    false,
-                    Arc::clone(&user_outbox),
-                )
+                RoomMember::fake_with_outbox(*id, *name, false, Arc::clone(&user_outbox))
             })
             .collect();
         let monitor_members: Vec<RoomMember> = monitors
             .iter()
             .map(|(id, name)| {
-                RoomMember::fake_with_outbox(
-                    *id,
-                    *name,
-                    true,
-                    Arc::clone(&user_outbox),
-                )
+                RoomMember::fake_with_outbox(*id, *name, true, Arc::clone(&user_outbox))
             })
             .collect();
         let actor = RoomActorState::new(

@@ -67,7 +67,10 @@ impl NodeKey {
             h.finalize().to_vec()
         };
 
-        Self { signing_key, public_key }
+        Self {
+            signing_key,
+            public_key,
+        }
     }
 
     /// Produce the node's HMAC-SHA256 tag for `payload`.

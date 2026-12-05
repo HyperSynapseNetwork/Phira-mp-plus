@@ -16,8 +16,7 @@ use tracing::{error, info, warn};
 use super::config::{IdMap, LiveConfig, PlusConfig, SafeMap};
 use super::events::{spawn_event_subscribers, spawn_runtime_event_observer};
 use super::state::{
-    PlusServer, PlusServerState, CONNECTION_LIMITER_CLEANUP_SECS,
-    ROOM_METADATA_REFRESH_CONCURRENCY,
+    PlusServer, PlusServerState, CONNECTION_LIMITER_CLEANUP_SECS, ROOM_METADATA_REFRESH_CONCURRENCY,
 };
 
 impl PlusServer {
@@ -26,8 +25,7 @@ impl PlusServer {
         // Windows 下 IPV6_V6ONLY 默认 true，[::] 不收 IPv4 连接。
         // Linux 下 IPV6_V6ONLY 默认 false，绑 [::] 即可收 IPv4。
         // 统一使用 0.0.0.0 确保两平台局域网 IP 都能连。
-        let addr =
-            std::net::SocketAddr::new(std::net::Ipv4Addr::UNSPECIFIED.into(), config.port);
+        let addr = std::net::SocketAddr::new(std::net::Ipv4Addr::UNSPECIFIED.into(), config.port);
         let listener = bind_listener_with_retry(addr).await?;
         info!("Phira-mp+ listening on tcp://{}", addr);
 
@@ -82,10 +80,7 @@ impl PlusServer {
         // alive time.
         {
             let now = crate::db::now_ms();
-            if let Err(e) = db_manager
-                .register_server_instance(instance_id, now)
-                .await
-            {
+            if let Err(e) = db_manager.register_server_instance(instance_id, now).await {
                 warn!("failed to register server instance: {e}");
             }
             // Heartbeat: keep last_alive_at fresh so a crash is not counted
@@ -130,12 +125,11 @@ impl PlusServer {
             crate::runtime_diagnostics::EVENT_TRACE_WINDOW,
         ));
         spawn_runtime_event_observer(Arc::clone(&event_bus));
-        let persistence_worker =
-            crate::persistence::PersistenceWorker::spawn_with_journals(
-                runtime.persistence_queue_capacity,
-                runtime.persistence_dead_letter_path.clone(),
-                runtime.persistence_wal_path.clone(),
-            );
+        let persistence_worker = crate::persistence::PersistenceWorker::spawn_with_journals(
+            runtime.persistence_queue_capacity,
+            runtime.persistence_dead_letter_path.clone(),
+            runtime.persistence_wal_path.clone(),
+        );
         let high_frequency_writer = Arc::new(
             crate::persistence::high_frequency::HighFrequencyWriter::spawn(
                 runtime.high_frequency.clone(),
@@ -144,15 +138,16 @@ impl PlusServer {
         );
         let room_commands = Arc::new(crate::room_actor::RoomCommandGateway::new());
         // Start PluginTcpActor for plugin TCP capabilities
-        let (plugin_tcp_tx, plugin_tcp_rx) = mpsc::channel::<crate::plugin_tcp::PluginTcpCommand>(256);
+        let (plugin_tcp_tx, plugin_tcp_rx) =
+            mpsc::channel::<crate::plugin_tcp::PluginTcpCommand>(256);
         {
             let mut actor = crate::plugin_tcp::PluginTcpActor::new(plugin_tcp_rx);
 
             // Wire the TCP event callback to dispatch tcp:accept/receive/disconnect/error
             // events to the owning plugin via call_plugin_api.
             // The worker awaits this future directly — no inner tokio::spawn.
-            use std::pin::Pin;
             use std::future::Future;
+            use std::pin::Pin;
             let pm_for_tcp = Arc::clone(&plugin_manager);
             let tcp_event_cb: Arc<
                 dyn Fn(String, serde_json::Value) -> Pin<Box<dyn Future<Output = ()> + Send>>
@@ -172,10 +167,7 @@ impl PlusServer {
                             .call_plugin_api(
                                 &plugin_id,
                                 "tcp:event",
-                                vec![
-                                    serde_json::json!(event_type),
-                                    payload,
-                                ],
+                                vec![serde_json::json!(event_type), payload],
                             )
                             .await;
                     }
@@ -227,17 +219,12 @@ impl PlusServer {
             // Trusted proxy peers get a dedicated, higher-capacity rate limiter
             // so that traffic from HAProxy/LB is not throttled by the normal
             // client limit (e.g. 30/10s) before the forwarded IP is checked.
-            proxy_connection_limiter: crate::rate_limiter::ConnectionRateLimiter::new(
-                1000,
-                10,
-            ),
+            proxy_connection_limiter: crate::rate_limiter::ConnectionRateLimiter::new(1000, 10),
             round_store: Arc::new(crate::round_store::RoundStore::new()),
             user_room_history: SafeMap::default(),
             pre_auth_gate: Arc::new(Semaphore::new(max_pending_auth)),
             session_gate: Arc::new(Semaphore::new(max_sessions)),
-            room_metadata_refresh_gate: Arc::new(Semaphore::new(
-                ROOM_METADATA_REFRESH_CONCURRENCY,
-            )),
+            room_metadata_refresh_gate: Arc::new(Semaphore::new(ROOM_METADATA_REFRESH_CONCURRENCY)),
             command_registry,
             event_bus,
             persistence_worker,
@@ -398,12 +385,8 @@ impl PlusServer {
 
         // 初始化内置功能（欢迎语/追踪/排行等）
         let http_server_ref = http_server.as_ref().map(|s| Arc::clone(s));
-        crate::internal_hooks::init_internal_hooks(
-            &state,
-            &http_server_ref,
-            &state.plugin_manager,
-        )
-        .await;
+        crate::internal_hooks::init_internal_hooks(&state, &http_server_ref, &state.plugin_manager)
+            .await;
 
         // 启动中央 HTTP 服务器（所有路由已注册完毕）
         // The `start()` method binds the listener; failure is reported to Supervisor.

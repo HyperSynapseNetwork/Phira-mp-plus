@@ -328,7 +328,10 @@ async fn save_round_history(
         // WAL on replay. Sanitize before persistence even though the wire
         // decoder already rejects NaN/Inf.
         if !rec.accuracy.is_finite() || !rec.std.is_finite() || !rec.std_score.is_finite() {
-            warn!(user = *uid, "non-finite result sanitized before persistence");
+            warn!(
+                user = *uid,
+                "non-finite result sanitized before persistence"
+            );
         }
         play_results.push(crate::room::PlayResult {
             user_id: *uid,
@@ -338,7 +341,11 @@ async fn save_round_history(
                 .cloned()
                 .unwrap_or_else(|| format!("{}", uid)),
             score: rec.score,
-            accuracy: if rec.accuracy.is_finite() { rec.accuracy } else { 0.0 },
+            accuracy: if rec.accuracy.is_finite() {
+                rec.accuracy
+            } else {
+                0.0
+            },
             perfect: rec.perfect,
             good: rec.good,
             bad: rec.bad,
@@ -347,7 +354,11 @@ async fn save_round_history(
             full_combo: rec.full_combo,
             aborted: false,
             std: if rec.std.is_finite() { rec.std } else { 0.0 },
-            std_score: if rec.std_score.is_finite() { rec.std_score } else { 0.0 },
+            std_score: if rec.std_score.is_finite() {
+                rec.std_score
+            } else {
+                0.0
+            },
         });
     }
     for uid in &aborted {
@@ -1085,10 +1096,7 @@ pub(super) async fn force_end_playing(
         lc.send_msg(Message::GameEnd).await;
         state.lifecycle = InternalRoomState::SelectChart;
         state.control.admin_start_pending = false;
-        if state.control.cycle
-            && !state.control.system_host
-            && !state.control.tournament
-        {
+        if state.control.cycle && !state.control.system_host && !state.control.tournament {
             debug!(room = lc.room().id.to_string(), "cycling");
             let users = lc.users().await;
             let host_id = state.control.host_id;
@@ -1269,10 +1277,8 @@ impl RoomCommandHandler {
                         // Only advance the room sequence once the command is
                         // certain to commit.
                         let _seq = bump_room_seq(lc, &mut as_.state).await;
-                        let fallback_name = users
-                            .iter()
-                            .find(|u| u.id == *uid)
-                            .map(|u| u.name.clone());
+                        let fallback_name =
+                            users.iter().find(|u| u.id == *uid).map(|u| u.name.clone());
                         let name = as_
                             .display_names
                             .get(uid)
@@ -1422,9 +1428,7 @@ impl RoomCommandHandler {
             }
 
             RoomActorCommand::KickUser {
-                room_id,
-                target_id,
-                ..
+                room_id, target_id, ..
             } => {
                 let users = lc.users().await;
                 let monitors = lc.monitors().await;
@@ -1727,7 +1731,10 @@ impl RoomCommandHandler {
             }
 
             RoomActorCommand::SetChartDuration {
-                room_id, duration, expected_chart_id, ..
+                room_id,
+                duration,
+                expected_chart_id,
+                ..
             } => {
                 let as_ = ctx.expect_actor_state();
                 if let Some(expected) = expected_chart_id {
@@ -2009,8 +2016,7 @@ impl RoomCommandHandler {
                     let total = users.len();
                     if finished == 1 && total > 1 {
                         // 第一个完成，延长截止时间
-                        let offset =
-                            (lc.playing_timeout_offset_secs() as f64) * 1000.0;
+                        let offset = (lc.playing_timeout_offset_secs() as f64) * 1000.0;
                         if offset > 0.0 {
                             as_.state.playing_timeout_deadline = as_
                                 .state

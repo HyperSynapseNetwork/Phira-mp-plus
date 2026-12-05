@@ -33,7 +33,12 @@ impl RoomCommandGateway {
             mailbox_registry_hit: self.mailbox_registry_hit.load(Ordering::Relaxed),
             mailbox_registry_miss: self.mailbox_registry_miss.load(Ordering::Relaxed),
             recent_commands,
-            phase: if mailbox_enabled { "per_room_mailbox_strict" } else { "mailbox_not_started" }.to_string(),
+            phase: if mailbox_enabled {
+                "per_room_mailbox_strict"
+            } else {
+                "mailbox_not_started"
+            }
+            .to_string(),
             note: "legacy retry/fallback counters removed".to_string(),
         }
     }

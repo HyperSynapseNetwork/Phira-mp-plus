@@ -39,16 +39,16 @@ pub mod config;
 pub mod disconnect;
 pub mod events;
 pub mod init;
+pub mod proxy_protocol;
 pub mod query;
 pub mod recovery;
 pub mod rooms;
-pub mod proxy_protocol;
 pub mod snapshot;
 pub mod state;
 
 // ── Re-exports for backward compatibility ──
 pub use config::*;
+pub(crate) use disconnect::*;
 pub use events::*;
 pub use query::*;
 pub use state::*;
-pub(crate) use disconnect::*;

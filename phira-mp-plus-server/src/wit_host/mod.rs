@@ -122,11 +122,10 @@ mod wit_trait_impls {
             body: Vec<u8>,
         ) -> Result<types::HttpResponse, String> {
             self.require_capability("http")?;
-            let pinned =
-                crate::wasm_host_helpers::resolve_pinned_http_target(
-                    &url,
-                    self.ctx.http_allow_private_network,
-                )?;
+            let pinned = crate::wasm_host_helpers::resolve_pinned_http_target(
+                &url,
+                self.ctx.http_allow_private_network,
+            )?;
 
             let timeout_secs = self.ctx.http_timeout_secs.max(5);
             let max_body = self.ctx.http_max_body.max(1);

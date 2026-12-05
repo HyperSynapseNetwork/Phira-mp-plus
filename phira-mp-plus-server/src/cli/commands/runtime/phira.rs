@@ -61,6 +61,9 @@ impl CliHandler {
             stats.circuit_breaker.failure_threshold, stats.circuit_breaker.open_duration_ms,
             stats.circuit_breaker.remaining_open_ms
         ));
-        self.out(format!("  {} Phira HTTP 策略来自 server_config.yml 的 runtime.phira_http", c::dim("▸")));
+        self.out(format!(
+            "  {} Phira HTTP 策略来自 server_config.yml 的 runtime.phira_http",
+            c::dim("▸")
+        ));
     }
 }

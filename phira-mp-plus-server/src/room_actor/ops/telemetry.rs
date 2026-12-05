@@ -94,7 +94,13 @@ impl RoomCommandGateway {
                 reply,
             })
             .await;
-        self.finish_command(state, RoomCommandKind::SetDisplayName.action(), room_id, started, result)
-            .into_untyped()
+        self.finish_command(
+            state,
+            RoomCommandKind::SetDisplayName.action(),
+            room_id,
+            started,
+            result,
+        )
+        .into_untyped()
     }
 }

@@ -60,9 +60,7 @@ impl EventDispatcher {
             let sessions = self.sessions.read().await;
             sessions
                 .values()
-                .filter(|session| {
-                    session.is_authenticated() && session.subscribes_to(event_type)
-                })
+                .filter(|session| session.is_authenticated() && session.subscribes_to(event_type))
                 .cloned()
                 .collect()
         };
@@ -223,7 +221,6 @@ fn mask_ip(ip: &str) -> String {
         Err(_) => "***".to_string(),
     }
 }
-
 
 #[cfg(test)]
 mod mask_tests {

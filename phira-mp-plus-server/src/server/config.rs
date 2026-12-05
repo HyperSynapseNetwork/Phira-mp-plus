@@ -591,7 +591,9 @@ impl PlusConfig {
     pub fn validate(&self) -> Result<(), AppError> {
         for origin in &self.cors_allow_origins {
             let parsed = reqwest::Url::parse(origin).map_err(|error| {
-                AppError::ConfigValidation(format!("invalid cors_allow_origins entry '{origin}': {error}"))
+                AppError::ConfigValidation(format!(
+                    "invalid cors_allow_origins entry '{origin}': {error}"
+                ))
             })?;
             if !matches!(parsed.scheme(), "http" | "https")
                 || parsed.host_str().is_none()
@@ -621,7 +623,8 @@ impl PlusConfig {
             ));
         }
         if self.trusted_forwarded_http_port > 0
-            && (self.trusted_forwarded_http_port == self.port || self.trusted_forwarded_http_port == self.http_port)
+            && (self.trusted_forwarded_http_port == self.port
+                || self.trusted_forwarded_http_port == self.http_port)
         {
             return Err(AppError::ConfigValidation(
                 "可信转发 HTTP 端口不能与 TCP/HTTP 端口相同".into(),
@@ -735,8 +738,7 @@ impl PlusConfig {
             .is_some_and(|path| path.trim().is_empty())
         {
             return Err(AppError::ConfigValidation(
-                "runtime.persistence_dead_letter_path 不能是空字符串；使用 null 可显式禁用"
-                    .into(),
+                "runtime.persistence_dead_letter_path 不能是空字符串；使用 null 可显式禁用".into(),
             ));
         }
         if runtime.persistence_wal_path.trim().is_empty() {
@@ -746,7 +748,10 @@ impl PlusConfig {
         }
         // Validate WAL and dead-letter paths do not conflict.
         if let Err(e) = crate::persistence::wal::PersistenceWal::validate_paths_not_equal(
-            runtime.persistence_dead_letter_path.as_deref().map(std::path::Path::new),
+            runtime
+                .persistence_dead_letter_path
+                .as_deref()
+                .map(std::path::Path::new),
             std::path::Path::new(&runtime.persistence_wal_path),
         ) {
             return Err(AppError::ConfigValidation(format!(
@@ -831,7 +836,11 @@ impl PlusConfig {
                     .into(),
             ));
         }
-        if self.compatibility.protocol_hack_delay_ms.is_some_and(|ms| ms > 1000) {
+        if self
+            .compatibility
+            .protocol_hack_delay_ms
+            .is_some_and(|ms| ms > 1000)
+        {
             return Err(AppError::ConfigValidation(
                 "compatibility.protocol_hack_delay_ms 不能超过 1000ms（None 回退到 minimum_response_latency_ms）"
                     .into(),
@@ -981,10 +990,18 @@ impl Default for IdleConfig {
     }
 }
 
-fn default_heartbeat_timeout() -> u64 { 30 }
-fn default_auth_timeout() -> u64 { 15 }
-fn default_dangle_grace_secs() -> u64 { 10 }
-fn default_playing_reconnect_grace_secs() -> u64 { 15 }
+fn default_heartbeat_timeout() -> u64 {
+    30
+}
+fn default_auth_timeout() -> u64 {
+    15
+}
+fn default_dangle_grace_secs() -> u64 {
+    10
+}
+fn default_playing_reconnect_grace_secs() -> u64 {
+    15
+}
 
 // ── OpenUDS Config ──────────────────────────────────────────
 
@@ -1107,9 +1124,15 @@ fn default_max_sessions() -> usize {
 fn default_max_pending_auth() -> usize {
     256
 }
-fn default_ready_countdown_secs() -> u64 { 60 }
-fn default_room_creation_enabled() -> bool { true }
-fn default_playing_timeout_offset_secs() -> u64 { 60 }
+fn default_ready_countdown_secs() -> u64 {
+    60
+}
+fn default_room_creation_enabled() -> bool {
+    true
+}
+fn default_playing_timeout_offset_secs() -> u64 {
+    60
+}
 fn default_log_retention_days() -> u32 {
     7
 }
@@ -1214,27 +1237,82 @@ mod tests {
     }
     #[test]
     fn rejects_invalid_capacity_and_shutdown_limits() {
-        assert!(PlusConfig { max_sessions: 0, ..Default::default() }.validate().is_err());
+        assert!(PlusConfig {
+            max_sessions: 0,
+            ..Default::default()
+        }
+        .validate()
+        .is_err());
 
-        assert!(PlusConfig { max_pending_auth: PlusConfig::default().max_sessions + 1, ..Default::default() }.validate().is_err());
+        assert!(PlusConfig {
+            max_pending_auth: PlusConfig::default().max_sessions + 1,
+            ..Default::default()
+        }
+        .validate()
+        .is_err());
 
-        assert!(PlusConfig { graceful_shutdown_timeout_secs: 0, ..Default::default() }.validate().is_err());
+        assert!(PlusConfig {
+            graceful_shutdown_timeout_secs: 0,
+            ..Default::default()
+        }
+        .validate()
+        .is_err());
     }
 
     #[test]
     fn rejects_unmetered_or_unbounded_plugin_runtime() {
-        assert!(PlusConfig { wasm_runtime: WasmRuntimeConfig { fuel_per_call: 0, ..Default::default() }, ..Default::default() }.validate().is_err());
+        assert!(PlusConfig {
+            wasm_runtime: WasmRuntimeConfig {
+                fuel_per_call: 0,
+                ..Default::default()
+            },
+            ..Default::default()
+        }
+        .validate()
+        .is_err());
 
-        assert!(PlusConfig { wasm_runtime: WasmRuntimeConfig { event_queue_capacity: 0, ..Default::default() }, ..Default::default() }.validate().is_err());
+        assert!(PlusConfig {
+            wasm_runtime: WasmRuntimeConfig {
+                event_queue_capacity: 0,
+                ..Default::default()
+            },
+            ..Default::default()
+        }
+        .validate()
+        .is_err());
 
-        assert!(PlusConfig { wasm_runtime: WasmRuntimeConfig { call_timeout_ms: 0, ..Default::default() }, ..Default::default() }.validate().is_err());
+        assert!(PlusConfig {
+            wasm_runtime: WasmRuntimeConfig {
+                call_timeout_ms: 0,
+                ..Default::default()
+            },
+            ..Default::default()
+        }
+        .validate()
+        .is_err());
 
-        assert!(PlusConfig { wasm_runtime: WasmRuntimeConfig { init_timeout_ms: 0, ..Default::default() }, ..Default::default() }.validate().is_err());
+        assert!(PlusConfig {
+            wasm_runtime: WasmRuntimeConfig {
+                init_timeout_ms: 0,
+                ..Default::default()
+            },
+            ..Default::default()
+        }
+        .validate()
+        .is_err());
     }
 
     #[test]
     fn rejects_invalid_runtime_batching_contract() {
-        assert!(PlusConfig { runtime: RuntimeConfig { persistence_queue_capacity: 0, ..Default::default() }, ..Default::default() }.validate().is_err());
+        assert!(PlusConfig {
+            runtime: RuntimeConfig {
+                persistence_queue_capacity: 0,
+                ..Default::default()
+            },
+            ..Default::default()
+        }
+        .validate()
+        .is_err());
     }
 
     #[test]
@@ -1272,7 +1350,10 @@ mod tests {
         // 部分 YAML 缺失 auto_update 时使用默认值。
         let parsed: PlusConfig = serde_yaml::from_str("port: 23456\n").unwrap();
         assert!(!parsed.auto_update.enabled);
-        assert_eq!(parsed.auto_update.github_repo, config.auto_update.github_repo);
+        assert_eq!(
+            parsed.auto_update.github_repo,
+            config.auto_update.github_repo
+        );
     }
 
     #[test]
@@ -1280,8 +1361,14 @@ mod tests {
         let mut config = PlusConfig::default();
         config.database_url = "postgres://user:secret@localhost/db".to_string();
         let redacted = config.redacted_string();
-        assert!(!redacted.contains("secret"), "redacted config should not contain secret: {redacted}");
-        assert!(redacted.contains("****"), "redacted config should mask values");
+        assert!(
+            !redacted.contains("secret"),
+            "redacted config should not contain secret: {redacted}"
+        );
+        assert!(
+            redacted.contains("****"),
+            "redacted config should mask values"
+        );
     }
 
     #[test]
@@ -1524,7 +1611,10 @@ mod tests {
                 "redacted config leaked '{secret}': {redacted}"
             );
         }
-        assert!(redacted.contains("****"), "secrets should be masked: {redacted}");
+        assert!(
+            redacted.contains("****"),
+            "secrets should be masked: {redacted}"
+        );
     }
 
     #[test]
@@ -1577,7 +1667,11 @@ mod tests {
             );
         }
 
-        for repo in ["HyperSynapseNetwork/Phira-mp-plus", "a/b", "a.b-c_d/e.f-g_h"] {
+        for repo in [
+            "HyperSynapseNetwork/Phira-mp-plus",
+            "a/b",
+            "a.b-c_d/e.f-g_h",
+        ] {
             let config = PlusConfig {
                 database_url: "postgres://localhost/db".to_string(),
                 auto_update: AutoUpdateConfig {

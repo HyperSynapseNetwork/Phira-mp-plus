@@ -144,10 +144,7 @@ pub(crate) async fn process(
             // NoResponseExpected::Touches — fire-and-forget telemetry, the
             // official protocol never replies.
             get_room!(~ room);
-            let points = frames
-                .iter()
-                .map(|frame| frame.points.len())
-                .sum::<usize>();
+            let points = frames.iter().map(|frame| frame.points.len()).sum::<usize>();
             if !user.telemetry_limiter.allow(frames.len(), points).await {
                 debug!(user = user.id, "touches telemetry rate limited");
                 return None;
@@ -174,8 +171,8 @@ pub(crate) async fn process(
         }
         ClientCommand::RoomMonitorAuthenticate { .. }
         | ClientCommand::GameMonitorAuthenticate { .. }
-        | ClientCommand::ConsoleAuthenticate { .. } => Some(ServerCommand::Authenticate(Err(
-            tl!("already-authenticated"),
-        ))),
+        | ClientCommand::ConsoleAuthenticate { .. } => Some(ServerCommand::Authenticate(Err(tl!(
+            "already-authenticated"
+        )))),
     }
 }

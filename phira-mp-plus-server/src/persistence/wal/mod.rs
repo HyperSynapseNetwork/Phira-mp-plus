@@ -877,9 +877,9 @@ impl PersistenceWal {
             }
         }
 
-    // A hard kill can leave an incomplete final JSON line. A complete final
-    // frame without a newline is normalized only when it verifies; otherwise
-    // there is no intact-prefix proof in this branch, so fail closed.
+        // A hard kill can leave an incomplete final JSON line. A complete final
+        // frame without a newline is normalized only when it verifies; otherwise
+        // there is no intact-prefix proof in this branch, so fail closed.
         if bytes.last().map(|&b| b != b'\n').unwrap_or(false) {
             // If the last byte was not a newline, the final segment may be an
             // incomplete write OR a complete frame whose trailing newline was
@@ -1317,7 +1317,8 @@ impl PersistenceWal {
                                 self.mark_degraded(DEGRADED_CORRUPTION);
                                 return Err(format!(
                                     "WAL {} final frame uses unsupported format version {}",
-                                    self.path.display(), frame.ver
+                                    self.path.display(),
+                                    frame.ver
                                 ));
                             }
                             if let Err(error) = frame.verify() {
@@ -1706,7 +1707,10 @@ impl PersistenceWal {
 /// Preserve the exact pre-recovery WAL before destructive tail truncation.
 /// The backup name is deliberately outside the normal WAL suffix so operators
 /// can inspect it without the persistence worker treating it as a live WAL.
-async fn backup_corrupt_wal(path: &std::path::Path, bytes: &[u8]) -> Result<std::path::PathBuf, String> {
+async fn backup_corrupt_wal(
+    path: &std::path::Path,
+    bytes: &[u8],
+) -> Result<std::path::PathBuf, String> {
     use std::time::{SystemTime, UNIX_EPOCH};
     let timestamp = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -2199,12 +2203,18 @@ mod tests {
             if entry.file_name().to_string_lossy().starts_with(&prefix) {
                 backup_found = true;
                 let backup = tokio::fs::read(entry.path()).await.unwrap();
-                assert_eq!(backup, content, "forensic backup must preserve the original corrupt WAL");
+                assert_eq!(
+                    backup, content,
+                    "forensic backup must preserve the original corrupt WAL"
+                );
                 let _ = tokio::fs::remove_file(entry.path()).await;
                 break;
             }
         }
-        assert!(backup_found, "tail recovery must create a .corrupt-<timestamp> backup");
+        assert!(
+            backup_found,
+            "tail recovery must create a .corrupt-<timestamp> backup"
+        );
 
         let _ = tokio::fs::remove_file(path.with_extension("wal.instance")).await;
         let _ = tokio::fs::remove_file(path).await;

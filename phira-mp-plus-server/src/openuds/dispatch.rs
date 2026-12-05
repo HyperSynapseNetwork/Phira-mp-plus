@@ -10,9 +10,9 @@
 
 use crate::openuds::session::Session;
 use crate::server::PlusServerState;
+use phira_mp_common::RoomId;
 use serde_json::Value;
 use std::sync::Arc;
-use phira_mp_common::RoomId;
 
 /// Dispatch a parsed command to the appropriate handler.
 ///
@@ -143,10 +143,7 @@ pub async fn dispatch_command(
 // Room Commands
 // ════════════════════════════════════════════════════════════════════
 
-async fn cmd_room_create(
-    state: &Arc<PlusServerState>,
-    params: &Value,
-) -> Result<Value, String> {
+async fn cmd_room_create(state: &Arc<PlusServerState>, params: &Value) -> Result<Value, String> {
     let room_id = params
         .get("room_id")
         .and_then(Value::as_str)
@@ -162,10 +159,7 @@ async fn cmd_room_create(
         .await
 }
 
-async fn cmd_room_close(
-    state: &Arc<PlusServerState>,
-    params: &Value,
-) -> Result<Value, String> {
+async fn cmd_room_close(state: &Arc<PlusServerState>, params: &Value) -> Result<Value, String> {
     let room_id = params
         .get("room_id")
         .and_then(Value::as_str)
@@ -173,10 +167,7 @@ async fn cmd_room_close(
     state.room_commands.close_room(state, room_id).await
 }
 
-async fn cmd_room_start(
-    state: &Arc<PlusServerState>,
-    params: &Value,
-) -> Result<Value, String> {
+async fn cmd_room_start(state: &Arc<PlusServerState>, params: &Value) -> Result<Value, String> {
     let room_id = params
         .get("room_id")
         .and_then(Value::as_str)
@@ -195,10 +186,7 @@ async fn cmd_room_cancel_start(
     state.room_commands.cancel_start(state, room_id).await
 }
 
-async fn cmd_room_ready(
-    state: &Arc<PlusServerState>,
-    params: &Value,
-) -> Result<Value, String> {
+async fn cmd_room_ready(state: &Arc<PlusServerState>, params: &Value) -> Result<Value, String> {
     let room_id = params
         .get("room_id")
         .and_then(Value::as_str)
@@ -209,13 +197,13 @@ async fn cmd_room_ready(
         .map(|v| v as i32)
         .ok_or_else(|| "user_id required".to_string())?;
     let admin_deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
-    state.room_commands.set_ready(state, room_id, user_id, admin_deadline, None).await
+    state
+        .room_commands
+        .set_ready(state, room_id, user_id, admin_deadline, None)
+        .await
 }
 
-async fn cmd_room_lock(
-    state: &Arc<PlusServerState>,
-    params: &Value,
-) -> Result<Value, String> {
+async fn cmd_room_lock(state: &Arc<PlusServerState>, params: &Value) -> Result<Value, String> {
     let room_id = params
         .get("room_id")
         .and_then(Value::as_str)
@@ -227,10 +215,7 @@ async fn cmd_room_lock(
     state.room_commands.set_lock(state, room_id, locked).await
 }
 
-async fn cmd_room_cycle(
-    state: &Arc<PlusServerState>,
-    params: &Value,
-) -> Result<Value, String> {
+async fn cmd_room_cycle(state: &Arc<PlusServerState>, params: &Value) -> Result<Value, String> {
     let room_id = params
         .get("room_id")
         .and_then(Value::as_str)
@@ -260,10 +245,7 @@ async fn cmd_room_set_tournament(
         .await
 }
 
-async fn cmd_room_set_live(
-    state: &Arc<PlusServerState>,
-    params: &Value,
-) -> Result<Value, String> {
+async fn cmd_room_set_live(state: &Arc<PlusServerState>, params: &Value) -> Result<Value, String> {
     let room_id = params
         .get("room_id")
         .and_then(Value::as_str)
@@ -275,10 +257,7 @@ async fn cmd_room_set_live(
     state.room_commands.set_live(state, room_id, live).await
 }
 
-async fn cmd_room_set_chart(
-    state: &Arc<PlusServerState>,
-    params: &Value,
-) -> Result<Value, String> {
+async fn cmd_room_set_chart(state: &Arc<PlusServerState>, params: &Value) -> Result<Value, String> {
     let room_id = params
         .get("room_id")
         .and_then(Value::as_str)
@@ -315,22 +294,19 @@ async fn cmd_room_set_chart(
         .await
 }
 
-async fn cmd_room_set_host(
-    state: &Arc<PlusServerState>,
-    params: &Value,
-) -> Result<Value, String> {
+async fn cmd_room_set_host(state: &Arc<PlusServerState>, params: &Value) -> Result<Value, String> {
     let room_id = params
         .get("room_id")
         .and_then(Value::as_str)
         .ok_or_else(|| "room_id required".to_string())?;
-    let host_id = params.get("host_id").and_then(Value::as_i64).map(|v| v as i32);
+    let host_id = params
+        .get("host_id")
+        .and_then(Value::as_i64)
+        .map(|v| v as i32);
     state.room_commands.set_host(state, room_id, host_id).await
 }
 
-async fn cmd_room_kick(
-    state: &Arc<PlusServerState>,
-    params: &Value,
-) -> Result<Value, String> {
+async fn cmd_room_kick(state: &Arc<PlusServerState>, params: &Value) -> Result<Value, String> {
     let room_id = params
         .get("room_id")
         .and_then(Value::as_str)
@@ -356,16 +332,16 @@ async fn cmd_room_force_move(
         .and_then(Value::as_i64)
         .map(|v| v as i32)
         .ok_or_else(|| "user_id required".to_string())?;
-    let monitor = params.get("monitor").and_then(Value::as_bool).unwrap_or(false);
+    let monitor = params
+        .get("monitor")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
     state
         .force_move_user_to_room(room_id, user_id, monitor)
         .await
 }
 
-async fn cmd_room_info(
-    state: &Arc<PlusServerState>,
-    params: &Value,
-) -> Result<Value, String> {
+async fn cmd_room_info(state: &Arc<PlusServerState>, params: &Value) -> Result<Value, String> {
     let room_id = params
         .get("room_id")
         .and_then(Value::as_str)
@@ -431,10 +407,7 @@ async fn cmd_room_info(
     }))
 }
 
-async fn cmd_room_history(
-    state: &Arc<PlusServerState>,
-    params: &Value,
-) -> Result<Value, String> {
+async fn cmd_room_history(state: &Arc<PlusServerState>, params: &Value) -> Result<Value, String> {
     let room_id = params
         .get("room_id")
         .and_then(Value::as_str)
@@ -504,10 +477,7 @@ async fn cmd_room_chat_history(
 /// `user_id` 必须是该房间**当前在线**的真实玩家：从 `room.users()`（在线玩家，
 /// 不含观战/离线/跨房）解析，伪造者不在名单内即拒绝——禁止跨房/离线伪造。
 /// 发送行为与真实玩家聊天一致：持久化 + `send_as` 广播 + 运行时事件。
-async fn cmd_room_chat_send(
-    state: &Arc<PlusServerState>,
-    params: &Value,
-) -> Result<Value, String> {
+async fn cmd_room_chat_send(state: &Arc<PlusServerState>, params: &Value) -> Result<Value, String> {
     let room_id = params
         .get("room_id")
         .and_then(Value::as_str)
@@ -558,7 +528,10 @@ async fn cmd_room_chat_send(
 }
 
 /// 解析 `room_id` 并克隆房间 Arc。
-async fn resolve_room(state: &Arc<PlusServerState>, room_id: &str) -> Result<Arc<crate::room::Room>, String> {
+async fn resolve_room(
+    state: &Arc<PlusServerState>,
+    room_id: &str,
+) -> Result<Arc<crate::room::Room>, String> {
     // 1. Exact short `RoomId` lookup first (OpenUDS commands use the short id).
     if let Ok(rid) = RoomId::try_from(room_id.to_string()) {
         let rooms = state.rooms.read().await;
@@ -577,37 +550,47 @@ async fn resolve_room(state: &Arc<PlusServerState>, room_id: &str) -> Result<Arc
 }
 
 /// `room.uuid` — 房间 UUID。
-async fn cmd_room_uuid(
-    state: &Arc<PlusServerState>,
-    params: &Value,
-) -> Result<Value, String> {
-    let room_id = params.get("room_id").and_then(Value::as_str).ok_or_else(|| "room_id required".to_string())?;
+async fn cmd_room_uuid(state: &Arc<PlusServerState>, params: &Value) -> Result<Value, String> {
+    let room_id = params
+        .get("room_id")
+        .and_then(Value::as_str)
+        .ok_or_else(|| "room_id required".to_string())?;
     let room = resolve_room(state, room_id).await?;
     Ok(serde_json::json!({"room_id": room.id.to_string(), "uuid": room.uuid.to_string()}))
 }
 
 /// `room.rounds` — 房间轮次列表（含轮次 UUID）。
-async fn cmd_room_rounds(
-    state: &Arc<PlusServerState>,
-    params: &Value,
-) -> Result<Value, String> {
-    let room_id = params.get("room_id").and_then(Value::as_str).ok_or_else(|| "room_id required".to_string())?;
+async fn cmd_room_rounds(state: &Arc<PlusServerState>, params: &Value) -> Result<Value, String> {
+    let room_id = params
+        .get("room_id")
+        .and_then(Value::as_str)
+        .ok_or_else(|| "room_id required".to_string())?;
     let room = resolve_room(state, room_id).await?;
-    let rounds: Vec<Value> = room.play_history.recent_sync().iter().map(|r| serde_json::json!({
-        "round_id": r.round_id.to_string(),
-        "chart_id": r.chart_id,
-        "chart_name": r.chart_name,
-    })).collect();
+    let rounds: Vec<Value> = room
+        .play_history
+        .recent_sync()
+        .iter()
+        .map(|r| {
+            serde_json::json!({
+                "round_id": r.round_id.to_string(),
+                "chart_id": r.chart_id,
+                "chart_name": r.chart_name,
+            })
+        })
+        .collect();
     Ok(serde_json::json!({"room_id": room.id.to_string(), "rounds": rounds}))
 }
 
 /// `room.round` — 按轮次 UUID 查单轮详情。
-async fn cmd_room_round(
-    state: &Arc<PlusServerState>,
-    params: &Value,
-) -> Result<Value, String> {
-    let room_id = params.get("room_id").and_then(Value::as_str).ok_or_else(|| "room_id required".to_string())?;
-    let round_id = params.get("round_id").and_then(Value::as_str).ok_or_else(|| "round_id required".to_string())?;
+async fn cmd_room_round(state: &Arc<PlusServerState>, params: &Value) -> Result<Value, String> {
+    let room_id = params
+        .get("room_id")
+        .and_then(Value::as_str)
+        .ok_or_else(|| "room_id required".to_string())?;
+    let round_id = params
+        .get("round_id")
+        .and_then(Value::as_str)
+        .ok_or_else(|| "round_id required".to_string())?;
     let room = resolve_room(state, room_id).await?;
     let round = room
         .play_history
@@ -615,16 +598,22 @@ async fn cmd_room_round(
         .into_iter()
         .find(|r| r.round_id.to_string() == round_id)
         .ok_or_else(|| format!("round {round_id} not found"))?;
-    let results: Vec<Value> = round.results.iter().map(|res| serde_json::json!({
-        "player": res.user_id,
-        "user_name": res.user_name,
-        "score": res.score,
-        "accuracy": res.accuracy,
-        "perfect": res.perfect, "good": res.good, "bad": res.bad, "miss": res.miss,
-        "max_combo": res.max_combo,
-        "full_combo": res.full_combo,
-        "aborted": res.aborted,
-    })).collect();
+    let results: Vec<Value> = round
+        .results
+        .iter()
+        .map(|res| {
+            serde_json::json!({
+                "player": res.user_id,
+                "user_name": res.user_name,
+                "score": res.score,
+                "accuracy": res.accuracy,
+                "perfect": res.perfect, "good": res.good, "bad": res.bad, "miss": res.miss,
+                "max_combo": res.max_combo,
+                "full_combo": res.full_combo,
+                "aborted": res.aborted,
+            })
+        })
+        .collect();
     Ok(serde_json::json!({
         "room_id": room.id.to_string(),
         "round_id": round.round_id.to_string(),
@@ -639,8 +628,14 @@ async fn cmd_room_set_hidden(
     state: &Arc<PlusServerState>,
     params: &Value,
 ) -> Result<Value, String> {
-    let room_id = params.get("room_id").and_then(Value::as_str).ok_or_else(|| "room_id required".to_string())?;
-    let hidden = params.get("hidden").and_then(Value::as_bool).ok_or_else(|| "hidden (bool) required".to_string())?;
+    let room_id = params
+        .get("room_id")
+        .and_then(Value::as_str)
+        .ok_or_else(|| "room_id required".to_string())?;
+    let hidden = params
+        .get("hidden")
+        .and_then(Value::as_bool)
+        .ok_or_else(|| "hidden (bool) required".to_string())?;
     state.room_commands.set_hidden(state, room_id, hidden).await
 }
 
@@ -649,9 +644,18 @@ async fn cmd_room_set_persistent(
     state: &Arc<PlusServerState>,
     params: &Value,
 ) -> Result<Value, String> {
-    let room_id = params.get("room_id").and_then(Value::as_str).ok_or_else(|| "room_id required".to_string())?;
-    let persistent = params.get("persistent").and_then(Value::as_bool).ok_or_else(|| "persistent (bool) required".to_string())?;
-    state.room_commands.set_persistent_empty(state, room_id, persistent).await
+    let room_id = params
+        .get("room_id")
+        .and_then(Value::as_str)
+        .ok_or_else(|| "room_id required".to_string())?;
+    let persistent = params
+        .get("persistent")
+        .and_then(Value::as_bool)
+        .ok_or_else(|| "persistent (bool) required".to_string())?;
+    state
+        .room_commands
+        .set_persistent_empty(state, room_id, persistent)
+        .await
 }
 
 /// `room.set_degraded` — 清除房间持久化降级标志。
@@ -659,9 +663,18 @@ async fn cmd_room_set_degraded(
     state: &Arc<PlusServerState>,
     params: &Value,
 ) -> Result<Value, String> {
-    let room_id = params.get("room_id").and_then(Value::as_str).ok_or_else(|| "room_id required".to_string())?;
-    let degraded = params.get("degraded").and_then(Value::as_bool).ok_or_else(|| "degraded (bool) required".to_string())?;
-    state.room_commands.set_degraded(state, room_id, degraded).await
+    let room_id = params
+        .get("room_id")
+        .and_then(Value::as_str)
+        .ok_or_else(|| "room_id required".to_string())?;
+    let degraded = params
+        .get("degraded")
+        .and_then(Value::as_bool)
+        .ok_or_else(|| "degraded (bool) required".to_string())?;
+    state
+        .room_commands
+        .set_degraded(state, room_id, degraded)
+        .await
 }
 
 /// `room.set_api_endpoint` — 设置房间 Phira API 端点。
@@ -669,21 +682,41 @@ async fn cmd_room_set_api_endpoint(
     state: &Arc<PlusServerState>,
     params: &Value,
 ) -> Result<Value, String> {
-    let room_id = params.get("room_id").and_then(Value::as_str).ok_or_else(|| "room_id required".to_string())?;
-    let endpoint = params.get("endpoint").and_then(Value::as_str).map(|s| s.to_string());
-    state.room_commands.set_phira_api_endpoint(state, room_id, endpoint).await
+    let room_id = params
+        .get("room_id")
+        .and_then(Value::as_str)
+        .ok_or_else(|| "room_id required".to_string())?;
+    let endpoint = params
+        .get("endpoint")
+        .and_then(Value::as_str)
+        .map(|s| s.to_string());
+    state
+        .room_commands
+        .set_phira_api_endpoint(state, room_id, endpoint)
+        .await
 }
 
 /// `room.ban` — 房间黑名单封禁（按房间名解析 UUID）。
-async fn cmd_room_ban(
-    state: &Arc<PlusServerState>,
-    params: &Value,
-) -> Result<Value, String> {
-    let room_id = params.get("room_id").and_then(Value::as_str).ok_or_else(|| "room_id required".to_string())?;
-    let user_id = params.get("user_id").and_then(Value::as_i64).map(|v| v as i32).ok_or_else(|| "user_id required".to_string())?;
-    let reason = params.get("reason").and_then(Value::as_str).unwrap_or("").to_string();
+async fn cmd_room_ban(state: &Arc<PlusServerState>, params: &Value) -> Result<Value, String> {
+    let room_id = params
+        .get("room_id")
+        .and_then(Value::as_str)
+        .ok_or_else(|| "room_id required".to_string())?;
+    let user_id = params
+        .get("user_id")
+        .and_then(Value::as_i64)
+        .map(|v| v as i32)
+        .ok_or_else(|| "user_id required".to_string())?;
+    let reason = params
+        .get("reason")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
     let room = resolve_room(state, room_id).await?;
-    state.ban_manager.room_ban_user(&room.uuid.to_string(), user_id, &reason).await?;
+    state
+        .ban_manager
+        .room_ban_user(&room.uuid.to_string(), user_id, &reason)
+        .await?;
     // A room ban must take effect immediately: remove the user from the room
     // (the session stays connected and may join other rooms).
     let _ = state
@@ -694,38 +727,56 @@ async fn cmd_room_ban(
 }
 
 /// `room.unban` — 房间黑名单解封。
-async fn cmd_room_unban(
-    state: &Arc<PlusServerState>,
-    params: &Value,
-) -> Result<Value, String> {
-    let room_id = params.get("room_id").and_then(Value::as_str).ok_or_else(|| "room_id required".to_string())?;
-    let user_id = params.get("user_id").and_then(Value::as_i64).map(|v| v as i32).ok_or_else(|| "user_id required".to_string())?;
+async fn cmd_room_unban(state: &Arc<PlusServerState>, params: &Value) -> Result<Value, String> {
+    let room_id = params
+        .get("room_id")
+        .and_then(Value::as_str)
+        .ok_or_else(|| "room_id required".to_string())?;
+    let user_id = params
+        .get("user_id")
+        .and_then(Value::as_i64)
+        .map(|v| v as i32)
+        .ok_or_else(|| "user_id required".to_string())?;
     let room = resolve_room(state, room_id).await?;
-    state.ban_manager.room_unban_user(&room.uuid.to_string(), user_id).await?;
+    state
+        .ban_manager
+        .room_unban_user(&room.uuid.to_string(), user_id)
+        .await?;
     Ok(serde_json::json!({"ok": true, "room_id": room_id, "user_id": user_id}))
 }
 
 /// `room.banlist` — 房间黑名单列表。
-async fn cmd_room_banlist(
-    state: &Arc<PlusServerState>,
-    params: &Value,
-) -> Result<Value, String> {
-    let room_id = params.get("room_id").and_then(Value::as_str).ok_or_else(|| "room_id required".to_string())?;
+async fn cmd_room_banlist(state: &Arc<PlusServerState>, params: &Value) -> Result<Value, String> {
+    let room_id = params
+        .get("room_id")
+        .and_then(Value::as_str)
+        .ok_or_else(|| "room_id required".to_string())?;
     let room = resolve_room(state, room_id).await?;
-    let bans: Vec<Value> = state.ban_manager.list_room_bans(&room.uuid.to_string()).await.iter().map(|b| serde_json::json!({
-        "user_id": b.user_id, "reason": b.reason, "banned_at": b.banned_at,
-    })).collect();
+    let bans: Vec<Value> = state
+        .ban_manager
+        .list_room_bans(&room.uuid.to_string())
+        .await
+        .iter()
+        .map(|b| {
+            serde_json::json!({
+                "user_id": b.user_id, "reason": b.reason, "banned_at": b.banned_at,
+            })
+        })
+        .collect();
     Ok(serde_json::json!({"room_id": room_id, "bans": bans}))
 }
 
 /// `room.whitelist` — 房间白名单列表。
-async fn cmd_room_whitelist(
-    state: &Arc<PlusServerState>,
-    params: &Value,
-) -> Result<Value, String> {
-    let room_id = params.get("room_id").and_then(Value::as_str).ok_or_else(|| "room_id required".to_string())?;
+async fn cmd_room_whitelist(state: &Arc<PlusServerState>, params: &Value) -> Result<Value, String> {
+    let room_id = params
+        .get("room_id")
+        .and_then(Value::as_str)
+        .ok_or_else(|| "room_id required".to_string())?;
     let room = resolve_room(state, room_id).await?;
-    let list = state.ban_manager.room_whitelist(&room.uuid.to_string()).await;
+    let list = state
+        .ban_manager
+        .room_whitelist(&room.uuid.to_string())
+        .await;
     Ok(serde_json::json!({"room_id": room_id, "whitelist": list}))
 }
 
@@ -734,10 +785,20 @@ async fn cmd_room_whitelist_add(
     state: &Arc<PlusServerState>,
     params: &Value,
 ) -> Result<Value, String> {
-    let room_id = params.get("room_id").and_then(Value::as_str).ok_or_else(|| "room_id required".to_string())?;
-    let user_id = params.get("user_id").and_then(Value::as_i64).map(|v| v as i32).ok_or_else(|| "user_id required".to_string())?;
+    let room_id = params
+        .get("room_id")
+        .and_then(Value::as_str)
+        .ok_or_else(|| "room_id required".to_string())?;
+    let user_id = params
+        .get("user_id")
+        .and_then(Value::as_i64)
+        .map(|v| v as i32)
+        .ok_or_else(|| "user_id required".to_string())?;
     let room = resolve_room(state, room_id).await?;
-    state.ban_manager.whitelist_add_user(&room.uuid.to_string(), user_id).await?;
+    state
+        .ban_manager
+        .whitelist_add_user(&room.uuid.to_string(), user_id)
+        .await?;
     Ok(serde_json::json!({"ok": true, "room_id": room_id, "user_id": user_id}))
 }
 
@@ -746,17 +807,24 @@ async fn cmd_room_whitelist_remove(
     state: &Arc<PlusServerState>,
     params: &Value,
 ) -> Result<Value, String> {
-    let room_id = params.get("room_id").and_then(Value::as_str).ok_or_else(|| "room_id required".to_string())?;
-    let user_id = params.get("user_id").and_then(Value::as_i64).map(|v| v as i32).ok_or_else(|| "user_id required".to_string())?;
+    let room_id = params
+        .get("room_id")
+        .and_then(Value::as_str)
+        .ok_or_else(|| "room_id required".to_string())?;
+    let user_id = params
+        .get("user_id")
+        .and_then(Value::as_i64)
+        .map(|v| v as i32)
+        .ok_or_else(|| "user_id required".to_string())?;
     let room = resolve_room(state, room_id).await?;
-    state.ban_manager.whitelist_remove_user(&room.uuid.to_string(), user_id).await?;
+    state
+        .ban_manager
+        .whitelist_remove_user(&room.uuid.to_string(), user_id)
+        .await?;
     Ok(serde_json::json!({"ok": true, "room_id": room_id, "user_id": user_id}))
 }
 
-async fn cmd_room_list(
-    state: &Arc<PlusServerState>,
-    _params: &Value,
-) -> Result<Value, String> {
+async fn cmd_room_list(state: &Arc<PlusServerState>, _params: &Value) -> Result<Value, String> {
     // Collect room references first, then query each outside the lock
     let rooms: Vec<Arc<crate::room::Room>> = {
         let rooms_guard = state.rooms.read().await;
@@ -793,10 +861,7 @@ async fn cmd_room_list(
 // Player Commands
 // ════════════════════════════════════════════════════════════════════
 
-async fn cmd_player_ban(
-    state: &Arc<PlusServerState>,
-    params: &Value,
-) -> Result<Value, String> {
+async fn cmd_player_ban(state: &Arc<PlusServerState>, params: &Value) -> Result<Value, String> {
     let user_id = params
         .get("user_id")
         .and_then(Value::as_i64)
@@ -811,10 +876,7 @@ async fn cmd_player_ban(
     Ok(serde_json::json!({"user_id": user_id, "reason": reason_str}))
 }
 
-async fn cmd_player_unban(
-    state: &Arc<PlusServerState>,
-    params: &Value,
-) -> Result<Value, String> {
+async fn cmd_player_unban(state: &Arc<PlusServerState>, params: &Value) -> Result<Value, String> {
     let user_id = params
         .get("user_id")
         .and_then(Value::as_i64)
@@ -824,17 +886,12 @@ async fn cmd_player_unban(
     Ok(serde_json::json!({"user_id": user_id}))
 }
 
-async fn cmd_player_banlist(
-    state: &Arc<PlusServerState>,
-) -> Result<Value, String> {
+async fn cmd_player_banlist(state: &Arc<PlusServerState>) -> Result<Value, String> {
     let bans = state.ban_manager.list_banned().await;
     Ok(serde_json::json!({"bans": bans}))
 }
 
-async fn cmd_player_ban_ip(
-    state: &Arc<PlusServerState>,
-    params: &Value,
-) -> Result<Value, String> {
+async fn cmd_player_ban_ip(state: &Arc<PlusServerState>, params: &Value) -> Result<Value, String> {
     let target = params
         .get("target")
         .or_else(|| params.get("user_id"))
@@ -901,10 +958,7 @@ async fn cmd_player_ip_history(
     Ok(serde_json::json!({"user_id": user_id, "ip_history": history}))
 }
 
-async fn cmd_player_info(
-    state: &Arc<PlusServerState>,
-    params: &Value,
-) -> Result<Value, String> {
+async fn cmd_player_info(state: &Arc<PlusServerState>, params: &Value) -> Result<Value, String> {
     let user_id = params
         .get("user_id")
         .and_then(Value::as_i64)
@@ -938,10 +992,7 @@ async fn cmd_player_info(
     }
 }
 
-async fn cmd_player_kick(
-    state: &Arc<PlusServerState>,
-    params: &Value,
-) -> Result<Value, String> {
+async fn cmd_player_kick(state: &Arc<PlusServerState>, params: &Value) -> Result<Value, String> {
     let user_id = params
         .get("user_id")
         .and_then(Value::as_i64)
@@ -955,21 +1006,19 @@ async fn cmd_player_kick(
 }
 
 /// `admin.id_list` — 管理员 ID 列表。
-async fn cmd_admin_id_list(
-    state: &Arc<PlusServerState>,
-    _params: &Value,
-) -> Result<Value, String> {
+async fn cmd_admin_id_list(state: &Arc<PlusServerState>, _params: &Value) -> Result<Value, String> {
     let mut ids: Vec<i32> = state.admin_ids.read().await.iter().copied().collect();
     ids.sort_unstable();
     Ok(serde_json::json!({ "admin_ids": ids }))
 }
 
 /// `admin.id_add` — 添加管理员 ID。
-async fn cmd_admin_id_add(
-    state: &Arc<PlusServerState>,
-    params: &Value,
-) -> Result<Value, String> {
-    let user_id = params.get("user_id").and_then(Value::as_i64).map(|v| v as i32).ok_or_else(|| "user_id required".to_string())?;
+async fn cmd_admin_id_add(state: &Arc<PlusServerState>, params: &Value) -> Result<Value, String> {
+    let user_id = params
+        .get("user_id")
+        .and_then(Value::as_i64)
+        .map(|v| v as i32)
+        .ok_or_else(|| "user_id required".to_string())?;
     let ids = state.add_admin_id(user_id).await;
     Ok(serde_json::json!({ "admin_ids": ids }))
 }
@@ -979,39 +1028,43 @@ async fn cmd_admin_id_remove(
     state: &Arc<PlusServerState>,
     params: &Value,
 ) -> Result<Value, String> {
-    let user_id = params.get("user_id").and_then(Value::as_i64).map(|v| v as i32).ok_or_else(|| "user_id required".to_string())?;
+    let user_id = params
+        .get("user_id")
+        .and_then(Value::as_i64)
+        .map(|v| v as i32)
+        .ok_or_else(|| "user_id required".to_string())?;
     let ids = state.remove_admin_id(user_id).await;
     Ok(serde_json::json!({ "admin_ids": ids }))
 }
 
 /// `admin.id_set` — 整体设置管理员 ID 列表。
-async fn cmd_admin_id_set(
-    state: &Arc<PlusServerState>,
-    params: &Value,
-) -> Result<Value, String> {
+async fn cmd_admin_id_set(state: &Arc<PlusServerState>, params: &Value) -> Result<Value, String> {
     let ids: Vec<i32> = params
         .get("user_ids")
         .and_then(Value::as_array)
-        .map(|arr| arr.iter().filter_map(|v| v.as_i64().map(|x| x as i32)).collect())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|v| v.as_i64().map(|x| x as i32))
+                .collect()
+        })
         .unwrap_or_default();
     let ids = state.set_admin_ids(ids).await;
     Ok(serde_json::json!({ "admin_ids": ids }))
 }
 
 /// `users.list` — 在线用户列表（id>0 真实玩家）。
-async fn cmd_users_list(
-    state: &Arc<PlusServerState>,
-    _params: &Value,
-) -> Result<Value, String> {
+async fn cmd_users_list(state: &Arc<PlusServerState>, _params: &Value) -> Result<Value, String> {
     let users = state.users.read().await;
     let list: Vec<Value> = users
         .iter()
         .filter(|(_, user)| user.id > 0)
-        .map(|(user_id, user)| serde_json::json!({
-            "user_id": user_id,
-            "name": user.name,
-            "online": true,
-        }))
+        .map(|(user_id, user)| {
+            serde_json::json!({
+                "user_id": user_id,
+                "name": user.name,
+                "online": true,
+            })
+        })
         .collect();
     Ok(serde_json::json!({ "users": list }))
 }
@@ -1022,10 +1075,7 @@ async fn cmd_users_list(
 
 /// `cli.execute` — 执行任意管理 CLI 命令（复用管理控制台命令路径）。
 /// 供 PPB / 外部工具程序化跑 CLI（如 `rooms`、`room set ...`、`config reload`）。
-async fn cmd_cli_execute(
-    state: &Arc<PlusServerState>,
-    params: &Value,
-) -> Result<Value, String> {
+async fn cmd_cli_execute(state: &Arc<PlusServerState>, params: &Value) -> Result<Value, String> {
     let command = params
         .get("command")
         .and_then(Value::as_str)
@@ -1034,9 +1084,7 @@ async fn cmd_cli_execute(
     Ok(serde_json::json!({ "output": lines }))
 }
 
-async fn cmd_server_stats(
-    state: &Arc<PlusServerState>,
-) -> Result<Value, String> {
+async fn cmd_server_stats(state: &Arc<PlusServerState>) -> Result<Value, String> {
     let user_count = state
         .users
         .read()
@@ -1060,9 +1108,7 @@ async fn cmd_server_stats(
     }))
 }
 
-async fn cmd_server_status(
-    state: &Arc<PlusServerState>,
-) -> Result<Value, String> {
+async fn cmd_server_status(state: &Arc<PlusServerState>) -> Result<Value, String> {
     Ok(serde_json::json!({
         "server": "Phira-mp+",
         "version": env!("CARGO_PKG_VERSION"),
@@ -1073,22 +1119,23 @@ async fn cmd_server_status(
     }))
 }
 
-async fn cmd_server_config_reload(
-    state: &Arc<PlusServerState>,
-) -> Result<Value, String> {
+async fn cmd_server_config_reload(state: &Arc<PlusServerState>) -> Result<Value, String> {
     // Reload YAML config from the original config path (same logic as CLI `config reload`)
     let path = std::path::Path::new(&state.config.config_path);
-    let content = std::fs::read_to_string(path)
-        .map_err(|e| format!("读取配置文件失败: {e}"))?;
-    let mut config: crate::server::PlusConfig = serde_yaml::from_str(&content)
-        .map_err(|e| format!("解析配置文件失败: {e}"))?;
+    let content = std::fs::read_to_string(path).map_err(|e| format!("读取配置文件失败: {e}"))?;
+    let mut config: crate::server::PlusConfig =
+        serde_yaml::from_str(&content).map_err(|e| format!("解析配置文件失败: {e}"))?;
     config.config_path = state.config.config_path.clone();
     if let Some(monitors) = state.config.cli_monitors_override.clone() {
         config.monitors = monitors.clone();
         config.cli_monitors_override = Some(monitors);
     }
-    config.normalize().map_err(|e| format!("配置规范化失败: {e}"))?;
-    config.validate().map_err(|e| format!("配置校验失败: {e}"))?;
+    config
+        .normalize()
+        .map_err(|e| format!("配置规范化失败: {e}"))?;
+    config
+        .validate()
+        .map_err(|e| format!("配置校验失败: {e}"))?;
 
     let admin_update = if !config.admin_phira_ids.is_empty() {
         Some(
@@ -1115,10 +1162,10 @@ async fn cmd_server_config_reload(
     Ok(serde_json::json!({"ok": true, "message": "config reloaded"}))
 }
 
-async fn cmd_server_shutdown(
-    state: &Arc<PlusServerState>,
-) -> Result<Value, String> {
-    state.shutting_down.store(true, std::sync::atomic::Ordering::Release);
+async fn cmd_server_shutdown(state: &Arc<PlusServerState>) -> Result<Value, String> {
+    state
+        .shutting_down
+        .store(true, std::sync::atomic::Ordering::Release);
     state.shutdown.notify_one();
     Ok(serde_json::json!({"ok": true, "message": "shutdown signal sent"}))
 }
@@ -1141,10 +1188,7 @@ async fn cmd_server_roomcreation(
 // Broadcast Commands
 // ════════════════════════════════════════════════════════════════════
 
-async fn cmd_broadcast_all(
-    state: &Arc<PlusServerState>,
-    params: &Value,
-) -> Result<Value, String> {
+async fn cmd_broadcast_all(state: &Arc<PlusServerState>, params: &Value) -> Result<Value, String> {
     let message = params
         .get("message")
         .and_then(Value::as_str)
@@ -1153,10 +1197,7 @@ async fn cmd_broadcast_all(
     Ok(serde_json::json!({"sent": sent}))
 }
 
-async fn cmd_broadcast_room(
-    state: &Arc<PlusServerState>,
-    params: &Value,
-) -> Result<Value, String> {
+async fn cmd_broadcast_room(state: &Arc<PlusServerState>, params: &Value) -> Result<Value, String> {
     let room_id = params
         .get("room_id")
         .and_then(Value::as_str)
@@ -1187,10 +1228,7 @@ async fn cmd_broadcast_room(
     Ok(serde_json::json!({"ok": true, "room_id": room_id}))
 }
 
-async fn cmd_broadcast_user(
-    state: &Arc<PlusServerState>,
-    params: &Value,
-) -> Result<Value, String> {
+async fn cmd_broadcast_user(state: &Arc<PlusServerState>, params: &Value) -> Result<Value, String> {
     let user_id = params
         .get("user_id")
         .and_then(Value::as_i64)
@@ -1227,9 +1265,7 @@ async fn cmd_broadcast_user(
 // Plugin Commands
 // ════════════════════════════════════════════════════════════════════
 
-async fn cmd_plugin_list(
-    state: &Arc<PlusServerState>,
-) -> Result<Value, String> {
+async fn cmd_plugin_list(state: &Arc<PlusServerState>) -> Result<Value, String> {
     let plugins = state.plugin_manager.list_plugins().await;
     let list: Vec<Value> = plugins
         .iter()
@@ -1247,10 +1283,7 @@ async fn cmd_plugin_list(
     Ok(serde_json::json!({"plugins": list, "total": list.len()}))
 }
 
-async fn cmd_plugin_enable(
-    state: &Arc<PlusServerState>,
-    params: &Value,
-) -> Result<Value, String> {
+async fn cmd_plugin_enable(state: &Arc<PlusServerState>, params: &Value) -> Result<Value, String> {
     let name = params
         .get("name")
         .and_then(Value::as_str)
@@ -1259,10 +1292,7 @@ async fn cmd_plugin_enable(
     Ok(serde_json::json!({"name": name}))
 }
 
-async fn cmd_plugin_disable(
-    state: &Arc<PlusServerState>,
-    params: &Value,
-) -> Result<Value, String> {
+async fn cmd_plugin_disable(state: &Arc<PlusServerState>, params: &Value) -> Result<Value, String> {
     let name = params
         .get("name")
         .and_then(Value::as_str)
@@ -1271,17 +1301,12 @@ async fn cmd_plugin_disable(
     Ok(serde_json::json!({"name": name}))
 }
 
-async fn cmd_plugin_reload(
-    state: &Arc<PlusServerState>,
-) -> Result<Value, String> {
+async fn cmd_plugin_reload(state: &Arc<PlusServerState>) -> Result<Value, String> {
     let count = state.plugin_manager.reload_plugins().await?;
     Ok(serde_json::json!({"loaded": count}))
 }
 
-async fn cmd_plugin_info(
-    state: &Arc<PlusServerState>,
-    params: &Value,
-) -> Result<Value, String> {
+async fn cmd_plugin_info(state: &Arc<PlusServerState>, params: &Value) -> Result<Value, String> {
     let name = params
         .get("name")
         .and_then(Value::as_str)
@@ -1302,10 +1327,7 @@ async fn cmd_plugin_info(
     }))
 }
 
-async fn cmd_plugin_remove(
-    state: &Arc<PlusServerState>,
-    params: &Value,
-) -> Result<Value, String> {
+async fn cmd_plugin_remove(state: &Arc<PlusServerState>, params: &Value) -> Result<Value, String> {
     let name = params
         .get("name")
         .and_then(Value::as_str)
@@ -1314,10 +1336,7 @@ async fn cmd_plugin_remove(
     Ok(serde_json::json!({"name": name}))
 }
 
-async fn cmd_plugin_call(
-    state: &Arc<PlusServerState>,
-    params: &Value,
-) -> Result<Value, String> {
+async fn cmd_plugin_call(state: &Arc<PlusServerState>, params: &Value) -> Result<Value, String> {
     let name = params
         .get("name")
         .and_then(Value::as_str)
@@ -1331,16 +1350,17 @@ async fn cmd_plugin_call(
         .and_then(Value::as_array)
         .cloned()
         .unwrap_or_default();
-    state.plugin_manager.call_plugin_api(name, method, args).await
+    state
+        .plugin_manager
+        .call_plugin_api(name, method, args)
+        .await
 }
 
 // ════════════════════════════════════════════════════════════════════
 // Runtime Commands
 // ════════════════════════════════════════════════════════════════════
 
-async fn cmd_runtime_status(
-    state: &Arc<PlusServerState>,
-) -> Result<Value, String> {
+async fn cmd_runtime_status(state: &Arc<PlusServerState>) -> Result<Value, String> {
     let persistence = state.persistence_worker.stats().await;
     let events = state
         .event_bus
@@ -1357,34 +1377,25 @@ async fn cmd_runtime_status(
     }))
 }
 
-async fn cmd_runtime_actors(
-    state: &Arc<PlusServerState>,
-) -> Result<Value, String> {
+async fn cmd_runtime_actors(state: &Arc<PlusServerState>) -> Result<Value, String> {
     let stats = state.room_commands.stats();
     Ok(serde_json::json!({
         "room_command_gateway": stats,
     }))
 }
 
-async fn cmd_runtime_persistence(
-    state: &Arc<PlusServerState>,
-) -> Result<Value, String> {
+async fn cmd_runtime_persistence(state: &Arc<PlusServerState>) -> Result<Value, String> {
     let stats = state.persistence_worker.stats().await;
     Ok(serde_json::to_value(stats).unwrap_or_default())
 }
 
-async fn cmd_runtime_phira(
-    state: &Arc<PlusServerState>,
-) -> Result<Value, String> {
+async fn cmd_runtime_phira(state: &Arc<PlusServerState>) -> Result<Value, String> {
     let stats = state.phira_client.stats();
     Ok(serde_json::to_value(stats).unwrap_or_default())
 }
 
 /// `logs.history` — 本进程运行以来的最近日志行（默认 100 条）。
-async fn cmd_logs_history(
-    _state: &Arc<PlusServerState>,
-    params: &Value,
-) -> Result<Value, String> {
+async fn cmd_logs_history(_state: &Arc<PlusServerState>, params: &Value) -> Result<Value, String> {
     let limit = params
         .get("limit")
         .and_then(Value::as_u64)
@@ -1392,15 +1403,15 @@ async fn cmd_logs_history(
         .unwrap_or(100)
         .clamp(1, 2000);
     let entries = crate::history::recent_log_entries(limit);
-    let lines = entries.iter().map(|entry| entry.line.clone()).collect::<Vec<_>>();
+    let lines = entries
+        .iter()
+        .map(|entry| entry.line.clone())
+        .collect::<Vec<_>>();
     Ok(serde_json::json!({ "entries": entries, "lines": lines, "count": lines.len() }))
 }
 
 /// `logs.input` — 本进程运行以来的最近管理输入（CLI/OpenUDS/管理员）。
-async fn cmd_logs_input(
-    _state: &Arc<PlusServerState>,
-    params: &Value,
-) -> Result<Value, String> {
+async fn cmd_logs_input(_state: &Arc<PlusServerState>, params: &Value) -> Result<Value, String> {
     let limit = params
         .get("limit")
         .and_then(Value::as_u64)
@@ -1444,10 +1455,7 @@ async fn cmd_persist_touches(
 }
 
 /// `persist.judges` — 查询持久化判定批次历史（对齐 WIT `query-judges`）。
-async fn cmd_persist_judges(
-    state: &Arc<PlusServerState>,
-    params: &Value,
-) -> Result<Value, String> {
+async fn cmd_persist_judges(state: &Arc<PlusServerState>, params: &Value) -> Result<Value, String> {
     let since = params
         .get("since")
         .and_then(Value::as_i64)
@@ -1477,10 +1485,7 @@ async fn cmd_persist_judges(
 
 /// `persist.rounds` — list durable round metadata used to resolve Replay
 /// identity to its chart and room without scanning telemetry payloads.
-async fn cmd_persist_rounds(
-    state: &Arc<PlusServerState>,
-    params: &Value,
-) -> Result<Value, String> {
+async fn cmd_persist_rounds(state: &Arc<PlusServerState>, params: &Value) -> Result<Value, String> {
     let limit = params
         .get("limit")
         .and_then(Value::as_u64)
@@ -1488,7 +1493,10 @@ async fn cmd_persist_rounds(
         .clamp(1, 1000) as usize;
     let offset = params.get("offset").and_then(Value::as_u64).unwrap_or(0) as usize;
     let round_uuid = params.get("round_uuid").and_then(Value::as_str);
-    let player_id = params.get("player_id").and_then(Value::as_i64).map(|v| v as i32);
+    let player_id = params
+        .get("player_id")
+        .and_then(Value::as_i64)
+        .map(|v| v as i32);
 
     let filtered = state
         .round_store
@@ -1499,7 +1507,11 @@ async fn cmd_persist_rounds(
         .filter(|round| player_id.map_or(true, |wanted| round.players.contains(&wanted)))
         .collect::<Vec<_>>();
     let total = filtered.len();
-    let rounds = filtered.into_iter().skip(offset).take(limit).collect::<Vec<_>>();
+    let rounds = filtered
+        .into_iter()
+        .skip(offset)
+        .take(limit)
+        .collect::<Vec<_>>();
     let count = rounds.len();
     let next_offset = (offset + count < total).then_some(offset + count);
     Ok(serde_json::json!({

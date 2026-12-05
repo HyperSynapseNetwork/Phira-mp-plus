@@ -41,21 +41,25 @@ pub fn create_backup(config_path: &str, output_dir: &str) -> Result<String, Stri
     }
 
     // Copy WAL + dead-letter + extension data
-    for entry in ["data/persistence-worker.wal.jsonl", "data/persistence-dead-letter.jsonl", "data/extensions.json"] {
+    for entry in [
+        "data/persistence-worker.wal.jsonl",
+        "data/persistence-dead-letter.jsonl",
+        "data/extensions.json",
+    ] {
         let src = Path::new(entry);
         if src.exists() {
             if let Some(parent) = src.parent() {
                 let dst = data_dir.join(parent);
                 fs::create_dir_all(&dst).map_err(|e| format!("create data subdir: {e}"))?;
             }
-            fs::copy(src, data_dir.join(entry))
-                .map_err(|e| format!("copy {entry}: {e}"))?;
+            fs::copy(src, data_dir.join(entry)).map_err(|e| format!("copy {entry}: {e}"))?;
         }
     }
 
     // Generate SHA-256 manifest
     let manifest_path = backup_dir.join("MANIFEST.sha256");
-    let mut manifest = fs::File::create(&manifest_path).map_err(|e| format!("create manifest: {e}"))?;
+    let mut manifest =
+        fs::File::create(&manifest_path).map_err(|e| format!("create manifest: {e}"))?;
     let mut file_count = 0u64;
     let mut total_size = 0u64;
 
@@ -65,7 +69,8 @@ pub fn create_backup(config_path: &str, output_dir: &str) -> Result<String, Stri
             continue;
         }
         let relative = entry_path.strip_prefix(&backup_dir).unwrap();
-        let data = fs::read(&entry_path).map_err(|e| format!("read {}: {e}", entry_path.display()))?;
+        let data =
+            fs::read(&entry_path).map_err(|e| format!("read {}: {e}", entry_path.display()))?;
         let hash = sha256(&data);
         let hex_hash: String = hash.iter().map(|b| format!("{b:02x}")).collect();
         writeln!(manifest, "{hex_hash}  {}", relative.display())
@@ -96,8 +101,7 @@ pub fn verify_backup(path: &str) -> Result<VerifyReport, String> {
         return Err(format!("MANIFEST.sha256 not found in {path}"));
     }
 
-    let manifest = fs::File::open(&manifest_path)
-        .map_err(|e| format!("open manifest: {e}"))?;
+    let manifest = fs::File::open(&manifest_path).map_err(|e| format!("open manifest: {e}"))?;
     let reader = std::io::BufReader::new(manifest);
 
     let mut file_count = 0usize;
@@ -121,10 +125,7 @@ pub fn verify_backup(path: &str) -> Result<VerifyReport, String> {
         }
 
         let data = fs::read(&full_path).map_err(|e| format!("read {relative_path}: {e}"))?;
-        let actual_hash: String = sha256(&data)
-            .iter()
-            .map(|b| format!("{b:02x}"))
-            .collect();
+        let actual_hash: String = sha256(&data).iter().map(|b| format!("{b:02x}")).collect();
 
         if actual_hash != expected_hash {
             return Err(format!(

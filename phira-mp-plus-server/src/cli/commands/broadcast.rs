@@ -138,9 +138,10 @@ impl CliHandler {
             let content = format!("[管理员消息] {}", message);
             // 管理员消息非房间状态事件，cutover 不适用。
             user.try_send(
-                phira_mp_common::ServerCommand::Message(
-                    phira_mp_common::Message::Chat { user: 0, content },
-                ),
+                phira_mp_common::ServerCommand::Message(phira_mp_common::Message::Chat {
+                    user: 0,
+                    content,
+                }),
                 None,
             )
             .await;

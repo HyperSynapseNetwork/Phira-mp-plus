@@ -63,8 +63,11 @@ impl CliHandler {
             stats.wal_compactions,
             stats.wal_bytes,
         ));
-        self.out(format!("  {} last_err:  {}", c::dim("│"),
-            stats.last_error.clone().unwrap_or_else(|| "-".to_string())));
+        self.out(format!(
+            "  {} last_err:  {}",
+            c::dim("│"),
+            stats.last_error.clone().unwrap_or_else(|| "-".to_string())
+        ));
         if !stats.db_dispatch.is_empty() {
             self.out(format!("  {} db ack latency by pipeline", c::cyan("▸")));
             for (pipeline, latency) in &stats.db_dispatch {
@@ -75,7 +78,12 @@ impl CliHandler {
                     .unwrap_or(0);
                 self.out(format!(
                     "    {:<22} samples={} avg={}ms max={}ms last={}ms failures={}",
-                    pipeline, latency.samples, latency.avg_ms, latency.max_ms, latency.last_ms, failures
+                    pipeline,
+                    latency.samples,
+                    latency.avg_ms,
+                    latency.max_ms,
+                    latency.last_ms,
+                    failures
                 ));
             }
         }
@@ -95,13 +103,19 @@ impl CliHandler {
             }
         }
         self.out(format!("  {} 低频生产事件由 PersistenceWorker 写入；数据库重试耗尽后写入本地 JSONL dead-letter，不再静默丢弃", c::dim("▸")));
-        self.out(format!("  {} Touch/Judge 统一通过 HighFrequencyWriter 写入, bypasses WAL", c::dim("▸")));
+        self.out(format!(
+            "  {} Touch/Judge 统一通过 HighFrequencyWriter 写入, bypasses WAL",
+            c::dim("▸")
+        ));
         self.out(format!(
             "  {} Touch/Judge 持久化不依赖 active monitor；active monitor 只控制实时 monitor 广播",
             c::dim("▸")
         ));
         self.out(format!("  {} BenchmarkReport 通过 PersistenceWorker 幂等写入 mp_runtime_benchmark_reports，供 CLI 内部查询读取", c::dim("▸")));
         self.out(format!("  {} PersistenceWorker 对普通事件施加有界背压；数据库重试耗尽后进入 dead-letter，dead-letter 再失败会触发 degraded", c::dim("▸")));
-        self.out(format!("  {} HighFrequencyWriter 的 Flush/Shutdown 返回真实数据库结果", c::dim("▸")));
+        self.out(format!(
+            "  {} HighFrequencyWriter 的 Flush/Shutdown 返回真实数据库结果",
+            c::dim("▸")
+        ));
     }
 }

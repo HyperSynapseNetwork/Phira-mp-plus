@@ -10,7 +10,7 @@
 //! - `super::postgres` — PostgreSQL COPY helpers
 
 use crate::db::DbManager;
-use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::sync::{mpsc, oneshot};
@@ -178,7 +178,9 @@ impl HighFrequencyWriter {
         let _gate = self.admission_gate.lock().await;
         if self.closed.load(Ordering::Acquire) {
             self.stats.dropped.fetch_add(1, Ordering::Relaxed);
-            self.stats.dropped_points.fetch_add(item.item_count() as u64, Ordering::Relaxed);
+            self.stats
+                .dropped_points
+                .fetch_add(item.item_count() as u64, Ordering::Relaxed);
             return Err("high frequency writer is shutting down".to_string());
         }
         let points = item.item_count() as u64;
@@ -186,52 +188,86 @@ impl HighFrequencyWriter {
         // the item carries its position in the global admission order through
         // both the main and overflow paths.  The sequence is used by flush to
         // determine committed_sequence.
-        let seq = self.stats.admission_sequence.fetch_add(1, Ordering::Relaxed);
+        let seq = self
+            .stats
+            .admission_sequence
+            .fetch_add(1, Ordering::Relaxed);
         item.admission_seq = seq;
 
         match self.tx.try_send(HfMessage::Item(item)) {
             Ok(()) => {
                 self.stats.received.fetch_add(1, Ordering::Relaxed);
-                self.stats.received_points.fetch_add(points, Ordering::Relaxed);
+                self.stats
+                    .received_points
+                    .fetch_add(points, Ordering::Relaxed);
                 // Only update last_accepted_sequence AFTER the item successfully
                 // enters the main queue.  Dropped items must NOT advance this
                 // counter — otherwise Flush can target a seq that was never
                 // accepted and hang forever.
-                self.stats.last_accepted_sequence.fetch_max(seq, Ordering::AcqRel);
+                self.stats
+                    .last_accepted_sequence
+                    .fetch_max(seq, Ordering::AcqRel);
                 Ok(EnqueueOutcome::MainQueue)
             }
             Err(mpsc::error::TrySendError::Full(HfMessage::Item(item))) => {
                 // 主队列满时尝试 overflow queue
                 self.stats.queue_full_count.fetch_add(1, Ordering::Relaxed);
                 self.stats.received.fetch_add(1, Ordering::Relaxed);
-                self.stats.received_points.fetch_add(points, Ordering::Relaxed);
+                self.stats
+                    .received_points
+                    .fetch_add(points, Ordering::Relaxed);
                 let kind = item.kind.as_str().to_string();
                 if let Some(overflow) = self.overflow_tx.as_ref() {
-                    let overflow_item = OverflowItem { item, enqueued_at_ms: now_ms() };
+                    let overflow_item = OverflowItem {
+                        item,
+                        enqueued_at_ms: now_ms(),
+                    };
                     if overflow.try_send(overflow_item).is_err() {
                         // Overflow full — finally drop
                         self.stats.dropped.fetch_add(1, Ordering::Relaxed);
-                        self.stats.dropped_points.fetch_add(points, Ordering::Relaxed);
-                        self.stats.sequence_tracker.lock().unwrap().mark_dropped(seq);
-                        warn!("high frequency writer overflow queue full; item dropped (kind={kind})");
+                        self.stats
+                            .dropped_points
+                            .fetch_add(points, Ordering::Relaxed);
+                        self.stats
+                            .sequence_tracker
+                            .lock()
+                            .unwrap()
+                            .mark_dropped(seq);
+                        warn!(
+                            "high frequency writer overflow queue full; item dropped (kind={kind})"
+                        );
                         Ok(EnqueueOutcome::Dropped)
                     } else {
                         // Only update after accepted into overflow queue.
-                        self.stats.last_accepted_sequence.fetch_max(seq, Ordering::AcqRel);
+                        self.stats
+                            .last_accepted_sequence
+                            .fetch_max(seq, Ordering::AcqRel);
                         Ok(EnqueueOutcome::OverflowQueue)
                     }
                 } else {
                     self.stats.dropped.fetch_add(1, Ordering::Relaxed);
-                    self.stats.dropped_points.fetch_add(points, Ordering::Relaxed);
-                    self.stats.sequence_tracker.lock().unwrap().mark_dropped(seq);
+                    self.stats
+                        .dropped_points
+                        .fetch_add(points, Ordering::Relaxed);
+                    self.stats
+                        .sequence_tracker
+                        .lock()
+                        .unwrap()
+                        .mark_dropped(seq);
                     warn!("high frequency writer queue full; item dropped (kind={kind})");
                     Ok(EnqueueOutcome::Dropped)
                 }
             }
             Err(mpsc::error::TrySendError::Closed(HfMessage::Item(_item))) => {
                 self.stats.dropped.fetch_add(1, Ordering::Relaxed);
-                self.stats.dropped_points.fetch_add(points, Ordering::Relaxed);
-                self.stats.sequence_tracker.lock().unwrap().mark_dropped(seq);
+                self.stats
+                    .dropped_points
+                    .fetch_add(points, Ordering::Relaxed);
+                self.stats
+                    .sequence_tracker
+                    .lock()
+                    .unwrap()
+                    .mark_dropped(seq);
                 let kind = _item.kind.as_str().to_string();
                 warn!("high frequency writer queue closed; item dropped (kind={kind})");
                 Err("high frequency writer is closed".to_string())
@@ -263,7 +299,16 @@ impl HighFrequencyWriter {
         // consumes from the reply budget.
         let deadline = std::time::Instant::now() + timeout;
         let send_timeout = deadline.saturating_duration_since(std::time::Instant::now());
-        match tokio::time::timeout(send_timeout, self.tx.send(HfMessage::Flush { reply, target_seq, deadline_ms })).await {
+        match tokio::time::timeout(
+            send_timeout,
+            self.tx.send(HfMessage::Flush {
+                reply,
+                target_seq,
+                deadline_ms,
+            }),
+        )
+        .await
+        {
             Ok(Ok(())) => {}
             Ok(Err(_)) => return Err("high frequency writer is closed".to_string()),
             Err(_) => return Err("high frequency flush send timed out".to_string()),
@@ -321,7 +366,9 @@ impl HighFrequencyWriter {
                     return Err("high frequency writer already shut down cleanly".to_string());
                 }
                 SHUTDOWN_TERMINATED_DATA_LOSS => {
-                    return Err("high frequency writer already shut down with data loss".to_string());
+                    return Err(
+                        "high frequency writer already shut down with data loss".to_string()
+                    );
                 }
                 SHUTDOWN_TERMINATED_FAILED => {
                     return Err("high frequency writer already shut down with failure".to_string());
@@ -331,24 +378,32 @@ impl HighFrequencyWriter {
         }
         self.closed.store(true, Ordering::Release);
         let send_timeout = deadline.saturating_duration_since(std::time::Instant::now());
-        match tokio::time::timeout(send_timeout, self.tx.send(HfMessage::Shutdown { reply, deadline_ms })).await {
+        match tokio::time::timeout(
+            send_timeout,
+            self.tx.send(HfMessage::Shutdown { reply, deadline_ms }),
+        )
+        .await
+        {
             Ok(Ok(())) => {}
             Ok(Err(_)) => {
                 // Channel closed — the worker is already gone.  The control was
                 // never delivered, so record ControlNotSent (not Open).  Retry
                 // is permitted but will observe the closed channel and fail.
-                self.shutdown_state.store(SHUTDOWN_CONTROL_NOT_SENT, Ordering::Release);
+                self.shutdown_state
+                    .store(SHUTDOWN_CONTROL_NOT_SENT, Ordering::Release);
                 return Err("high frequency writer is closed".to_string());
             }
             Err(_) => {
                 // Send timed out — the control was never placed in the channel.
                 // Record ControlNotSent so a retry may proceed (the worker may
                 // still be alive), but never fake a terminated state.
-                self.shutdown_state.store(SHUTDOWN_CONTROL_NOT_SENT, Ordering::Release);
+                self.shutdown_state
+                    .store(SHUTDOWN_CONTROL_NOT_SENT, Ordering::Release);
                 return Err("high frequency shutdown send timed out".to_string());
             }
         }
-        self.shutdown_state.store(SHUTDOWN_CONTROL_SENT, Ordering::Release);
+        self.shutdown_state
+            .store(SHUTDOWN_CONTROL_SENT, Ordering::Release);
         // Reply wait uses the REMAINING time after the send phase.
         let reply_timeout = deadline.saturating_duration_since(std::time::Instant::now());
         let result = match tokio::time::timeout(reply_timeout, rx).await {
@@ -379,9 +434,7 @@ impl HighFrequencyWriter {
     pub fn is_terminated(&self) -> bool {
         matches!(
             self.shutdown_state.load(Ordering::Acquire),
-            SHUTDOWN_TERMINATED_CLEAN
-                | SHUTDOWN_TERMINATED_DATA_LOSS
-                | SHUTDOWN_TERMINATED_FAILED
+            SHUTDOWN_TERMINATED_CLEAN | SHUTDOWN_TERMINATED_DATA_LOSS | SHUTDOWN_TERMINATED_FAILED
         )
     }
 
@@ -417,7 +470,7 @@ async fn run_hf_writer(
 ) {
     let flush_interval = Duration::from_millis(config.flush_interval_ms.max(100));
     let max_batch_size = config.max_batch_size.max(1);
-    let max_retries = config.max_retries;  // 0 = unlimited by count (bounded by deadline)
+    let max_retries = config.max_retries; // 0 = unlimited by count (bounded by deadline)
     let retry_max_age_ms = config.retry_max_age_ms as i64;
     let overflow_max_age_ms = config.overflow_max_age_ms as i64;
     let mut batch: Vec<HighFrequencyItem> = Vec::with_capacity(max_batch_size);
@@ -613,7 +666,9 @@ async fn drain_overflow(
     max_age_ms: i64,
     max_items: usize,
 ) {
-    let Some(rx) = overflow_rx.as_mut() else { return };
+    let Some(rx) = overflow_rx.as_mut() else {
+        return;
+    };
     if max_items == 0 {
         return;
     }
@@ -629,8 +684,14 @@ async fn drain_overflow(
                 if max_age_ms > 0 && age > max_age_ms {
                     // Overflow item expired — drop it
                     stats.dropped.fetch_add(1, Ordering::Relaxed);
-                    stats.dropped_points.fetch_add(overflow.item.item_count() as u64, Ordering::Relaxed);
-                    stats.sequence_tracker.lock().unwrap().mark_dropped(overflow.item.admission_seq);
+                    stats
+                        .dropped_points
+                        .fetch_add(overflow.item.item_count() as u64, Ordering::Relaxed);
+                    stats
+                        .sequence_tracker
+                        .lock()
+                        .unwrap()
+                        .mark_dropped(overflow.item.admission_seq);
                     continue;
                 }
                 batch.push(overflow.item);
@@ -675,11 +736,7 @@ async fn flush_batch(
     // write is re-attempted.
     let min_seq = items.iter().map(|i| i.admission_seq).min().unwrap_or(0);
     let max_seq = items.iter().map(|i| i.admission_seq).max().unwrap_or(0);
-    let batch_id = super::postgres::batch_uuid(
-        min_seq,
-        max_seq,
-        crate::server_instance::current(),
-    );
+    let batch_id = super::postgres::batch_uuid(min_seq, max_seq, crate::server_instance::current());
     let records = super::postgres::extract_runtime_records(&batch_id, &items);
     let record_count = records.len() as u64;
     let point_count: u64 = items.iter().map(|i| i.item_count() as u64).sum();
@@ -716,9 +773,7 @@ async fn flush_batch(
             if effective_max_retries > 0 && attempt >= effective_max_retries {
                 warn!(
                     attempt,
-                    effective_max_retries,
-                    reason,
-                    "max retries exceeded, dropping batch"
+                    effective_max_retries, reason, "max retries exceeded, dropping batch"
                 );
                 break;
             }
@@ -727,9 +782,7 @@ async fn flush_batch(
                 if now_ms() >= deadline_ms {
                     warn!(
                         attempt = attempt + 1,
-                        max_retries,
-                        reason,
-                        "retry deadline exceeded, dropping batch"
+                        max_retries, reason, "retry deadline exceeded, dropping batch"
                     );
                     break;
                 }
@@ -759,13 +812,17 @@ async fn flush_batch(
                 Some(dl) => {
                     let remaining_ms = (dl - now_ms()).max(0) as u64;
                     if remaining_ms > 0 {
-                        match tokio::time::timeout(Duration::from_millis(remaining_ms), attempt_write).await {
+                        match tokio::time::timeout(
+                            Duration::from_millis(remaining_ms),
+                            attempt_write,
+                        )
+                        .await
+                        {
                             Ok(v) => v,
                             Err(_) => {
                                 warn!(
                                     attempt = attempt + 1,
-                                    reason,
-                                    "high frequency DB write timed out before deadline"
+                                    reason, "high frequency DB write timed out before deadline"
                                 );
                                 false
                             }
@@ -779,28 +836,24 @@ async fn flush_batch(
         };
 
         if ok {
-            stats
-                .committed
-                .fetch_add(record_count, Ordering::Relaxed);
+            stats.committed.fetch_add(record_count, Ordering::Relaxed);
             stats
                 .committed_points
                 .fetch_add(point_count, Ordering::Relaxed);
             stats.last_database_error_at.store(0, Ordering::Relaxed);
             debug!(
                 items = items.len(),
-                point_count,
-                reason,
-                "high frequency batch committed"
+                point_count, reason, "high frequency batch committed"
             );
             return Ok(());
         }
 
-        stats.last_database_error_at.store(now_ms() as u64, Ordering::Relaxed);
+        stats
+            .last_database_error_at
+            .store(now_ms() as u64, Ordering::Relaxed);
         warn!(
             attempt = attempt + 1,
-            max_retries,
-            reason,
-            "high frequency batch write failed"
+            max_retries, reason, "high frequency batch write failed"
         );
 
         attempt += 1;
@@ -822,9 +875,7 @@ async fn flush_batch(
             .continuous_committed_watermark
             .store(tracker.watermark(), Ordering::Relaxed);
     }
-    stats
-        .dropped
-        .fetch_add(record_count, Ordering::Relaxed);
+    stats.dropped.fetch_add(record_count, Ordering::Relaxed);
     stats
         .dropped_points
         .fetch_add(point_count, Ordering::Relaxed);
@@ -861,11 +912,22 @@ async fn flush_and_update_seq(
 ) -> Result<(), String> {
     let seqs: Vec<u64> = batch.iter().map(|i| i.admission_seq).collect();
     let target_seq = seqs.iter().max().copied().unwrap_or(0);
-    let result = flush_batch(batch, stats, db, max_retries, retry_max_age_ms, message_deadline_ms, reason).await;
+    let result = flush_batch(
+        batch,
+        stats,
+        db,
+        max_retries,
+        retry_max_age_ms,
+        message_deadline_ms,
+        reason,
+    )
+    .await;
     if result.is_ok() && target_seq > 0 {
         let current = stats.committed_sequence.load(Ordering::Relaxed);
         if target_seq > current {
-            stats.committed_sequence.store(target_seq, Ordering::Relaxed);
+            stats
+                .committed_sequence
+                .store(target_seq, Ordering::Relaxed);
         }
         // Mark committed using the batch's actual sequence intervals so that
         // gaps in the batch are not falsely committed.
@@ -884,7 +946,9 @@ async fn flush_and_update_seq(
             tracker.mark_committed(start, end);
             i += 1;
         }
-        stats.continuous_committed_watermark.store(tracker.watermark(), Ordering::Relaxed);
+        stats
+            .continuous_committed_watermark
+            .store(tracker.watermark(), Ordering::Relaxed);
     }
     result
 }
@@ -894,8 +958,8 @@ async fn flush_and_update_seq(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::persistence::high_frequency::HighFrequencyKind;
     use crate::db::DbManager;
+    use crate::persistence::high_frequency::HighFrequencyKind;
     use serde_json::json;
     use std::sync::Arc;
 

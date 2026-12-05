@@ -89,6 +89,8 @@ jobs:
           make -C phira-mp-plus-server/tests/test-plugin
       - name: Deployment configurator self-test
         run: sh install.sh --self-test
+      - name: Format
+        run: cargo fmt --all -- --check
       - name: Check
         run: cargo check --locked --workspace --all-targets --all-features
       - name: Tests

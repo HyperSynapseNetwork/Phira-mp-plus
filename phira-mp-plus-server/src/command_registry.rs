@@ -420,7 +420,10 @@ impl CommandRegistry {
         // 命名空间根（`help room`）：列出子命令。
         let normalized = normalize_command_name(name_or_alias);
         let children = self.children.get(&normalized)?;
-        let mut lines = vec!["NAMESPACE".to_string(), format!("    {normalized} <子命令>")];
+        let mut lines = vec![
+            "NAMESPACE".to_string(),
+            format!("    {normalized} <子命令>"),
+        ];
         lines.push(String::new());
         lines.push("SUBCOMMANDS".to_string());
         for sub in children {

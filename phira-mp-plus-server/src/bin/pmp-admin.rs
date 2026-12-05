@@ -64,9 +64,7 @@ fn main() {
                         Ok(report) => {
                             println!(
                                 "Backup valid: {} files, {} bytes, {} manifest entries",
-                                report.file_count,
-                                report.total_size,
-                                report.manifest_entries,
+                                report.file_count, report.total_size, report.manifest_entries,
                             );
                         }
                         Err(e) => {

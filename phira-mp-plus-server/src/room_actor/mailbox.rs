@@ -443,9 +443,9 @@ async fn run_lifecycle_maintenance(
                         InternalRoomState::Playing { results, aborted } => {
                             let members = &as_.state.members.users;
                             !members.is_empty()
-                                && members.iter().all(|id| {
-                                    results.contains_key(id) || aborted.contains(id)
-                                })
+                                && members
+                                    .iter()
+                                    .all(|id| results.contains_key(id) || aborted.contains(id))
                         }
                         _ => false,
                     };

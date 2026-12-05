@@ -16,7 +16,6 @@ pub struct UnfinishedRound {
     pub started_at: i64,
 }
 
-
 fn now_ms() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -27,8 +26,7 @@ fn now_ms() -> i64 {
 impl DbManager {
     pub async fn open_round(&self, meta: &crate::round_store::RoundMeta) -> bool {
         let Self::Pg(pool) = self;
-        let players =
-            serde_json::to_value(&meta.players).unwrap_or_else(|_| serde_json::json!([]));
+        let players = serde_json::to_value(&meta.players).unwrap_or_else(|_| serde_json::json!([]));
         let payload = serde_json::to_value(meta).unwrap_or_default();
         let now = now_ms();
         let Ok(mut transaction) = pool.begin().await else {
@@ -129,7 +127,6 @@ impl DbManager {
         }
         transaction.commit().await.is_ok()
     }
-
 
     pub async fn record_round_result(
         &self,
@@ -394,7 +391,8 @@ impl DbManager {
         )
         .fetch_all(pool)
         .await?;
-        Ok(rows.iter()
+        Ok(rows
+            .iter()
             .filter_map(|row| {
                 Some(UnfinishedRound {
                     round_uuid: row.try_get::<String, _>("round_uuid").ok()?,
@@ -461,12 +459,10 @@ impl DbManager {
     /// Return the highest schema version recorded in `_pmp_schema_version`.
     pub async fn get_schema_version(&self) -> Option<i32> {
         let Self::Pg(pool) = self;
-        let row = sqlx::query(
-            "SELECT MAX(version) AS version FROM _pmp_schema_version",
-        )
-        .fetch_optional(pool)
-        .await
-        .ok()??;
+        let row = sqlx::query("SELECT MAX(version) AS version FROM _pmp_schema_version")
+            .fetch_optional(pool)
+            .await
+            .ok()??;
         row.try_get::<i32, _>("version").ok()
     }
 

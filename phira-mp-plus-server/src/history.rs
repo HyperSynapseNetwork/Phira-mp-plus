@@ -7,7 +7,10 @@
 
 use serde::Serialize;
 use std::collections::VecDeque;
-use std::sync::{atomic::{AtomicU64, Ordering}, Mutex, OnceLock};
+use std::sync::{
+    atomic::{AtomicU64, Ordering},
+    Mutex, OnceLock,
+};
 
 /// 日志环形缓冲上限。
 const LOG_RING_CAP: usize = 2000;
@@ -82,7 +85,10 @@ pub fn recent_log_entries(limit: usize) -> Vec<LogHistoryEntry> {
 
 /// 兼容旧调用者：只返回日志文本。
 pub fn recent_logs(limit: usize) -> Vec<String> {
-    recent_log_entries(limit).into_iter().map(|entry| entry.line).collect()
+    recent_log_entries(limit)
+        .into_iter()
+        .map(|entry| entry.line)
+        .collect()
 }
 
 /// 最近 N 条输入记录（新→旧）。

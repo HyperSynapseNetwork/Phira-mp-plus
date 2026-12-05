@@ -70,7 +70,11 @@ impl CliHandler {
 
     pub(in crate::cli) async fn dispatch_ban_ip_command(&self, args: &[&str]) {
         if args.is_empty() {
-            self.out(format!("  {} {} <Phira ID|IP> [原因]", c::yellow("?"), c::bold("ban ip")));
+            self.out(format!(
+                "  {} {} <Phira ID|IP> [原因]",
+                c::yellow("?"),
+                c::bold("ban ip")
+            ));
             return;
         }
         let reason = if args.len() >= 2 {
@@ -104,12 +108,20 @@ impl CliHandler {
         let uid: i32 = match args[0].parse() {
             Ok(id) => id,
             Err(_) => {
-                self.out(format!("  {} '{}' 既不是 IP 也不是用户 ID", c::red("✗"), args[0]));
+                self.out(format!(
+                    "  {} '{}' 既不是 IP 也不是用户 ID",
+                    c::red("✗"),
+                    args[0]
+                ));
                 return;
             }
         };
         let crate::db::DbManager::Pg(pool) = &self.state.db_manager;
-        let count = self.state.ban_manager.ban_user_ips(uid, &reason, pool).await;
+        let count = self
+            .state
+            .ban_manager
+            .ban_user_ips(uid, &reason, pool)
+            .await;
         let disconnected = if count > 0 {
             self.state.disconnect_banned_user(uid, &reason).await
         } else {
@@ -120,7 +132,11 @@ impl CliHandler {
             c::green("✓"),
             uid,
             count,
-            if disconnected { "，在线会话已断开" } else { "" }
+            if disconnected {
+                "，在线会话已断开"
+            } else {
+                ""
+            }
         ));
     }
 
@@ -144,7 +160,11 @@ impl CliHandler {
 
     pub(in crate::cli) async fn dispatch_user_ip_history(&self, args: &[&str]) {
         if args.is_empty() {
-            self.out(format!("  {} {} <用户ID>", c::yellow("?"), c::bold("ip-history")));
+            self.out(format!(
+                "  {} {} <用户ID>",
+                c::yellow("?"),
+                c::bold("ip-history")
+            ));
             return;
         }
         let uid: i32 = match args[0].parse() {

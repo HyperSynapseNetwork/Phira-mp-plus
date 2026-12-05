@@ -125,7 +125,10 @@ mod tests {
     fn page_size_is_plausible() {
         let size = page_size_bytes();
         assert!(size >= 4096, "page size {size} is too small");
-        assert!(size.is_power_of_two(), "page size {size} should be a power of two");
+        assert!(
+            size.is_power_of_two(),
+            "page size {size} should be a power of two"
+        );
     }
 
     #[cfg(target_os = "linux")]

@@ -53,10 +53,9 @@ impl BenchmarkReportPersistenceRecord {
                 .or_insert_with(|| serde_json::json!(self.report_id.clone()));
             obj.entry("schema_version".to_string())
                 .or_insert_with(|| serde_json::json!(self.schema_version));
-            obj.entry("storage".to_string())
-                .or_insert_with(|| {
-                    serde_json::json!(crate::persistence::schema::RUNTIME_BENCHMARK_REPORTS_TABLE)
-                });
+            obj.entry("storage".to_string()).or_insert_with(|| {
+                serde_json::json!(crate::persistence::schema::RUNTIME_BENCHMARK_REPORTS_TABLE)
+            });
             obj.entry("source".to_string())
                 .or_insert_with(|| serde_json::json!(self.source.clone()));
         }
@@ -240,7 +239,6 @@ impl DbManager {
         .is_ok()
     }
 
-
     pub async fn runtime_benchmark_report_history(
         &self,
         query: crate::persistence::BenchmarkReportHistoryQuery,
@@ -286,4 +284,3 @@ impl DbManager {
             .collect()
     }
 }
-

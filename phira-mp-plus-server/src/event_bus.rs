@@ -251,11 +251,9 @@ impl MpEvent {
                 format!("user_id={user_id:?} command={command}")
             }
             Self::PersistenceWritten { table, rows } => format!("table={table} rows={rows}"),
-            Self::BenchmarkCompleted { report } => format!(
-                "title={} errors={}",
-                report.title,
-                report.errors_total,
-            ),
+            Self::BenchmarkCompleted { report } => {
+                format!("title={} errors={}", report.title, report.errors_total,)
+            }
             Self::PluginEventDispatched(event) => format!("plugin.{}", event.kind()),
             Self::Custom { kind, .. } => format!("kind={kind}"),
         }
@@ -536,7 +534,8 @@ impl MpEvent {
     /// events must not reach production subscribers or persistence.
     pub fn is_benchmark_artifact(&self) -> bool {
         fn bench_room(room: &RoomId) -> bool {
-            room.to_string().starts_with(crate::benchmark::BENCHMARK_ROOM_PREFIX)
+            room.to_string()
+                .starts_with(crate::benchmark::BENCHMARK_ROOM_PREFIX)
         }
         match self {
             Self::UserConnected { user_id, .. }
@@ -581,7 +580,10 @@ mod benchmark_isolation_tests {
             user_language: "zh-CN".into(),
         });
         assert_eq!(sys, 0);
-        assert!(rx.try_recv().is_err(), "benchmark event leaked to subscribers");
+        assert!(
+            rx.try_recv().is_err(),
+            "benchmark event leaked to subscribers"
+        );
 
         let real = bus.publish(MpEvent::UserConnected {
             user_id: 42,

@@ -133,8 +133,7 @@ async fn main() -> Result<()> {
         let retention_days = config.log_retention_days;
         let log_file = args.log_file.clone();
         phira_mp_plus_server::supervisor_actor::spawn_named("log-retention", async move {
-            let mut interval =
-                tokio::time::interval(std::time::Duration::from_secs(24 * 3600));
+            let mut interval = tokio::time::interval(std::time::Duration::from_secs(24 * 3600));
             loop {
                 interval.tick().await;
                 let handled = phira_mp_plus_server::logging::cleanup_old_logs(
@@ -143,7 +142,10 @@ async fn main() -> Result<()> {
                     retention_days,
                 );
                 if handled > 0 {
-                    info!(handled, "log retention cleanup (gzip + delete) handled files");
+                    info!(
+                        handled,
+                        "log retention cleanup (gzip + delete) handled files"
+                    );
                 }
             }
         });
@@ -307,9 +309,7 @@ async fn main() -> Result<()> {
     // non-Unix platforms there is no SIGTERM, so the future never resolves
     // and the branch simply never fires.
     #[cfg(unix)]
-    let mut signal = tokio::signal::unix::signal(
-        tokio::signal::unix::SignalKind::terminate(),
-    )?;
+    let mut signal = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
     loop {
         let sigterm_fut = {
             #[cfg(unix)]
@@ -398,9 +398,10 @@ async fn main() -> Result<()> {
         );
         session
             .try_send(
-                phira_mp_common::ServerCommand::Message(
-                    phira_mp_common::Message::Chat { user: 0, content },
-                ),
+                phira_mp_common::ServerCommand::Message(phira_mp_common::Message::Chat {
+                    user: 0,
+                    content,
+                }),
                 // 服务器关闭通知非房间状态事件，cutover 不适用。
                 None,
             )
@@ -445,7 +446,8 @@ async fn main() -> Result<()> {
                     .enqueue(
                         phira_mp_plus_server::persistence::message::PersistenceEvent::UserOffline {
                             user_id,
-                            server_instance_id: phira_mp_plus_server::server_instance::current().to_string(),
+                            server_instance_id: phira_mp_plus_server::server_instance::current()
+                                .to_string(),
                             session_id,
                             occurred_at: phira_mp_plus_server::db::now_ms(),
                         },
@@ -536,12 +538,7 @@ async fn main() -> Result<()> {
     }
     let budget = remaining();
     if !budget.is_zero() {
-        if let Err(e) = server
-            .state
-            .high_frequency_writer
-            .shutdown(budget)
-            .await
-        {
+        if let Err(e) = server.state.high_frequency_writer.shutdown(budget).await {
             warn!(%e, "high frequency writer shutdown failed");
             persistence_ok = false;
         }
@@ -600,7 +597,10 @@ async fn main() -> Result<()> {
     if !budget.is_zero() {
         let instance_id = phira_mp_plus_server::server_instance::current();
         let now = phira_mp_plus_server::db::now_ms();
-        let hb = server.state.db_manager.heartbeat_server_instance(instance_id, now);
+        let hb = server
+            .state
+            .db_manager
+            .heartbeat_server_instance(instance_id, now);
         match tokio::time::timeout(budget, hb).await {
             Ok(Ok(())) => {}
             Ok(Err(e)) => {
@@ -713,13 +713,17 @@ fn print_startup_guidance(stage: &str, err_text: &str) {
     let msg = err_text.to_lowercase();
     if msg.contains("database_url") || msg.contains("postgres") || msg.contains("连接失败") {
         eprintln!("  ─ 解决方案 ─");
-        eprintln!("  1. 安装 PostgreSQL：sudo apt install postgresql && sudo systemctl start postgresql");
+        eprintln!(
+            "  1. 安装 PostgreSQL：sudo apt install postgresql && sudo systemctl start postgresql"
+        );
         eprintln!("  2. 设置 postgres 密码：sudo -u postgres psql -c \"ALTER USER postgres PASSWORD '你的密码';\"");
         eprintln!("  3. 建库：sudo -u postgres createdb phira_mp_plus");
         eprintln!("  4. 启动时指定连接：PM_DATABASE_URL=\"postgres://postgres:你的密码@localhost:5432/phira_mp_plus\" ./phira-mp-plus-server-linux-musl");
     } else if msg.contains("wal") {
         eprintln!("  ─ 解决方案 ─");
-        eprintln!("  检查 data/ 目录权限（PMP 需要读写 WAL）；确认 persistence_wal_path 可写、磁盘有空间");
+        eprintln!(
+            "  检查 data/ 目录权限（PMP 需要读写 WAL）；确认 persistence_wal_path 可写、磁盘有空间"
+        );
     } else if msg.contains("config") || stage == "配置验证" {
         eprintln!("  ─ 解决方案 ─");
         eprintln!("  检查配置文件字段（参考 docs/deployment.md）；可用 --config 指定，或 PM_DATABASE_URL 环境变量覆盖 database_url");

@@ -12,9 +12,8 @@ use crate::persistence::process::process_event_through_pipeline;
 use crate::persistence::process::ProcessOutcome;
 use crate::persistence::stats::{
     record_control_deadline_exceeded, record_control_deferred, record_control_wal_error,
-    record_dropped, record_queued,
-    record_wal_compaction, record_wal_only,
-    record_wal_received, record_wal_recovered, PersistenceStats,
+    record_dropped, record_queued, record_wal_compaction, record_wal_only, record_wal_received,
+    record_wal_recovered, PersistenceStats,
 };
 use crate::persistence::wal::PersistenceWal;
 use std::collections::{BTreeMap, HashSet};
@@ -70,7 +69,6 @@ pub struct PersistenceWorker {
     pending_acks: Arc<AtomicUsize>,
 }
 
-
 /// Normal worker loop: processes replayed events first, then new admissions
 /// from the channel, dispatching each through the persistence pipeline and
 /// ACKing the WAL on completion.
@@ -104,8 +102,7 @@ async fn process_worker_loop(
     // with sequence-gated dispatch.
     let mut next_expected_sequence: u64 = 0;
     // Buffer for out-of-order channel messages, keyed by wal_sequence.
-    let mut buffer: BTreeMap<u64, (uuid::Uuid, PersistenceEvent, bool)> =
-        BTreeMap::new();
+    let mut buffer: BTreeMap<u64, (uuid::Uuid, PersistenceEvent, bool)> = BTreeMap::new();
 
     // Tracks a deferred control message (Flush/Shutdown) waiting for all
     // events with wal_sequence <= target to reach a terminal state before
@@ -124,9 +121,7 @@ async fn process_worker_loop(
             let buffer_remaining = buffer.range(..=target).count();
             // Count ALL un-ACKed WAL entries with seq <= target.
             let wal_pending = match worker_wal.list_pending().await {
-                Ok(p) => p.iter()
-                    .filter(|(_, _, seq)| *seq <= target)
-                    .count(),
+                Ok(p) => p.iter().filter(|(_, _, seq)| *seq <= target).count(),
                 Err(e) => {
                     // Fail-closed: WAL corruption/read error means we cannot
                     // confirm that all events <= target reached a terminal
@@ -157,8 +152,8 @@ async fn process_worker_loop(
                     let _ = reply.send(Ok(()));
                 } else {
                     warn!(
-                        buffer_remaining, wal_pending,
-                        "pending control deadline exceeded",
+                        buffer_remaining,
+                        wal_pending, "pending control deadline exceeded",
                     );
                     let _ = reply.send(Err("deadline exceeded".to_string()));
                 }
@@ -255,9 +250,7 @@ async fn process_worker_loop(
         let message: Option<WorkerMessage> = 'fetch: {
             // 1. Buffer check: if the next expected sequence is already
             //    buffered, process it without blocking on the channel.
-            if let Some((wal_id, event, needs_wal_ack)) =
-                buffer.remove(&next_expected_sequence)
-            {
+            if let Some((wal_id, event, needs_wal_ack)) = buffer.remove(&next_expected_sequence) {
                 break 'fetch Some(WorkerMessage::Event {
                     wal_id,
                     wal_sequence: next_expected_sequence,
@@ -286,7 +279,12 @@ async fn process_worker_loop(
             };
 
             let result = match msg {
-                WorkerMessage::Event { wal_id, wal_sequence, event, needs_wal_ack } if wal_sequence != 0 => {
+                WorkerMessage::Event {
+                    wal_id,
+                    wal_sequence,
+                    event,
+                    needs_wal_ack,
+                } if wal_sequence != 0 => {
                     if next_expected_sequence == 0 {
                         // First channel event — initialise the gate from the
                         // minimum pending WAL sequence across ALL un-ACKed
@@ -294,9 +292,7 @@ async fn process_worker_loop(
                         // skip a WalOnly event queued out-of-order as "stale".
                         match worker_wal.list_pending().await {
                             Ok(pending) => {
-                                let min_seq = pending.iter()
-                                    .map(|(_, _, seq)| *seq)
-                                    .min();
+                                let min_seq = pending.iter().map(|(_, _, seq)| *seq).min();
                                 next_expected_sequence = min_seq.unwrap_or(wal_sequence);
                             }
                             Err(e) => {
@@ -313,7 +309,12 @@ async fn process_worker_loop(
 
                     if wal_sequence == next_expected_sequence {
                         // In-order — process directly.
-                        Some(WorkerMessage::Event { wal_id, wal_sequence, event, needs_wal_ack })
+                        Some(WorkerMessage::Event {
+                            wal_id,
+                            wal_sequence,
+                            event,
+                            needs_wal_ack,
+                        })
                     } else if wal_sequence > next_expected_sequence {
                         // Out-of-order (future sequence) — buffer.
                         buffer.insert(wal_sequence, (wal_id, event, needs_wal_ack));
@@ -345,7 +346,9 @@ async fn process_worker_loop(
             None
         };
 
-        let Some(msg) = message else { continue; };
+        let Some(msg) = message else {
+            continue;
+        };
 
         // ---- Dispatch ----
         let (wal_id, wal_sequence, event, needs_wal_ack) = match msg {
@@ -355,12 +358,17 @@ async fn process_worker_loop(
                 event,
                 needs_wal_ack,
             } => (wal_id, wal_sequence, event, needs_wal_ack),
-            WorkerMessage::Flush { target_wal_sequence, deadline, reply } => {
+            WorkerMessage::Flush {
+                target_wal_sequence,
+                deadline,
+                reply,
+            } => {
                 drain_pending_acks(worker_wal, &mut pending_acks, in_flight, Some(deadline)).await;
 
                 let buffer_remaining = buffer.range(..=target_wal_sequence).count();
                 let wal_pending = match worker_wal.list_pending().await {
-                    Ok(p) => p.iter()
+                    Ok(p) => p
+                        .iter()
                         .filter(|(_, _, seq)| *seq <= target_wal_sequence)
                         .count(),
                     Err(e) => {
@@ -388,12 +396,17 @@ async fn process_worker_loop(
                 }
                 continue;
             }
-            WorkerMessage::Shutdown { target_wal_sequence, deadline, reply } => {
+            WorkerMessage::Shutdown {
+                target_wal_sequence,
+                deadline,
+                reply,
+            } => {
                 drain_pending_acks(worker_wal, &mut pending_acks, in_flight, Some(deadline)).await;
 
                 let buffer_remaining = buffer.range(..=target_wal_sequence).count();
                 let wal_pending = match worker_wal.list_pending().await {
-                    Ok(p) => p.iter()
+                    Ok(p) => p
+                        .iter()
                         .filter(|(_, _, seq)| *seq <= target_wal_sequence)
                         .count(),
                     Err(e) => {
@@ -494,32 +507,30 @@ async fn process_worker_loop(
                     // on a sequence that will never appear and later events are
                     // stuck in the buffer.
                     if !buffer.contains_key(&base) {
-                        if let Some(&next_in_buffer) =
-                            buffer.range(base..).next().map(|(k, _)| k)
-                        {
+                        if let Some(&next_in_buffer) = buffer.range(base..).next().map(|(k, _)| k) {
                             // Determine the pending set.  A WAL read error here
                             // must fail-closed: keep the gate at base
                             // (skip nothing — the failed event is retried, not
                             // bypassed) and report a critical failure.
-                            let pending: Option<HashSet<u64>> =
-                                match worker_wal.list_pending().await {
-                                    Ok(p) => Some(p.iter().map(|(_, _, s)| *s).collect()),
-                                    Err(e) => {
-                                        tracing::error!(
-                                            wal_id = %wal_id, error = %e,
-                                            "sequence-gap check failed: WAL read error; \
-                                             halting gate advancement"
-                                        );
-                                        crate::supervisor_actor::report_critical_failure(
-                                            "persistence-sequence-gap",
-                                            format!(
-                                                "WAL read error during sequence-gap check: {e}"
-                                            ),
-                                        )
-                                        .await;
-                                        None
-                                    }
-                                };
+                            let pending: Option<HashSet<u64>> = match worker_wal
+                                .list_pending()
+                                .await
+                            {
+                                Ok(p) => Some(p.iter().map(|(_, _, s)| *s).collect()),
+                                Err(e) => {
+                                    tracing::error!(
+                                        wal_id = %wal_id, error = %e,
+                                        "sequence-gap check failed: WAL read error; \
+                                         halting gate advancement"
+                                    );
+                                    crate::supervisor_actor::report_critical_failure(
+                                        "persistence-sequence-gap",
+                                        format!("WAL read error during sequence-gap check: {e}"),
+                                    )
+                                    .await;
+                                    None
+                                }
+                            };
                             if let Some(pending) = pending {
                                 let mut expected = base;
                                 // Skip sequences that are neither buffered nor
@@ -667,7 +678,11 @@ async fn process_degraded_worker_loop(
             break;
         };
         match message {
-            WorkerMessage::Event { wal_id, needs_wal_ack: _, .. } => {
+            WorkerMessage::Event {
+                wal_id,
+                needs_wal_ack: _,
+                ..
+            } => {
                 warn!(wal_id = %wal_id, "dropping event in degraded persistence worker");
                 continue;
             }
@@ -846,8 +861,7 @@ impl PersistenceWorker {
         let wal = Arc::new(PersistenceWal::new(wal_path));
         let worker_wal = Arc::clone(&wal);
 
-        let in_flight: Arc<Mutex<HashSet<uuid::Uuid>>> =
-            Arc::new(Mutex::new(HashSet::new()));
+        let in_flight: Arc<Mutex<HashSet<uuid::Uuid>>> = Arc::new(Mutex::new(HashSet::new()));
         let worker_in_flight = Arc::clone(&in_flight);
         let scanner_tx = tx.clone();
         let scanner_wal = Arc::clone(&wal);
@@ -876,53 +890,52 @@ impl PersistenceWorker {
             // If consistency check fails, enter degraded mode instead of replay.
             let mut replay_ok = true;
             if let Err(e) = worker_wal.check_instance_consistency().await {
-                crate::supervisor_actor::report_critical_failure(
-                    "persistence-wal-consistency",
-                    e,
-                )
-                .await;
+                crate::supervisor_actor::report_critical_failure("persistence-wal-consistency", e)
+                    .await;
                 replay_ok = false;
             }
             if replay_ok {
-            match worker_wal.replay().await {
-                Ok(events) => {
-                    let mut replay: std::collections::VecDeque<
-                        (uuid::Uuid, PersistenceEvent, u64),
-                    > = std::collections::VecDeque::from(events);
-                    // Add replayed entries to in_flight so the periodic recovery
-                    // scanner does not re-enqueue them while they are being processed.
-                    for (wal_id, _, _) in &replay {
-                        worker_in_flight.lock().await.insert(*wal_id);
-                        worker_replay_pending_ids.lock().await.insert(*wal_id);
+                match worker_wal.replay().await {
+                    Ok(events) => {
+                        let mut replay: std::collections::VecDeque<(
+                            uuid::Uuid,
+                            PersistenceEvent,
+                            u64,
+                        )> = std::collections::VecDeque::from(events);
+                        // Add replayed entries to in_flight so the periodic recovery
+                        // scanner does not re-enqueue them while they are being processed.
+                        for (wal_id, _, _) in &replay {
+                            worker_in_flight.lock().await.insert(*wal_id);
+                            worker_replay_pending_ids.lock().await.insert(*wal_id);
+                        }
+                        // If WAL had no events to replay, mark drained immediately.
+                        if replay.is_empty() {
+                            worker_initial_replay_drained.store(true, Ordering::Release);
+                        }
+                        process_worker_loop(
+                            &mut rx,
+                            &mut replay,
+                            &worker_stats,
+                            &worker_dead_letter_path,
+                            &worker_wal,
+                            &worker_in_flight,
+                            &worker_initial_replay_drained,
+                            &worker_replay_pending_ids,
+                            &worker_pending_acks_count,
+                        )
+                        .await;
                     }
-                    // If WAL had no events to replay, mark drained immediately.
-                    if replay.is_empty() {
-                        worker_initial_replay_drained.store(true, Ordering::Release);
+                    Err(error) => {
+                        crate::supervisor_actor::report_critical_failure(
+                            "persistence-wal",
+                            format!("WAL replay failed — persistence worker cannot start: {error}"),
+                        )
+                        .await;
+                        // Fail-closed: enter a degraded loop that only accepts
+                        // shutdown/control messages; all events are rejected.
+                        process_degraded_worker_loop(&mut rx, &worker_wal).await;
                     }
-                    process_worker_loop(
-                        &mut rx,
-                        &mut replay,
-                        &worker_stats,
-                        &worker_dead_letter_path,
-                        &worker_wal,
-                        &worker_in_flight,
-                        &worker_initial_replay_drained,
-                        &worker_replay_pending_ids,
-                        &worker_pending_acks_count,
-                    )
-                    .await;
                 }
-                Err(error) => {
-                    crate::supervisor_actor::report_critical_failure(
-                        "persistence-wal",
-                        format!("WAL replay failed — persistence worker cannot start: {error}"),
-                    )
-                    .await;
-                    // Fail-closed: enter a degraded loop that only accepts
-                    // shutdown/control messages; all events are rejected.
-                    process_degraded_worker_loop(&mut rx, &worker_wal).await;
-                }
-            }
             } else {
                 // Instance consistency check failed — enter degraded mode.
                 process_degraded_worker_loop(&mut rx, &worker_wal).await;
@@ -968,7 +981,10 @@ impl PersistenceWorker {
         }
     }
 
-    pub async fn enqueue(&self, event: PersistenceEvent) -> Result<AdmissionOutcome, PersistenceEvent> {
+    pub async fn enqueue(
+        &self,
+        event: PersistenceEvent,
+    ) -> Result<AdmissionOutcome, PersistenceEvent> {
         if event.is_benchmark_artifact() {
             return Ok(AdmissionOutcome::Queued);
         }
@@ -976,8 +992,13 @@ impl PersistenceWorker {
         let summary = event.summary();
         let _send_guard = self.send_gate.lock().await;
         if self.closed.load(Ordering::Acquire) {
-            record_dropped(&self.stats, kind, summary,
-                "persistence worker is shutting down".to_string()).await;
+            record_dropped(
+                &self.stats,
+                kind,
+                summary,
+                "persistence worker is shutting down".to_string(),
+            )
+            .await;
             return Err(event);
         }
         // WAL admit FIRST — once fsynced to WAL the event is recoverable
@@ -1001,12 +1022,7 @@ impl PersistenceWorker {
         let permit = match self.tx.try_reserve() {
             Ok(permit) => permit,
             Err(mpsc::error::TrySendError::Full(_)) => {
-                match tokio::time::timeout(
-                    Duration::from_millis(100),
-                    self.tx.reserve(),
-                )
-                .await
-                {
+                match tokio::time::timeout(Duration::from_millis(100), self.tx.reserve()).await {
                     Ok(Ok(permit)) => permit,
                     Ok(Err(_)) => {
                         // Event already in WAL — WalOnly; safe, replayed on restart.
@@ -1028,7 +1044,12 @@ impl PersistenceWorker {
         };
         // Send using the reserved permit (infallible).
         self.in_flight.lock().await.insert(wal_id);
-        permit.send(WorkerMessage::Event { wal_id, wal_sequence, event, needs_wal_ack });
+        permit.send(WorkerMessage::Event {
+            wal_id,
+            wal_sequence,
+            event,
+            needs_wal_ack,
+        });
         record_queued(&self.stats, kind.clone(), summary).await;
         Ok(if marker_degraded {
             AdmissionOutcome::AdmittedDegraded
@@ -1067,7 +1088,11 @@ impl PersistenceWorker {
             target = self.wal.current_sequence();
             tokio::time::timeout(
                 remaining(),
-                self.tx.send(WorkerMessage::Flush { target_wal_sequence: target, deadline, reply }),
+                self.tx.send(WorkerMessage::Flush {
+                    target_wal_sequence: target,
+                    deadline,
+                    reply,
+                }),
             )
             .await
             .map_err(|_| "persistence flush timed out sending control".to_string())?
@@ -1107,7 +1132,11 @@ impl PersistenceWorker {
             target = self.wal.current_sequence();
             match tokio::time::timeout(
                 remaining(),
-                self.tx.send(WorkerMessage::Shutdown { target_wal_sequence: target, deadline, reply }),
+                self.tx.send(WorkerMessage::Shutdown {
+                    target_wal_sequence: target,
+                    deadline,
+                    reply,
+                }),
             )
             .await
             {

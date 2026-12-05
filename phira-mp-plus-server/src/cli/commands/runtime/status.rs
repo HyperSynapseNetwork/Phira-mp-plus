@@ -80,9 +80,18 @@ impl CliHandler {
                     let plugin_count = match &stats {
                         serde_json::Value::Object(plugins) => {
                             for (_pid, v) in plugins {
-                                total_pending += v.get("pending_events").and_then(|x| x.as_u64()).unwrap_or(0);
-                                total_dropped += v.get("dropped_events").and_then(|x| x.as_u64()).unwrap_or(0);
-                                total_bytes += v.get("pending_read_bytes").and_then(|x| x.as_u64()).unwrap_or(0);
+                                total_pending += v
+                                    .get("pending_events")
+                                    .and_then(|x| x.as_u64())
+                                    .unwrap_or(0);
+                                total_dropped += v
+                                    .get("dropped_events")
+                                    .and_then(|x| x.as_u64())
+                                    .unwrap_or(0);
+                                total_bytes += v
+                                    .get("pending_read_bytes")
+                                    .and_then(|x| x.as_u64())
+                                    .unwrap_or(0);
                             }
                             plugins.len()
                         }

@@ -93,13 +93,20 @@ impl CliHandler {
                 "--cpu" => {
                     i += 1;
                     if i >= flags.len() {
-                        self.out(format!("  {} --cpu requires a percent (0-100)", c::red("✗")));
+                        self.out(format!(
+                            "  {} --cpu requires a percent (0-100)",
+                            c::red("✗")
+                        ));
                         return;
                     }
                     match flags[i].parse::<f64>() {
                         Ok(n) => params.max_cpu_pct = n,
                         Err(_) => {
-                            self.out(format!("  {} invalid CPU percent: {}", c::red("✗"), flags[i]));
+                            self.out(format!(
+                                "  {} invalid CPU percent: {}",
+                                c::red("✗"),
+                                flags[i]
+                            ));
                             return;
                         }
                     }
@@ -107,7 +114,10 @@ impl CliHandler {
                 "--ram" => {
                     i += 1;
                     if i >= flags.len() {
-                        self.out(format!("  {} --ram requires a size (e.g. 4096m / 4g)", c::red("✗")));
+                        self.out(format!(
+                            "  {} --ram requires a size (e.g. 4096m / 4g)",
+                            c::red("✗")
+                        ));
                         return;
                     }
                     match parse_ram_bytes(flags[i]) {
@@ -161,7 +171,10 @@ impl CliHandler {
                 "--help" | "-h" => show_help = true,
                 other => {
                     self.out(format!("  {} unknown option: {other}", c::red("✗")));
-                    self.out(format!("  {} Run `benchmark run --help` for usage", c::dim("▸")));
+                    self.out(format!(
+                        "  {} Run `benchmark run --help` for usage",
+                        c::dim("▸")
+                    ));
                     return;
                 }
             }
@@ -181,12 +194,7 @@ impl CliHandler {
 
         // ── 锁定 CLI 输入（进度矩形 + x 键取消）──────────────────
         let status = Arc::clone(&self.state.cli_status);
-        let guard = crate::cli_status::CliStatusGuard::new(
-            &status,
-            "benchmark",
-            "准备中…",
-            'x',
-        );
+        let guard = crate::cli_status::CliStatusGuard::new(&status, "benchmark", "准备中…", 'x');
         self.out(format!(
             "  {} 开始压测: {}  (x 键结束)",
             c::green("◆"),
@@ -205,11 +213,7 @@ impl CliHandler {
         self.state.publish_benchmark_completed(&report);
 
         self.out(String::new());
-        self.out(format!(
-            "  {} {}",
-            c::green("✓"),
-            report.one_line_summary()
-        ));
+        self.out(format!("  {} {}", c::green("✓"), report.one_line_summary()));
         if report.aborted {
             self.out(format!(
                 "  {} {}",
@@ -226,10 +230,7 @@ impl CliHandler {
             }
             OutputFormat::Json => match report.format_json() {
                 Ok(json) => self.out(json),
-                Err(e) => self.out(format!(
-                    "  {} JSON serialization failed: {e}",
-                    c::red("✗")
-                )),
+                Err(e) => self.out(format!("  {} JSON serialization failed: {e}", c::red("✗"))),
             },
             OutputFormat::Markdown => {
                 self.out(report.format_markdown());
@@ -264,7 +265,10 @@ fn duration_desc(duration: Option<Duration>) -> String {
 impl CliHandler {
     /// 打印 `benchmark run` 帮助。
     pub(in crate::cli) fn print_benchmark_run_help(&self) {
-        self.out(format!("  {} benchmark run — 运行基准测试", c::bold("用法")));
+        self.out(format!(
+            "  {} benchmark run — 运行基准测试",
+            c::bold("用法")
+        ));
         self.out(String::new());
         self.out(format!(
             "  {}   benchmark run fixed --playing-rooms <M> [--duration <D>|--forever]",
@@ -301,7 +305,10 @@ impl CliHandler {
             c::dim("│")
         ));
         self.out(String::new());
-        self.out(format!("  {} 运行期间 CLI 输入被锁定，按 x 结束并显示报告。", c::dim("▸")));
+        self.out(format!(
+            "  {} 运行期间 CLI 输入被锁定，按 x 结束并显示报告。",
+            c::dim("▸")
+        ));
         self.out(format!(
             "  {} 进程内内部调用（虚拟会话/房间），不依赖独立数据库，结束时全清理。",
             c::dim("▸")
@@ -316,10 +323,7 @@ fn parse_benchmark_duration(value: &str) -> Result<std::time::Duration, String> 
             .parse()
             .map_err(|_| format!("invalid duration (seconds): {value}"))?;
         Ok(std::time::Duration::from_secs(secs))
-    } else if let Some(mins) = value
-        .strip_suffix('m')
-        .or_else(|| value.strip_suffix('M'))
-    {
+    } else if let Some(mins) = value.strip_suffix('m').or_else(|| value.strip_suffix('M')) {
         let mins: u64 = mins
             .parse()
             .map_err(|_| format!("invalid duration (minutes): {value}"))?;
@@ -327,10 +331,7 @@ fn parse_benchmark_duration(value: &str) -> Result<std::time::Duration, String> 
             .checked_mul(60)
             .ok_or_else(|| format!("duration too large (minutes): {value}"))?;
         Ok(std::time::Duration::from_secs(secs))
-    } else if let Some(hours) = value
-        .strip_suffix('h')
-        .or_else(|| value.strip_suffix('H'))
-    {
+    } else if let Some(hours) = value.strip_suffix('h').or_else(|| value.strip_suffix('H')) {
         let hours: u64 = hours
             .parse()
             .map_err(|_| format!("invalid duration (hours): {value}"))?;
@@ -361,10 +362,22 @@ mod duration_tests {
 
     #[test]
     fn parses_supported_units() {
-        assert_eq!(parse_benchmark_duration("30").unwrap(), Duration::from_secs(30));
-        assert_eq!(parse_benchmark_duration("30s").unwrap(), Duration::from_secs(30));
-        assert_eq!(parse_benchmark_duration("2m").unwrap(), Duration::from_secs(120));
-        assert_eq!(parse_benchmark_duration("2h").unwrap(), Duration::from_secs(7200));
+        assert_eq!(
+            parse_benchmark_duration("30").unwrap(),
+            Duration::from_secs(30)
+        );
+        assert_eq!(
+            parse_benchmark_duration("30s").unwrap(),
+            Duration::from_secs(30)
+        );
+        assert_eq!(
+            parse_benchmark_duration("2m").unwrap(),
+            Duration::from_secs(120)
+        );
+        assert_eq!(
+            parse_benchmark_duration("2h").unwrap(),
+            Duration::from_secs(7200)
+        );
     }
 
     #[test]

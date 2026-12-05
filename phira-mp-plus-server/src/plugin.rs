@@ -1009,7 +1009,7 @@ impl PluginManager {
             let execution_deadline = std::time::Instant::now() + execution_timeout;
             let _execution = call_slot
                 .wait_for_execution_until(execution_deadline)
-                 .map_err(|err| format!("{err:?}"))?;
+                .map_err(|err| format!("{err:?}"))?;
             // NOTE: The Mutex still serializes API calls even when
             // max_concurrent_calls > 1. True parallelism requires
             // PluginHost::call_api(&self) instead of &mut self, or
@@ -1084,7 +1084,12 @@ impl PluginManager {
                 .and_then(|value| value.to_str())
                 .ok_or_else(|| "plugin filename is not UTF-8".to_string())?
                 .to_string();
-            (slot.clone(), meta.info.name.clone(), stable_id, slot.instance_id.clone())
+            (
+                slot.clone(),
+                meta.info.name.clone(),
+                stable_id,
+                slot.instance_id.clone(),
+            )
         };
 
         {
@@ -1138,10 +1143,13 @@ impl PluginManager {
             if let Ok(tx_guard) = self.plugin_tcp_tx.try_lock() {
                 if let Some(ref tx) = *tx_guard {
                     let (reply, _rx) = std::sync::mpsc::channel();
-                    if tx.try_send(crate::plugin_tcp::PluginTcpCommand::RemovePlugin {
-                        plugin_instance_id: instance_id.clone(),
-                        reply,
-                    }).is_err() {
+                    if tx
+                        .try_send(crate::plugin_tcp::PluginTcpCommand::RemovePlugin {
+                            plugin_instance_id: instance_id.clone(),
+                            reply,
+                        })
+                        .is_err()
+                    {
                         warn!(plugin = %plugin_name, "TCP cleanup command could not be queued during plugin removal");
                     }
                 }

@@ -150,7 +150,9 @@ mod tests {
     use crate::openuds::session::Session;
 
     /// 构造一个已认证且订阅指定流的会话，返回 (Arc<Session>, 接收端)。
-    fn mock_subscriber(stream: &str) -> (Arc<Session>, tokio::sync::mpsc::Receiver<serde_json::Value>) {
+    fn mock_subscriber(
+        stream: &str,
+    ) -> (Arc<Session>, tokio::sync::mpsc::Receiver<serde_json::Value>) {
         let (session, rx) = Session::new(64);
         session.set_authenticated();
         session.add_stream_subscriptions(&[stream.to_string()]);
@@ -158,7 +160,8 @@ mod tests {
     }
 
     fn manager() -> StreamManager {
-        let sessions: Arc<RwLock<HashMap<Uuid, Arc<Session>>>> = Arc::new(RwLock::new(HashMap::new()));
+        let sessions: Arc<RwLock<HashMap<Uuid, Arc<Session>>>> =
+            Arc::new(RwLock::new(HashMap::new()));
         StreamManager::new(sessions)
     }
 
@@ -170,7 +173,13 @@ mod tests {
             let mut s = mgr.sessions.write().await;
             s.insert(session.id, session);
         }
-        mgr.deliver_touches(1001, "bench-0", Some("round-abc"), serde_json::json!([{"x": 0.5}])).await;
+        mgr.deliver_touches(
+            1001,
+            "bench-0",
+            Some("round-abc"),
+            serde_json::json!([{"x": 0.5}]),
+        )
+        .await;
 
         let frame = rx.recv().await.expect("frame");
         assert_eq!(frame["type"], "stream");
@@ -191,7 +200,8 @@ mod tests {
             let mut s = mgr.sessions.write().await;
             s.insert(session.id, session);
         }
-        mgr.deliver_judges(1002, "bench-1", None, serde_json::json!([{"note_id": 7}])).await;
+        mgr.deliver_judges(1002, "bench-1", None, serde_json::json!([{"note_id": 7}]))
+            .await;
 
         let frame = rx.recv().await.expect("frame");
         assert_eq!(frame["stream"], "judges");
@@ -211,9 +221,12 @@ mod tests {
             s.insert(t.id, t);
             s.insert(j.id, j);
         }
-        mgr.deliver_touches(1, "r", None, serde_json::json!([])).await;
-        mgr.deliver_judges(2, "r", None, serde_json::json!([])).await;
-        mgr.deliver_touches(1, "r", None, serde_json::json!([])).await;
+        mgr.deliver_touches(1, "r", None, serde_json::json!([]))
+            .await;
+        mgr.deliver_judges(2, "r", None, serde_json::json!([]))
+            .await;
+        mgr.deliver_touches(1, "r", None, serde_json::json!([]))
+            .await;
 
         assert_eq!(t_rx.recv().await.unwrap()["sequence"], 1);
         assert_eq!(j_rx.recv().await.unwrap()["sequence"], 1);

@@ -86,9 +86,18 @@ fn user_disconnect_event_kind() {
     // The payload must carry the session generation identity used by the
     // disconnect persistence SQL to gate on the current session.
     let payload = event.dead_letter_payload().expect("disconnect has payload");
-    assert_eq!(payload.get("session_id").and_then(|v| v.as_str()), Some("sess-1"));
-    assert_eq!(payload.get("server_instance_id").and_then(|v| v.as_str()), Some("inst-1"));
-    assert_eq!(payload.get("occurred_at").and_then(|v| v.as_i64()), Some(1_000_000));
+    assert_eq!(
+        payload.get("session_id").and_then(|v| v.as_str()),
+        Some("sess-1")
+    );
+    assert_eq!(
+        payload.get("server_instance_id").and_then(|v| v.as_str()),
+        Some("inst-1")
+    );
+    assert_eq!(
+        payload.get("occurred_at").and_then(|v| v.as_i64()),
+        Some(1_000_000)
+    );
 }
 
 // ── Real PostgreSQL: JSONB batch shape ────────────────────────
@@ -129,12 +138,13 @@ async fn round_batch_jsonb_appends_and_legacy_objects_stay_readable() {
         .expect("append batch");
     }
 
-    let len: i32 =
-        sqlx::query_scalar("SELECT jsonb_array_length(touch_batches) FROM mp_round_player_data WHERE round_uuid = $1")
-            .bind(&round)
-            .fetch_one(&pool)
-            .await
-            .expect("read batch length");
+    let len: i32 = sqlx::query_scalar(
+        "SELECT jsonb_array_length(touch_batches) FROM mp_round_player_data WHERE round_uuid = $1",
+    )
+    .bind(&round)
+    .fetch_one(&pool)
+    .await
+    .expect("read batch length");
     assert_eq!(len, 2, "both batches must be appended, not key-merged");
 
     // A legacy object row must not make jsonb_array_elements error.
@@ -162,7 +172,8 @@ async fn round_batch_jsonb_appends_and_legacy_objects_stay_readable() {
 }
 
 #[tokio::test]
-async fn old_database_with_duplicate_user_visits_upgrades_cleanly() {    let Ok(base_url) = std::env::var("PM_TEST_DATABASE_URL") else {
+async fn old_database_with_duplicate_user_visits_upgrades_cleanly() {
+    let Ok(base_url) = std::env::var("PM_TEST_DATABASE_URL") else {
         if std::env::var("PM_REQUIRE_PG_TESTS").is_ok() {
             panic!("PM_REQUIRE_PG_TESTS is set but PM_TEST_DATABASE_URL is missing");
         }
@@ -219,12 +230,11 @@ async fn old_database_with_duplicate_user_visits_upgrades_cleanly() {    let Ok(
         .await
         .expect("old database must upgrade cleanly");
     let phira_mp_plus_server::db::DbManager::Pg(pool) = &manager;
-    let remaining: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM mp_user_visits WHERE session_id = 'dup-session'",
-    )
-    .fetch_one(pool)
-    .await
-    .expect("count deduped visits");
+    let remaining: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM mp_user_visits WHERE session_id = 'dup-session'")
+            .fetch_one(pool)
+            .await
+            .expect("count deduped visits");
     assert_eq!(remaining, 1, "one row per session_id must remain");
     drop(manager);
 
@@ -341,7 +351,10 @@ async fn retention_trim_keeps_newest_rows_and_skips_unknown_tables() {
             .fetch_one(pool)
             .await
             .expect("count null timestamps");
-    assert_eq!(null_rows, 0, "NULL timestamps sort oldest and must be trimmed");
+    assert_eq!(
+        null_rows, 0,
+        "NULL timestamps sort oldest and must be trimmed"
+    );
     let oldest_kept: i64 = sqlx::query_scalar("SELECT min(user_id)::bigint FROM playtime")
         .fetch_one(pool)
         .await
@@ -354,7 +367,10 @@ async fn retention_trim_keeps_newest_rows_and_skips_unknown_tables() {
         .fetch_one(pool)
         .await
         .expect("read newest retained user id");
-    assert_eq!(newest_kept, newest_user, "newest rows must never be deleted");
+    assert_eq!(
+        newest_kept, newest_user,
+        "newest rows must never be deleted"
+    );
 
     // Days-based retention removes only expired rows and keeps fresh ones.
     let now = phira_mp_plus_server::db::now_ms();
@@ -390,7 +406,10 @@ async fn retention_trim_keeps_newest_rows_and_skips_unknown_tables() {
             .fetch_one(pool)
             .await
             .expect("count expired rows");
-    assert_eq!(expired, 0, "rows older than the retention window must be deleted");
+    assert_eq!(
+        expired, 0,
+        "rows older than the retention window must be deleted"
+    );
     let fresh: i64 =
         sqlx::query_scalar("SELECT count(*) FROM playtime WHERE user_id BETWEEN 4001 AND 4005")
             .fetch_one(pool)
@@ -505,10 +524,7 @@ struct TestWalDirectory {
 
 impl TestWalDirectory {
     fn new(prefix: &str) -> Self {
-        let path = std::env::temp_dir().join(format!(
-            "{prefix}_{}",
-            uuid::Uuid::new_v4().simple()
-        ));
+        let path = std::env::temp_dir().join(format!("{prefix}_{}", uuid::Uuid::new_v4().simple()));
         std::fs::create_dir_all(&path).expect("create WAL test directory");
         Self { path }
     }
@@ -584,9 +600,7 @@ async fn wal_replay_fails_closed_when_the_only_frame_is_truncated() {
     let wal_path = directory.path.join("persist.wal");
     let wal = PersistenceWal::new(&wal_path);
     wal.replay().await.expect("initial replay");
-    wal.admit(user_history_event(1))
-        .await
-        .expect("admission");
+    wal.admit(user_history_event(1)).await.expect("admission");
 
     let bytes = tokio::fs::read(&wal_path).await.expect("read WAL");
     let torn_len = bytes.len() / 2;

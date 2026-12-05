@@ -20,10 +20,20 @@ pub fn specs() -> Vec<CommandSpec> {
     vec![
         CommandSpec::new("plugin list", "plugins", "列出所有插件。", "plugin list")
             .handler(plugin_sub("list")),
-        CommandSpec::new("plugin enable", "plugins", "启用插件。", "plugin enable <name>")
-            .handler(plugin_sub("enable")),
-        CommandSpec::new("plugin disable", "plugins", "禁用插件。", "plugin disable <name>")
-            .handler(plugin_sub("disable")),
+        CommandSpec::new(
+            "plugin enable",
+            "plugins",
+            "启用插件。",
+            "plugin enable <name>",
+        )
+        .handler(plugin_sub("enable")),
+        CommandSpec::new(
+            "plugin disable",
+            "plugins",
+            "禁用插件。",
+            "plugin disable <name>",
+        )
+        .handler(plugin_sub("disable")),
         CommandSpec::new(
             "plugin remove",
             "plugins",
@@ -32,9 +42,14 @@ pub fn specs() -> Vec<CommandSpec> {
         )
         .advanced()
         .handler(plugin_sub("remove")),
-        CommandSpec::new("plugin reload", "plugins", "重载所有插件。", "plugin reload")
-            .advanced()
-            .handler(plugin_sub("reload")),
+        CommandSpec::new(
+            "plugin reload",
+            "plugins",
+            "重载所有插件。",
+            "plugin reload",
+        )
+        .advanced()
+        .handler(plugin_sub("reload")),
         CommandSpec::new(
             "plugin info",
             "plugins",

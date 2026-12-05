@@ -43,7 +43,11 @@ impl DbManager {
         // Use the event's original disconnect time (preserved through replay)
         // so a delayed offline event accrues playtime only up to the actual
         // disconnect, never counting downtime after it.
-        let off_at = if occurred_at > 0 { occurred_at } else { now_ms_inline() };
+        let off_at = if occurred_at > 0 {
+            occurred_at
+        } else {
+            now_ms_inline()
+        };
         match sqlx::query(
             "UPDATE playtime
                  SET total_secs = total_secs + GREATEST(0, ($2 - session_start) / 1000),
@@ -158,12 +162,11 @@ impl DbManager {
     /// Get total playtime for a user.
     pub async fn get_playtime(&self, user_id: i32) -> Option<crate::db::PlaytimeRow> {
         let Self::Pg(pool) = self;
-        let row =
-            sqlx::query("SELECT total_secs, session_start FROM playtime WHERE user_id = $1")
-                .bind(user_id)
-                .fetch_optional(pool)
-                .await
-                .ok()??;
+        let row = sqlx::query("SELECT total_secs, session_start FROM playtime WHERE user_id = $1")
+            .bind(user_id)
+            .fetch_optional(pool)
+            .await
+            .ok()??;
         Some(crate::db::PlaytimeRow {
             total_secs: row.try_get::<i64, _>("total_secs").unwrap_or(0),
             session_start: row
@@ -506,14 +509,12 @@ impl DbManager {
         now: i64,
     ) -> std::result::Result<(), String> {
         let Self::Pg(pool) = self;
-        sqlx::query(
-            "UPDATE mp_server_instances SET last_alive_at = $2 WHERE instance_id = $1",
-        )
-        .bind(instance_id)
-        .bind(now)
-        .execute(pool)
-        .await
-        .map_err(|e| format!("heartbeat server instance: {e}"))?;
+        sqlx::query("UPDATE mp_server_instances SET last_alive_at = $2 WHERE instance_id = $1")
+            .bind(instance_id)
+            .bind(now)
+            .execute(pool)
+            .await
+            .map_err(|e| format!("heartbeat server instance: {e}"))?;
         Ok(())
     }
 
@@ -523,13 +524,12 @@ impl DbManager {
         instance_id: &str,
     ) -> std::result::Result<Option<i64>, String> {
         let Self::Pg(pool) = self;
-        let row: Option<(i64,)> = sqlx::query_as(
-            "SELECT last_alive_at FROM mp_server_instances WHERE instance_id = $1",
-        )
-        .bind(instance_id)
-        .fetch_optional(pool)
-        .await
-        .map_err(|e| format!("fetch server instance last alive: {e}"))?;
+        let row: Option<(i64,)> =
+            sqlx::query_as("SELECT last_alive_at FROM mp_server_instances WHERE instance_id = $1")
+                .bind(instance_id)
+                .fetch_optional(pool)
+                .await
+                .map_err(|e| format!("fetch server instance last alive: {e}"))?;
         Ok(row.map(|(v,)| v))
     }
 }

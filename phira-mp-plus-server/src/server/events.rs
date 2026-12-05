@@ -39,7 +39,7 @@ pub fn spawn_event_subscribers(state: &Arc<PlusServerState>) {
             match rx.recv().await {
                 Ok(event) => {
                     let _ = &event;
-                },
+                }
                 Err(tokio::sync::broadcast::error::RecvError::Lagged(skipped)) => {
                     warn!(skipped, "event subscriber lagged");
                 }
@@ -122,46 +122,43 @@ impl PlusServerState {
     ) -> Option<crate::persistence::message::PersistenceEvent> {
         use crate::event_bus::MpEvent;
         match event {
-            MpEvent::GameStarted { room_id, round_id } => Some(
-                crate::persistence::message::PersistenceEvent::ServerEvent {
+            MpEvent::GameStarted { room_id, round_id } => {
+                Some(crate::persistence::message::PersistenceEvent::ServerEvent {
                     kind: "game_started".to_string(),
                     payload: Arc::new(serde_json::json!({
                         "room_id": room_id.to_string(),
                         "round_id": round_id,
                     })),
-                },
-            ),
-            MpEvent::RoomStateChanged { room_id, state } => Some(
-                crate::persistence::message::PersistenceEvent::ServerEvent {
+                })
+            }
+            MpEvent::RoomStateChanged { room_id, state } => {
+                Some(crate::persistence::message::PersistenceEvent::ServerEvent {
                     kind: "room_state_changed".to_string(),
                     payload: Arc::new(serde_json::json!({
                         "room_id": room_id.to_string(),
                         "state": state,
                     })),
-                },
-            ),
-            MpEvent::RoomJoined { room_id, user_id }
-            | MpEvent::RoomLeft { room_id, user_id } => {
+                })
+            }
+            MpEvent::RoomJoined { room_id, user_id } | MpEvent::RoomLeft { room_id, user_id } => {
                 let kind = if matches!(event, MpEvent::RoomJoined { .. }) {
                     "room_joined"
                 } else {
                     "room_left"
                 };
-                Some(
-                    crate::persistence::message::PersistenceEvent::ServerEvent {
-                        kind: kind.to_string(),
-                        payload: Arc::new(serde_json::json!({
-                            "room_id": room_id.to_string(),
-                            "user_id": user_id,
-                        })),
-                    },
-                )
-            }
-            MpEvent::BenchmarkCompleted { report } => {
-                Some(crate::persistence::message::PersistenceEvent::BenchmarkReport {
-                    report: report.clone(),
+                Some(crate::persistence::message::PersistenceEvent::ServerEvent {
+                    kind: kind.to_string(),
+                    payload: Arc::new(serde_json::json!({
+                        "room_id": room_id.to_string(),
+                        "user_id": user_id,
+                    })),
                 })
             }
+            MpEvent::BenchmarkCompleted { report } => Some(
+                crate::persistence::message::PersistenceEvent::BenchmarkReport {
+                    report: report.clone(),
+                },
+            ),
             MpEvent::PluginEventDispatched(_)
             | MpEvent::UserConnected { .. }
             | MpEvent::UserDisconnected { .. }
@@ -240,7 +237,8 @@ impl PlusServerState {
         let mut sent = 0usize;
         for user in recipients {
             let empty_args = fluent::FluentArgs::new();
-            let prefix = crate::l10n::translate_system(&user.lang, "system-broadcast-prefix", &empty_args);
+            let prefix =
+                crate::l10n::translate_system(&user.lang, "system-broadcast-prefix", &empty_args);
             user.try_send(
                 ServerCommand::Message(phira_mp_common::Message::Chat {
                     user: 0,
@@ -285,7 +283,9 @@ impl PlusServerState {
             self.events.publish_room_event(event.clone());
             if let Some(monitor) = self.get_room_monitor().await {
                 // 监控事件非客户端状态事件，cutover 不适用。
-                monitor.try_send(ServerCommand::RoomEvent(event), None).await;
+                monitor
+                    .try_send(ServerCommand::RoomEvent(event), None)
+                    .await;
             }
         }
     }

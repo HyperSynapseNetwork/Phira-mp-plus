@@ -41,10 +41,7 @@ pub(crate) fn no_response_expected(cmd: &ClientCommand) -> Option<NoResponseExpe
 /// - Touches/Judges (`NoResponseExpected` — see [`no_response_expected`]);
 /// - Authenticate-family replays, which have dedicated semantics handled before
 ///   dispatch and cannot legally be answered with this mapping.
-pub(crate) fn official_error_response(
-    cmd: &ClientCommand,
-    error: String,
-) -> Option<ServerCommand> {
+pub(crate) fn official_error_response(cmd: &ClientCommand, error: String) -> Option<ServerCommand> {
     match cmd {
         ClientCommand::Chat { .. } => Some(ServerCommand::Chat(Err(error))),
         ClientCommand::CreateRoom { .. } => Some(ServerCommand::CreateRoom(Err(error))),
@@ -95,10 +92,13 @@ mod tests {
                 Some(ServerCommand::Chat(Err(e))) => e,
                 _ => panic!("Chat mapping broken"),
             }),
-            (ClientCommand::CreateRoom { id: room_id("r1") }, |r| match r {
-                Some(ServerCommand::CreateRoom(Err(e))) => e,
-                _ => panic!("CreateRoom mapping broken"),
-            }),
+            (
+                ClientCommand::CreateRoom { id: room_id("r1") },
+                |r| match r {
+                    Some(ServerCommand::CreateRoom(Err(e))) => e,
+                    _ => panic!("CreateRoom mapping broken"),
+                },
+            ),
             (
                 ClientCommand::JoinRoom {
                     id: room_id("r1"),
@@ -181,9 +181,7 @@ mod tests {
         assert_eq!(no_response_expected(&chat("hi")), None);
         assert_eq!(no_response_expected(&ClientCommand::Ready), None);
         assert_eq!(
-            no_response_expected(&ClientCommand::CreateRoom {
-                id: room_id("r1")
-            }),
+            no_response_expected(&ClientCommand::CreateRoom { id: room_id("r1") }),
             None
         );
     }
@@ -220,11 +218,27 @@ mod tests {
             1
         );
         assert_eq!(first_byte(&chat("hi")), 2);
-        assert_eq!(first_byte(&ClientCommand::Touches { frames: Arc::new(vec![]) }), 3);
-        assert_eq!(first_byte(&ClientCommand::Judges { judges: Arc::new(vec![]) }), 4);
-        assert_eq!(first_byte(&ClientCommand::CreateRoom { id: room_id("r1") }), 5);
         assert_eq!(
-            first_byte(&ClientCommand::JoinRoom { id: room_id("r1"), monitor: false }),
+            first_byte(&ClientCommand::Touches {
+                frames: Arc::new(vec![])
+            }),
+            3
+        );
+        assert_eq!(
+            first_byte(&ClientCommand::Judges {
+                judges: Arc::new(vec![])
+            }),
+            4
+        );
+        assert_eq!(
+            first_byte(&ClientCommand::CreateRoom { id: room_id("r1") }),
+            5
+        );
+        assert_eq!(
+            first_byte(&ClientCommand::JoinRoom {
+                id: room_id("r1"),
+                monitor: false
+            }),
             6
         );
         assert_eq!(first_byte(&ClientCommand::LeaveRoom), 7);
@@ -241,10 +255,7 @@ mod tests {
     #[test]
     fn server_command_discriminants_match_official() {
         assert_eq!(first_byte(&ServerCommand::Pong), 0);
-        assert_eq!(
-            first_byte(&ServerCommand::Authenticate(Err("e".into()))),
-            1
-        );
+        assert_eq!(first_byte(&ServerCommand::Authenticate(Err("e".into()))), 1);
         assert_eq!(first_byte(&ServerCommand::Chat(Err("e".into()))), 2);
         assert_eq!(
             first_byte(&ServerCommand::Message(phira_mp_common::Message::Ready {
@@ -253,15 +264,15 @@ mod tests {
             5
         );
         assert_eq!(first_byte(&ServerCommand::CreateRoom(Err("e".into()))), 8);
-        assert_eq!(
-            first_byte(&ServerCommand::JoinRoom(Err("e".into()))),
-            9
-        );
+        assert_eq!(first_byte(&ServerCommand::JoinRoom(Err("e".into()))), 9);
         assert_eq!(first_byte(&ServerCommand::LeaveRoom(Err("e".into()))), 11);
         assert_eq!(first_byte(&ServerCommand::LockRoom(Err("e".into()))), 12);
         assert_eq!(first_byte(&ServerCommand::CycleRoom(Err("e".into()))), 13);
         assert_eq!(first_byte(&ServerCommand::SelectChart(Err("e".into()))), 14);
-        assert_eq!(first_byte(&ServerCommand::RequestStart(Err("e".into()))), 15);
+        assert_eq!(
+            first_byte(&ServerCommand::RequestStart(Err("e".into()))),
+            15
+        );
         assert_eq!(first_byte(&ServerCommand::Ready(Err("e".into()))), 16);
         assert_eq!(first_byte(&ServerCommand::CancelReady(Err("e".into()))), 17);
         assert_eq!(first_byte(&ServerCommand::Played(Err("e".into()))), 18);

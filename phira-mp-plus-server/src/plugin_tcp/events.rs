@@ -4,7 +4,7 @@
 //! PluginTcpActor, sending internal events back to it for state management.
 
 use crate::plugin_tcp::quota::{
-    MAX_READ_BUF_PER_CONNECTION, MAX_READ_BUF_PER_PLUGIN, MAX_RATE_BYTES_PER_SEC,
+    MAX_RATE_BYTES_PER_SEC, MAX_READ_BUF_PER_CONNECTION, MAX_READ_BUF_PER_PLUGIN,
 };
 use crate::plugin_tcp::{
     lock, ConnectionMap, HandleReadBytesMap, PluginEventChannel, PluginTcpInternal, ReadBufMap,
@@ -59,7 +59,20 @@ pub(crate) async fn tcp_connect(
     let hrb = Arc::clone(&handle_read_bytes);
     let prb = Arc::clone(&plugin_read_bytes);
     tokio::spawn(async move {
-        tcp_read_task(stream, handle, data_rx, close_rx, event_channel, remote, rbm, hrb, internal_tx, plugin_id, prb).await;
+        tcp_read_task(
+            stream,
+            handle,
+            data_rx,
+            close_rx,
+            event_channel,
+            remote,
+            rbm,
+            hrb,
+            internal_tx,
+            plugin_id,
+            prb,
+        )
+        .await;
         lock(&cm).remove(&handle);
     });
 
@@ -129,7 +142,14 @@ pub(crate) async fn tcp_listen(
 
     let (close_tx, close_rx) = oneshot::channel();
     tokio::spawn(tcp_accept_loop(
-        listener, listener_handle, internal_tx, close_rx, read_buf_map, handle_read_bytes, plugin_read_bytes, event_channel,
+        listener,
+        listener_handle,
+        internal_tx,
+        close_rx,
+        read_buf_map,
+        handle_read_bytes,
+        plugin_read_bytes,
+        event_channel,
     ));
     Ok(close_tx)
 }

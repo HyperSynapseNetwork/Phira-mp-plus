@@ -78,7 +78,11 @@ pub struct ReportSummary {
 }
 
 impl BenchmarkReport {
-    pub fn new(title: impl Into<String>, environment: EnvironmentSnapshot, params: ModeParams) -> Self {
+    pub fn new(
+        title: impl Into<String>,
+        environment: EnvironmentSnapshot,
+        params: ModeParams,
+    ) -> Self {
         let now = Self::now_ms();
         Self {
             title: title.into(),
@@ -169,15 +173,9 @@ impl BenchmarkReport {
         out.push_str(&self.format_mode_params());
         out.push('\n');
         out.push_str("── 负载水平 ──\n");
-        out.push_str(&format!(
-            "    峰值会话数:   {}\n",
-            self.peak_sessions
-        ));
+        out.push_str(&format!("    峰值会话数:   {}\n", self.peak_sessions));
         out.push_str(&format!("    平均会话数:   {:.1}\n", self.avg_sessions));
-        out.push_str(&format!(
-            "    峰值游玩房间: {}\n",
-            self.peak_playing_rooms
-        ));
+        out.push_str(&format!("    峰值游玩房间: {}\n", self.peak_playing_rooms));
         out.push_str(&format!(
             "    平均游玩房间: {:.1}\n",
             self.avg_playing_rooms
@@ -196,14 +194,8 @@ impl BenchmarkReport {
         ));
         out.push('\n');
         out.push_str("── 吞吐 ──\n");
-        out.push_str(&format!(
-            "    时长:     {}\n",
-            self.format_duration()
-        ));
-        out.push_str(&format!(
-            "    总命令:   {}\n",
-            self.summary.total_commands
-        ));
+        out.push_str(&format!("    时长:     {}\n", self.format_duration()));
+        out.push_str(&format!("    总命令:   {}\n", self.summary.total_commands));
         out.push_str(&format!(
             "    平均速率: {:.0} commands/s\n",
             self.summary.avg_commands_per_sec
@@ -270,24 +262,12 @@ impl BenchmarkReport {
         let mut out = String::new();
         out.push_str(&format!("# {}\n\n", self.title));
         out.push_str("| 指标 | 值 |\n|------|----|\n");
-        out.push_str(&format!(
-            "| 模式 | {} |\n",
-            self.params.mode.as_str()
-        ));
-        out.push_str(&format!(
-            "| 时长 | {} |\n",
-            self.format_duration()
-        ));
+        out.push_str(&format!("| 模式 | {} |\n", self.params.mode.as_str()));
+        out.push_str(&format!("| 时长 | {} |\n", self.format_duration()));
         out.push_str(&format!("| 峰值会话 | {} |\n", self.peak_sessions));
-        out.push_str(&format!(
-            "| 峰值游玩房间 | {} |\n",
-            self.peak_playing_rooms
-        ));
+        out.push_str(&format!("| 峰值游玩房间 | {} |\n", self.peak_playing_rooms));
         out.push_str(&format!("| 平均 CPU | {:.1}% |\n", self.cpu_avg_pct));
-        out.push_str(&format!(
-            "| 峰值 CPU | {:.1}% |\n",
-            self.cpu_peak_pct
-        ));
+        out.push_str(&format!("| 峰值 CPU | {:.1}% |\n", self.cpu_peak_pct));
         out.push_str(&format!(
             "| 平均 RSS | {}MB |\n",
             self.ram_avg_bytes / 1024 / 1024
@@ -328,7 +308,6 @@ impl BenchmarkReport {
         }
         s
     }
-
 }
 
 #[cfg(test)]
@@ -346,11 +325,7 @@ mod sandbox_tests {
             max_ram_bytes: 0,
             duration: None,
         };
-        let report = BenchmarkReport::new(
-            "sandbox",
-            EnvironmentSnapshot::capture().await,
-            params,
-        );
+        let report = BenchmarkReport::new("sandbox", EnvironmentSnapshot::capture().await, params);
         let json: serde_json::Value =
             serde_json::from_str(&report.format_json().expect("json report"))
                 .expect("valid json report");

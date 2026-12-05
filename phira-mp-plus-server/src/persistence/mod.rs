@@ -26,7 +26,5 @@ pub use benchmark::{
 };
 pub use diagnostics::{PersistencePipeline, PersistenceQueueHealth};
 pub use message::{AdmissionOutcome, PersistenceEvent};
-pub use stats::{
-    PersistenceLatencyStats, PersistenceStats, PersistenceTraceEntry,
-};
+pub use stats::{PersistenceLatencyStats, PersistenceStats, PersistenceTraceEntry};
 pub use worker::PersistenceWorker;

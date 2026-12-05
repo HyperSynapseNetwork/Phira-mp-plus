@@ -124,7 +124,11 @@ fn scan_targets_exist_and_cover_server_directory() {
 
     for dir in SCAN_DIRS {
         let path = root.join(dir);
-        assert!(path.is_dir(), "contract directory missing: {}", path.display());
+        assert!(
+            path.is_dir(),
+            "contract directory missing: {}",
+            path.display()
+        );
         assert!(
             !collect_rs_files(&path).is_empty(),
             "contract directory contains no Rust files: {}",

@@ -68,7 +68,8 @@ mod tests {
     }
 
     fn try_load_component() -> Result<WitPluginComponent, String> {
-        let bytes = std::fs::read(wasm_path()).map_err(|e| format!("WASM fixture not found: {e}"))?;
+        let bytes =
+            std::fs::read(wasm_path()).map_err(|e| format!("WASM fixture not found: {e}"))?;
         let ctx = mock_context();
         WitPluginComponent::from_bytes_ctx(
             &bytes,
@@ -80,7 +81,8 @@ mod tests {
 
     #[test]
     fn plugin_calls_host_api_call() {
-        let mut component = try_load_component().expect("WIT fixture must load for conformance tests");
+        let mut component =
+            try_load_component().expect("WIT fixture must load for conformance tests");
         component.call_init().unwrap();
 
         let result = component
@@ -96,7 +98,8 @@ mod tests {
 
     #[test]
     fn plugin_calls_host_api_call_with_args() {
-        let mut component = try_load_component().expect("WIT fixture must load for conformance tests");
+        let mut component =
+            try_load_component().expect("WIT fixture must load for conformance tests");
         component.call_init().unwrap();
 
         let result = component
@@ -109,7 +112,8 @@ mod tests {
 
     #[test]
     fn plugin_calls_host_api_call_unknown_method() {
-        let mut component = try_load_component().expect("WIT fixture must load for conformance tests");
+        let mut component =
+            try_load_component().expect("WIT fixture must load for conformance tests");
         component.call_init().unwrap();
 
         let result = component
@@ -124,7 +128,8 @@ mod tests {
 
     #[test]
     fn plugin_logs_via_host() {
-        let mut component = try_load_component().expect("WIT fixture must load for conformance tests");
+        let mut component =
+            try_load_component().expect("WIT fixture must load for conformance tests");
         component.call_init().unwrap();
         let result = component.call_api("log", &[json!("info"), json!("test log message")]);
         assert!(result.is_ok(), "log should succeed");

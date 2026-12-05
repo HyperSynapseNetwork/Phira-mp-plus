@@ -18,9 +18,9 @@
 //!   (the observable "no dirty state" invariant the Uncertain delivery path
 //!   relies on; Uncertain itself is decided by the mailbox in `session_room`).
 
+use phira_mp_common::{Message, ServerCommand};
 use phira_mp_plus_server::room::InternalRoomState;
 use phira_mp_plus_server::room_actor::test_harness::{RoomHarness, TestRoomCommand};
-use phira_mp_common::{Message, ServerCommand};
 
 fn wait_for_ready(started: &[i32], admin_started: bool) -> InternalRoomState {
     InternalRoomState::WaitForReady {
@@ -146,8 +146,7 @@ async fn monitor_ready_is_noop_and_player_ready_starts_normal_room() {
 
 #[tokio::test]
 async fn tournament_ready_set_waits_for_explicit_admin_start() {
-    let mut harness =
-        RoomHarness::new("t-tour-ready", &[(1, "p1"), (2, "p2")], &[]);
+    let mut harness = RoomHarness::new("t-tour-ready", &[(1, "p1"), (2, "p2")], &[]);
     harness.set_host(Some(1));
     harness.set_chart(11, "tournament-chart");
     harness.set_tournament(true);
@@ -198,8 +197,7 @@ async fn tournament_ready_set_waits_for_explicit_admin_start() {
 
 #[tokio::test]
 async fn kicking_tournament_host_releases_control_to_system_host() {
-    let mut harness =
-        RoomHarness::new("t-tour-kick", &[(1, "p1"), (2, "p2")], &[]);
+    let mut harness = RoomHarness::new("t-tour-kick", &[(1, "p1"), (2, "p2")], &[]);
     harness.set_host(Some(1));
     harness.set_chart(12, "chart-12");
     harness.set_tournament(true);
@@ -222,10 +220,7 @@ async fn kicking_tournament_host_releases_control_to_system_host() {
     );
     assert_eq!(harness.actor.state.members.users, vec![2]);
     assert!(!harness.lifecycle().room_removed());
-    assert!(has_new_host(
-        &harness.lifecycle().sent_messages(),
-        -1
-    ));
+    assert!(has_new_host(&harness.lifecycle().sent_messages(), -1));
 }
 
 #[tokio::test]
@@ -347,7 +342,10 @@ async fn rejected_set_host_and_kick_leave_state_unchanged() {
     let bad_kick = harness
         .execute(TestRoomCommand::KickUser { target_id: 99 })
         .await;
-    assert_eq!(bad_kick.error_message().as_deref(), Some("user not in room"));
+    assert_eq!(
+        bad_kick.error_message().as_deref(),
+        Some("user not in room")
+    );
     assert_eq!(harness.actor.state.members.users, vec![1, 2]);
     assert_eq!(harness.actor.state.control.host_id, Some(1));
     assert!(!harness.lifecycle().room_removed());

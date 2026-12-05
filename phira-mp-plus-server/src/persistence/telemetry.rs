@@ -117,8 +117,8 @@ impl DbManager {
                 });
                 // The column is a JSONB array; append a single-element array
                 // so `||` concatenates batches instead of merging object keys.
-                let batch_json =
-                    serde_json::to_string(&vec![batch_element]).unwrap_or_else(|_| "[]".to_string());
+                let batch_json = serde_json::to_string(&vec![batch_element])
+                    .unwrap_or_else(|_| "[]".to_string());
 
                 let unified_sql = format!(
                     "INSERT INTO mp_round_player_data
@@ -169,5 +169,4 @@ impl DbManager {
         }
         transaction.commit().await.is_ok()
     }
-
 }

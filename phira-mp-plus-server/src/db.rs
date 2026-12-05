@@ -256,9 +256,8 @@ impl DbManager {
         let target = std::cmp::max((cap as f64 * 0.8) as i64, 1);
         let columns = column_list_with_time(time_col, spec);
         let newest_first = ordered_columns(time_col, spec.primary_key, true);
-        let boundary_sql = format!(
-            "SELECT {columns} FROM {table} ORDER BY {newest_first} OFFSET $1 LIMIT 1"
-        );
+        let boundary_sql =
+            format!("SELECT {columns} FROM {table} ORDER BY {newest_first} OFFSET $1 LIMIT 1");
         let boundary = match sqlx::query(&boundary_sql)
             // `target` is the number of rows to keep; the last kept row is at
             // zero-based offset `target - 1`.
@@ -324,11 +323,7 @@ impl DbManager {
                     RetentionKeyValue::Text(value) => query.bind(value.as_str()),
                 };
             }
-            match query
-                .bind(RETENTION_BATCH_SIZE)
-                .execute(pool)
-                .await
-            {
+            match query.bind(RETENTION_BATCH_SIZE).execute(pool).await {
                 Ok(result) if result.rows_affected() > 0 => continue,
                 Ok(_) => break,
                 Err(e) => {
@@ -669,9 +664,7 @@ fn older_than_filter(
         None => {
             let key_placeholders = placeholders(1, spec.primary_key.len());
             (
-                format!(
-                    "({time_col} IS NULL AND {key_tuple} < ({key_placeholders}))"
-                ),
+                format!("({time_col} IS NULL AND {key_tuple} < ({key_placeholders}))"),
                 Vec::new(),
             )
         }
@@ -717,10 +710,9 @@ pub(crate) async fn append_event_pg(
 /// Deleting all but one row per session_id before `sqlx::migrate!` keeps the
 /// historical migration file untouched while allowing the upgrade.
 async fn dedupe_before_migrate(pool: &sqlx::PgPool) -> Result<()> {
-    let table_exists: bool =
-        sqlx::query_scalar("SELECT to_regclass('mp_user_visits') IS NOT NULL")
-            .fetch_one(pool)
-            .await?;
+    let table_exists: bool = sqlx::query_scalar("SELECT to_regclass('mp_user_visits') IS NOT NULL")
+        .fetch_one(pool)
+        .await?;
     if !table_exists {
         return Ok(());
     }
@@ -752,7 +744,7 @@ async fn init_tables(pool: &sqlx::PgPool) -> Result<()> {
     sqlx::query(
         "INSERT INTO mp_runtime_persistence_meta (key, value, updated_at)
          VALUES ('schema.runtime_telemetry', $1, $2)
-         ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = EXCLUDED.updated_at"
+         ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = EXCLUDED.updated_at",
     )
     .bind(serde_json::json!({
         "schema_version": 3,
@@ -987,13 +979,16 @@ mod tests {
             assert!(
                 m.version >= 20260000000000,
                 "migration[{}] version {} is not a valid UTC timestamp",
-                i, m.version
+                i,
+                m.version
             );
             // Versions must be strictly increasing.
             assert!(
                 m.version > prev_version,
                 "migration[{}] version {} <= previous {}",
-                i, m.version, prev_version
+                i,
+                m.version,
+                prev_version
             );
             prev_version = m.version;
         }

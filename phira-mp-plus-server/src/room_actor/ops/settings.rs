@@ -33,14 +33,14 @@ impl RoomCommandGateway {
         .into_untyped()
     }
 
-
     pub async fn set_lock(
         &self,
         state: &PlusServerState,
         room_id: &str,
         locked: bool,
     ) -> Result<Value, String> {
-        self.set_lock_as(state, room_id, locked, 0, None, None).await
+        self.set_lock_as(state, room_id, locked, 0, None, None)
+            .await
     }
 
     pub async fn set_lock_as(
@@ -54,7 +54,8 @@ impl RoomCommandGateway {
     ) -> Result<Value, String> {
         // Non-session callers pass `None` — fall back to the internal
         // 30s room-mailbox timeout so admin/CLI paths are not deadline-killed.
-        let deadline = deadline.unwrap_or_else(|| Instant::now() + std::time::Duration::from_secs(30));
+        let deadline =
+            deadline.unwrap_or_else(|| Instant::now() + std::time::Duration::from_secs(30));
         let started = Instant::now();
         let rid = room_id.to_string();
         let result = self
@@ -77,14 +78,14 @@ impl RoomCommandGateway {
         .into_untyped()
     }
 
-
     pub async fn set_cycle(
         &self,
         state: &PlusServerState,
         room_id: &str,
         cycle: bool,
     ) -> Result<Value, String> {
-        self.set_cycle_as(state, room_id, cycle, 0, None, None).await
+        self.set_cycle_as(state, room_id, cycle, 0, None, None)
+            .await
     }
 
     pub async fn set_cycle_as(
@@ -96,7 +97,8 @@ impl RoomCommandGateway {
         deadline: Option<Instant>,
         origin: RoomOrigin,
     ) -> Result<Value, String> {
-        let deadline = deadline.unwrap_or_else(|| Instant::now() + std::time::Duration::from_secs(30));
+        let deadline =
+            deadline.unwrap_or_else(|| Instant::now() + std::time::Duration::from_secs(30));
         let started = Instant::now();
         let rid = room_id.to_string();
         let result = self
@@ -221,10 +223,12 @@ impl RoomCommandGateway {
         }
         if persistent_empty {
             let result = self
-                .room_mailbox(room_id, None, |reply| RoomActorCommand::SetPersistentEmpty {
-                    room_id: room_id.to_string(),
-                    persistent_empty: true,
-                    reply,
+                .room_mailbox(room_id, None, |reply| {
+                    RoomActorCommand::SetPersistentEmpty {
+                        room_id: room_id.to_string(),
+                        persistent_empty: true,
+                        reply,
+                    }
                 })
                 .await;
             if !result.is_ok() {
@@ -233,13 +237,12 @@ impl RoomCommandGateway {
         }
         Ok(serde_json::json!({"ok": true}))
     }
-
 }
 
 #[cfg(test)]
 mod tests {
-    use crate::room_actor::RoomCommandPayload;
     use super::super::super::command::RoomCommandKind;
+    use crate::room_actor::RoomCommandPayload;
 
     #[test]
     fn typed_payload_serialization_round_trip() {

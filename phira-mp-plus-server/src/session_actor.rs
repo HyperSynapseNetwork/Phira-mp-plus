@@ -60,7 +60,7 @@ pub(crate) fn init_session_mailbox(session: &Arc<Session>) -> mpsc::Sender<Sessi
                         &meta.origin,
                         reply,
                         Some(ServerCommand::Chat(Err(
-                            "session command timed out".to_string(),
+                            "session command timed out".to_string()
                         ))),
                         handle_chat(
                             user,
@@ -72,7 +72,12 @@ pub(crate) fn init_session_mailbox(session: &Arc<Session>) -> mpsc::Sender<Sessi
                     )
                     .await;
                 }
-                SessionActorCmd::Lock { meta, user, lock, reply } => {
+                SessionActorCmd::Lock {
+                    meta,
+                    user,
+                    lock,
+                    reply,
+                } => {
                     tracing::trace!(cmd_id = meta.command_id, "session actor: lock");
                     run_or_deadline(
                         meta.deadline,
@@ -80,13 +85,18 @@ pub(crate) fn init_session_mailbox(session: &Arc<Session>) -> mpsc::Sender<Sessi
                         &meta.origin,
                         reply,
                         Some(ServerCommand::LockRoom(Err(
-                            "session command timed out".to_string(),
+                            "session command timed out".to_string()
                         ))),
                         handle_lock(user, lock, meta.commit_deadline, meta.origin.clone()),
                     )
                     .await;
                 }
-                SessionActorCmd::Cycle { meta, user, cycle, reply } => {
+                SessionActorCmd::Cycle {
+                    meta,
+                    user,
+                    cycle,
+                    reply,
+                } => {
                     tracing::trace!(cmd_id = meta.command_id, "session actor: cycle");
                     run_or_deadline(
                         meta.deadline,
@@ -94,13 +104,18 @@ pub(crate) fn init_session_mailbox(session: &Arc<Session>) -> mpsc::Sender<Sessi
                         &meta.origin,
                         reply,
                         Some(ServerCommand::CycleRoom(Err(
-                            "session command timed out".to_string(),
+                            "session command timed out".to_string()
                         ))),
                         handle_cycle(user, cycle, meta.commit_deadline, meta.origin.clone()),
                     )
                     .await;
                 }
-                SessionActorCmd::Leave { meta, user, category, reply } => {
+                SessionActorCmd::Leave {
+                    meta,
+                    user,
+                    category,
+                    reply,
+                } => {
                     tracing::trace!(cmd_id = meta.command_id, "session actor: leave");
                     run_or_deadline(
                         meta.deadline,
@@ -108,13 +123,18 @@ pub(crate) fn init_session_mailbox(session: &Arc<Session>) -> mpsc::Sender<Sessi
                         &meta.origin,
                         reply,
                         Some(ServerCommand::LeaveRoom(Err(
-                            "session command timed out".to_string(),
+                            "session command timed out".to_string()
                         ))),
                         handle_leave(user, category, meta.commit_deadline, meta.origin.clone()),
                     )
                     .await;
                 }
-                SessionActorCmd::Create { meta, user, id, reply } => {
+                SessionActorCmd::Create {
+                    meta,
+                    user,
+                    id,
+                    reply,
+                } => {
                     tracing::trace!(cmd_id = meta.command_id, "session actor: create");
                     run_or_deadline(
                         meta.deadline,
@@ -122,13 +142,21 @@ pub(crate) fn init_session_mailbox(session: &Arc<Session>) -> mpsc::Sender<Sessi
                         &meta.origin,
                         reply,
                         Some(ServerCommand::CreateRoom(Err(
-                            "session command timed out".to_string(),
+                            "session command timed out".to_string()
                         ))),
                         handle_create(user, id, meta.commit_deadline, meta.origin.clone()),
                     )
                     .await;
                 }
-                SessionActorCmd::Join { meta, user, category, id, monitor, received_at, reply } => {
+                SessionActorCmd::Join {
+                    meta,
+                    user,
+                    category,
+                    id,
+                    monitor,
+                    received_at,
+                    reply,
+                } => {
                     tracing::trace!(cmd_id = meta.command_id, "session actor: join");
                     run_or_deadline(
                         meta.deadline,
@@ -136,7 +164,7 @@ pub(crate) fn init_session_mailbox(session: &Arc<Session>) -> mpsc::Sender<Sessi
                         &meta.origin,
                         reply,
                         Some(ServerCommand::JoinRoom(Err(
-                            "session command timed out".to_string(),
+                            "session command timed out".to_string()
                         ))),
                         handle_join(
                             user,
@@ -151,7 +179,12 @@ pub(crate) fn init_session_mailbox(session: &Arc<Session>) -> mpsc::Sender<Sessi
                     )
                     .await;
                 }
-                SessionActorCmd::SelectChart { meta, user, id, reply } => {
+                SessionActorCmd::SelectChart {
+                    meta,
+                    user,
+                    id,
+                    reply,
+                } => {
                     tracing::trace!(cmd_id = meta.command_id, "session actor: select_chart");
                     run_or_deadline(
                         meta.deadline,
@@ -159,7 +192,7 @@ pub(crate) fn init_session_mailbox(session: &Arc<Session>) -> mpsc::Sender<Sessi
                         &meta.origin,
                         reply,
                         Some(ServerCommand::SelectChart(Err(
-                            "session command timed out".to_string(),
+                            "session command timed out".to_string()
                         ))),
                         handle_select_chart(user, id, meta.commit_deadline, meta.origin.clone()),
                     )
@@ -187,7 +220,7 @@ pub(crate) fn init_session_mailbox(session: &Arc<Session>) -> mpsc::Sender<Sessi
                         &meta.origin,
                         reply,
                         Some(ServerCommand::Ready(Err(
-                            "session command timed out".to_string(),
+                            "session command timed out".to_string()
                         ))),
                         handle_ready(user, meta.commit_deadline, meta.origin.clone()),
                     )
@@ -201,13 +234,18 @@ pub(crate) fn init_session_mailbox(session: &Arc<Session>) -> mpsc::Sender<Sessi
                         &meta.origin,
                         reply,
                         Some(ServerCommand::CancelReady(Err(
-                            "session command timed out".to_string(),
+                            "session command timed out".to_string()
                         ))),
                         handle_cancel_ready(user, meta.commit_deadline, meta.origin.clone()),
                     )
                     .await;
                 }
-                SessionActorCmd::Played { meta, user, id, reply } => {
+                SessionActorCmd::Played {
+                    meta,
+                    user,
+                    id,
+                    reply,
+                } => {
                     tracing::trace!(cmd_id = meta.command_id, "session actor: played");
                     run_or_deadline(
                         meta.deadline,
@@ -215,7 +253,7 @@ pub(crate) fn init_session_mailbox(session: &Arc<Session>) -> mpsc::Sender<Sessi
                         &meta.origin,
                         reply,
                         Some(ServerCommand::Played(Err(
-                            "session command timed out".to_string(),
+                            "session command timed out".to_string()
                         ))),
                         handle_played(user, id, meta.commit_deadline, meta.origin.clone()),
                     )
@@ -229,7 +267,7 @@ pub(crate) fn init_session_mailbox(session: &Arc<Session>) -> mpsc::Sender<Sessi
                         &meta.origin,
                         reply,
                         Some(ServerCommand::Abort(Err(
-                            "session command timed out".to_string(),
+                            "session command timed out".to_string()
                         ))),
                         handle_abort(user, meta.commit_deadline, meta.origin.clone()),
                     )
@@ -406,7 +444,10 @@ impl SessionActorCmd {
 // ── Generic route helper ──────────────────────────────────────────
 
 async fn close_uncertain_session(origin: &CommandOrigin, reason: &'static str) {
-    tracing::warn!(reason, "session command outcome is uncertain; closing origin transport");
+    tracing::warn!(
+        reason,
+        "session command outcome is uncertain; closing origin transport"
+    );
     origin.close_uncertain().await;
 }
 
@@ -561,10 +602,10 @@ async fn route_via_mailbox<Build>(
 ) -> MailboxRouteResult
 where
     Build: FnOnce(
-            CommandOrigin,
-            Arc<User>,
-            tokio::sync::oneshot::Sender<Option<ServerCommand>>,
-        ) -> SessionActorCmd,
+        CommandOrigin,
+        Arc<User>,
+        tokio::sync::oneshot::Sender<Option<ServerCommand>>,
+    ) -> SessionActorCmd,
 {
     // The origin is captured at the network boundary (session.rs), NOT by
     // re-reading the user's current binding here. The user's *current* session
@@ -657,7 +698,10 @@ async fn handle_chat(
         crate::official_client_compat::protocol_trace::ProtocolTrace::get()
             .late_commit
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        tracing::warn!(?deadline, "chat command arrived after deadline; refusing to commit");
+        tracing::warn!(
+            ?deadline,
+            "chat command arrived after deadline; refusing to commit"
+        );
         return Some(ServerCommand::Chat(Err("chat timed out".to_string())));
     }
     let res: Result<()> = async {
@@ -693,25 +737,17 @@ pub(crate) async fn route_chat(
     deadline: std::time::Instant,
     commit_deadline: std::time::Instant,
 ) -> Option<ServerCommand> {
-    let result = route_via_mailbox(
-        origin.clone(),
-        user,
-        deadline,
-        |origin, user, reply| SessionActorCmd::Chat {
+    let result = route_via_mailbox(origin.clone(), user, deadline, |origin, user, reply| {
+        SessionActorCmd::Chat {
             meta: CommandMeta::new(deadline, commit_deadline, origin),
             user,
             category,
             msg,
             reply,
-        },
-    )
+        }
+    })
     .await;
-    translate_route_result(
-        &origin,
-        result,
-        |err| Some(ServerCommand::Chat(Err(err))),
-    )
-    .await
+    translate_route_result(&origin, result, |err| Some(ServerCommand::Chat(Err(err)))).await
 }
 
 // ── Lock / Cycle ──────────────────────────────────────────────────
@@ -736,23 +772,18 @@ pub(crate) async fn route_lock(
     deadline: std::time::Instant,
     commit_deadline: std::time::Instant,
 ) -> Option<ServerCommand> {
-    let result = route_via_mailbox(
-        origin.clone(),
-        user,
-        deadline,
-        |origin, user, reply| SessionActorCmd::Lock {
+    let result = route_via_mailbox(origin.clone(), user, deadline, |origin, user, reply| {
+        SessionActorCmd::Lock {
             meta: CommandMeta::new(deadline, commit_deadline, origin),
             user,
             lock,
             reply,
-        },
-    )
+        }
+    })
     .await;
-    translate_route_result(
-        &origin,
-        result,
-        |err| Some(ServerCommand::LockRoom(Err(err))),
-    )
+    translate_route_result(&origin, result, |err| {
+        Some(ServerCommand::LockRoom(Err(err)))
+    })
     .await
 }
 
@@ -776,23 +807,18 @@ pub(crate) async fn route_cycle(
     deadline: std::time::Instant,
     commit_deadline: std::time::Instant,
 ) -> Option<ServerCommand> {
-    let result = route_via_mailbox(
-        origin.clone(),
-        user,
-        deadline,
-        |origin, user, reply| SessionActorCmd::Cycle {
+    let result = route_via_mailbox(origin.clone(), user, deadline, |origin, user, reply| {
+        SessionActorCmd::Cycle {
             meta: CommandMeta::new(deadline, commit_deadline, origin),
             user,
             cycle,
             reply,
-        },
-    )
+        }
+    })
     .await;
-    translate_route_result(
-        &origin,
-        result,
-        |err| Some(ServerCommand::CycleRoom(Err(err))),
-    )
+    translate_route_result(&origin, result, |err| {
+        Some(ServerCommand::CycleRoom(Err(err)))
+    })
     .await
 }
 
@@ -818,23 +844,18 @@ pub(crate) async fn route_leave(
     deadline: std::time::Instant,
     commit_deadline: std::time::Instant,
 ) -> Option<ServerCommand> {
-    let result = route_via_mailbox(
-        origin.clone(),
-        user,
-        deadline,
-        |origin, user, reply| SessionActorCmd::Leave {
+    let result = route_via_mailbox(origin.clone(), user, deadline, |origin, user, reply| {
+        SessionActorCmd::Leave {
             meta: CommandMeta::new(deadline, commit_deadline, origin),
             user,
             category,
             reply,
-        },
-    )
+        }
+    })
     .await;
-    translate_route_result(
-        &origin,
-        result,
-        |err| Some(ServerCommand::LeaveRoom(Err(err))),
-    )
+    translate_route_result(&origin, result, |err| {
+        Some(ServerCommand::LeaveRoom(Err(err)))
+    })
     .await
 }
 
@@ -860,23 +881,18 @@ pub(crate) async fn route_create(
     deadline: std::time::Instant,
     commit_deadline: std::time::Instant,
 ) -> Option<ServerCommand> {
-    let result = route_via_mailbox(
-        origin.clone(),
-        user,
-        deadline,
-        |origin, user, reply| SessionActorCmd::Create {
+    let result = route_via_mailbox(origin.clone(), user, deadline, |origin, user, reply| {
+        SessionActorCmd::Create {
             meta: CommandMeta::new(deadline, commit_deadline, origin),
             user,
             id,
             reply,
-        },
-    )
+        }
+    })
     .await;
-    translate_route_result(
-        &origin,
-        result,
-        |err| Some(ServerCommand::CreateRoom(Err(err))),
-    )
+    translate_route_result(&origin, result, |err| {
+        Some(ServerCommand::CreateRoom(Err(err)))
+    })
     .await
 }
 
@@ -920,11 +936,8 @@ pub(crate) async fn route_join(
     deadline: std::time::Instant,
     commit_deadline: std::time::Instant,
 ) -> Option<ServerCommand> {
-    let result = route_via_mailbox(
-        origin.clone(),
-        user,
-        deadline,
-        |origin, user, reply| SessionActorCmd::Join {
+    let result = route_via_mailbox(origin.clone(), user, deadline, |origin, user, reply| {
+        SessionActorCmd::Join {
             meta: CommandMeta::new(deadline, commit_deadline, origin),
             user,
             category,
@@ -932,14 +945,12 @@ pub(crate) async fn route_join(
             monitor,
             received_at,
             reply,
-        },
-    )
+        }
+    })
     .await;
-    translate_route_result(
-        &origin,
-        result,
-        |err| Some(ServerCommand::JoinRoom(Err(err))),
-    )
+    translate_route_result(&origin, result, |err| {
+        Some(ServerCommand::JoinRoom(Err(err)))
+    })
     .await
 }
 
@@ -965,23 +976,18 @@ pub(crate) async fn route_select_chart(
     deadline: std::time::Instant,
     commit_deadline: std::time::Instant,
 ) -> Option<ServerCommand> {
-    let result = route_via_mailbox(
-        origin.clone(),
-        user,
-        deadline,
-        |origin, user, reply| SessionActorCmd::SelectChart {
+    let result = route_via_mailbox(origin.clone(), user, deadline, |origin, user, reply| {
+        SessionActorCmd::SelectChart {
             meta: CommandMeta::new(deadline, commit_deadline, origin),
             user,
             id,
             reply,
-        },
-    )
+        }
+    })
     .await;
-    translate_route_result(
-        &origin,
-        result,
-        |err| Some(ServerCommand::SelectChart(Err(err))),
-    )
+    translate_route_result(&origin, result, |err| {
+        Some(ServerCommand::SelectChart(Err(err)))
+    })
     .await
 }
 
@@ -1005,22 +1011,17 @@ pub(crate) async fn route_request_start(
     deadline: std::time::Instant,
     commit_deadline: std::time::Instant,
 ) -> Option<ServerCommand> {
-    let result = route_via_mailbox(
-        origin.clone(),
-        user,
-        deadline,
-        |origin, user, reply| SessionActorCmd::RequestStart {
+    let result = route_via_mailbox(origin.clone(), user, deadline, |origin, user, reply| {
+        SessionActorCmd::RequestStart {
             meta: CommandMeta::new(deadline, commit_deadline, origin),
             user,
             reply,
-        },
-    )
+        }
+    })
     .await;
-    translate_route_result(
-        &origin,
-        result,
-        |err| Some(ServerCommand::RequestStart(Err(err))),
-    )
+    translate_route_result(&origin, result, |err| {
+        Some(ServerCommand::RequestStart(Err(err)))
+    })
     .await
 }
 
@@ -1044,23 +1045,15 @@ pub(crate) async fn route_ready(
     deadline: std::time::Instant,
     commit_deadline: std::time::Instant,
 ) -> Option<ServerCommand> {
-    let result = route_via_mailbox(
-        origin.clone(),
-        user,
-        deadline,
-        |origin, user, reply| SessionActorCmd::Ready {
+    let result = route_via_mailbox(origin.clone(), user, deadline, |origin, user, reply| {
+        SessionActorCmd::Ready {
             meta: CommandMeta::new(deadline, commit_deadline, origin),
             user,
             reply,
-        },
-    )
+        }
+    })
     .await;
-    translate_route_result(
-        &origin,
-        result,
-        |err| Some(ServerCommand::Ready(Err(err))),
-    )
-    .await
+    translate_route_result(&origin, result, |err| Some(ServerCommand::Ready(Err(err)))).await
 }
 
 async fn handle_cancel_ready(
@@ -1081,22 +1074,17 @@ pub(crate) async fn route_cancel_ready(
     deadline: std::time::Instant,
     commit_deadline: std::time::Instant,
 ) -> Option<ServerCommand> {
-    let result = route_via_mailbox(
-        origin.clone(),
-        user,
-        deadline,
-        |origin, user, reply| SessionActorCmd::CancelReady {
+    let result = route_via_mailbox(origin.clone(), user, deadline, |origin, user, reply| {
+        SessionActorCmd::CancelReady {
             meta: CommandMeta::new(deadline, commit_deadline, origin),
             user,
             reply,
-        },
-    )
+        }
+    })
     .await;
-    translate_route_result(
-        &origin,
-        result,
-        |err| Some(ServerCommand::CancelReady(Err(err))),
-    )
+    translate_route_result(&origin, result, |err| {
+        Some(ServerCommand::CancelReady(Err(err)))
+    })
     .await
 }
 
@@ -1122,24 +1110,16 @@ pub(crate) async fn route_played(
     deadline: std::time::Instant,
     commit_deadline: std::time::Instant,
 ) -> Option<ServerCommand> {
-    let result = route_via_mailbox(
-        origin.clone(),
-        user,
-        deadline,
-        |origin, user, reply| SessionActorCmd::Played {
+    let result = route_via_mailbox(origin.clone(), user, deadline, |origin, user, reply| {
+        SessionActorCmd::Played {
             meta: CommandMeta::new(deadline, commit_deadline, origin),
             user,
             id,
             reply,
-        },
-    )
+        }
+    })
     .await;
-    translate_route_result(
-        &origin,
-        result,
-        |err| Some(ServerCommand::Played(Err(err))),
-    )
-    .await
+    translate_route_result(&origin, result, |err| Some(ServerCommand::Played(Err(err)))).await
 }
 
 async fn handle_abort(
@@ -1160,23 +1140,15 @@ pub(crate) async fn route_abort(
     deadline: std::time::Instant,
     commit_deadline: std::time::Instant,
 ) -> Option<ServerCommand> {
-    let result = route_via_mailbox(
-        origin.clone(),
-        user,
-        deadline,
-        |origin, user, reply| SessionActorCmd::Abort {
+    let result = route_via_mailbox(origin.clone(), user, deadline, |origin, user, reply| {
+        SessionActorCmd::Abort {
             meta: CommandMeta::new(deadline, commit_deadline, origin),
             user,
             reply,
-        },
-    )
+        }
+    })
     .await;
-    translate_route_result(
-        &origin,
-        result,
-        |err| Some(ServerCommand::Abort(Err(err))),
-    )
-    .await
+    translate_route_result(&origin, result, |err| Some(ServerCommand::Abort(Err(err)))).await
 }
 
 #[cfg(test)]

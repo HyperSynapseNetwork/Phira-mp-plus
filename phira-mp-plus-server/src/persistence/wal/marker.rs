@@ -24,7 +24,8 @@ impl PersistenceWal {
             return Ok(()); // already initialized
         }
         let max_sequence = self.admit_sequence.load(Ordering::Acquire);
-        self.write_marker_inner(&marker_path, true, max_sequence).await
+        self.write_marker_inner(&marker_path, true, max_sequence)
+            .await
     }
 
     /// Write or overwrite the marker with the given clean state and high-water
@@ -72,16 +73,25 @@ impl PersistenceWal {
                     .set_permissions(std::fs::Permissions::from_mode(0o600))
                     .await;
             }
-            file.write_all(&serde_json::to_vec(&marker).map_err(|e| format!("serialize instance marker: {e}"))?)
-                .await
-                .map_err(|e| format!("write instance marker: {e}"))?;
+            file.write_all(
+                &serde_json::to_vec(&marker)
+                    .map_err(|e| format!("serialize instance marker: {e}"))?,
+            )
+            .await
+            .map_err(|e| format!("write instance marker: {e}"))?;
             file.sync_all()
                 .await
                 .map_err(|e| format!("sync instance marker: {e}"))?;
             drop(file);
             tokio::fs::rename(&tmp_path, marker_path)
                 .await
-                .map_err(|e| format!("rename instance marker {} -> {}: {e}", tmp_path.display(), marker_path.display()))?;
+                .map_err(|e| {
+                    format!(
+                        "rename instance marker {} -> {}: {e}",
+                        tmp_path.display(),
+                        marker_path.display()
+                    )
+                })?;
             // Parent fsync failures are propagated.
             if let Some(parent) = marker_path.parent().filter(|p| !p.as_os_str().is_empty()) {
                 let dir = tokio::fs::File::open(parent)
@@ -155,7 +165,10 @@ impl PersistenceWal {
             // WAL has durable data but the deletion guard is missing.  Recreate
             // it as ACTIVE (clean=false) — a CLEAN marker would mask the loss.
             let max_sequence = self.admit_sequence.load(Ordering::Acquire);
-            match self.write_marker_inner(&marker_path, false, max_sequence).await {
+            match self
+                .write_marker_inner(&marker_path, false, max_sequence)
+                .await
+            {
                 Ok(()) => {
                     self.clear_marker_degraded();
                     Ok(())
@@ -196,7 +209,9 @@ impl PersistenceWal {
                     // later compaction restore an older sequence. The write is
                     // file+parent fsynced by write_marker_inner.
                     let max_sequence = self.admit_sequence.load(Ordering::Acquire);
-                    let r = self.write_marker_inner(&marker_path, false, max_sequence).await;
+                    let r = self
+                        .write_marker_inner(&marker_path, false, max_sequence)
+                        .await;
                     if r.is_ok() {
                         self.clear_marker_degraded();
                     }
@@ -230,7 +245,10 @@ impl PersistenceWal {
             .map_err(|e| format!("read marker {}: {e}", marker_path.display()))?;
         let marker: serde_json::Value = serde_json::from_str(&marker_content)
             .map_err(|e| format!("parse marker {}: {e}", marker_path.display()))?;
-        let is_clean = marker.get("clean").and_then(|c| c.as_bool()).unwrap_or(false);
+        let is_clean = marker
+            .get("clean")
+            .and_then(|c| c.as_bool())
+            .unwrap_or(false);
 
         let wal_exists = tokio::fs::try_exists(&self.path)
             .await
@@ -251,7 +269,8 @@ impl PersistenceWal {
                 self.path.display()
             ));
         }
-        let metadata = tokio::fs::metadata(&self.path).await
+        let metadata = tokio::fs::metadata(&self.path)
+            .await
             .map_err(|e| format!("stat WAL: {e}"))?;
         if metadata.len() == 0 {
             if is_clean {

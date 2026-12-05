@@ -219,8 +219,7 @@ pub async fn maybe_read_proxy_header(
     max_header_len: usize,
 ) -> Result<(TcpStream, Option<SocketAddr>), ProxyError> {
     let peer_addr = stream.peer_addr().map_err(ProxyError::Io)?;
-    let is_trusted = trusted_cidr
-        .map_or(false, |cidr| ip_matches_any_cidr(&peer_addr.ip(), cidr));
+    let is_trusted = trusted_cidr.map_or(false, |cidr| ip_matches_any_cidr(&peer_addr.ip(), cidr));
 
     // Not from a trusted CIDR — return immediately, stream untouched.
     if !is_trusted {
@@ -265,9 +264,7 @@ pub async fn maybe_read_proxy_header(
         }
 
         // Partial prefix match — need more data, loop and peek again.
-        if b"PROXY ".starts_with(&peek_buf[..n])
-            || PROXY_V2_SIG.starts_with(&peek_buf[..n])
-        {
+        if b"PROXY ".starts_with(&peek_buf[..n]) || PROXY_V2_SIG.starts_with(&peek_buf[..n]) {
             // 防止忙等：如果 peek 数据长度没有增长（客户端发送"P"后停住），
             // 主动 yield 避免用户态 CPU 空转直到 deadline。
             if n == prev_peek_n && n > 0 {
@@ -418,10 +415,7 @@ fn parse_v1_header(data: &[u8]) -> Result<Option<(ProxyHeader, usize)>, String> 
     match parts[1] {
         "TCP4" => {
             if parts.len() != 6 {
-                return Err(format!(
-                    "PROXY TCP4 requires 6 fields, got {}",
-                    parts.len()
-                ));
+                return Err(format!("PROXY TCP4 requires 6 fields, got {}", parts.len()));
             }
             let src_ip: Ipv4Addr = parts[2]
                 .parse()
@@ -446,10 +440,7 @@ fn parse_v1_header(data: &[u8]) -> Result<Option<(ProxyHeader, usize)>, String> 
         }
         "TCP6" => {
             if parts.len() != 6 {
-                return Err(format!(
-                    "PROXY TCP6 requires 6 fields, got {}",
-                    parts.len()
-                ));
+                return Err(format!("PROXY TCP6 requires 6 fields, got {}", parts.len()));
             }
             let src_ip: Ipv6Addr = parts[2]
                 .parse()
@@ -521,12 +512,8 @@ fn parse_v2_body(data: &[u8]) -> Result<Option<(ProxyHeader, usize)>, String> {
             if addr_data.len() < 12 {
                 return Err("truncated PROXY v2 TCP4 address data".to_string());
             }
-            let src_ip = Ipv4Addr::new(
-                addr_data[0], addr_data[1], addr_data[2], addr_data[3],
-            );
-            let dst_ip = Ipv4Addr::new(
-                addr_data[4], addr_data[5], addr_data[6], addr_data[7],
-            );
+            let src_ip = Ipv4Addr::new(addr_data[0], addr_data[1], addr_data[2], addr_data[3]);
+            let dst_ip = Ipv4Addr::new(addr_data[4], addr_data[5], addr_data[6], addr_data[7]);
             let src_port = u16::from_be_bytes([addr_data[8], addr_data[9]]);
             let dst_port = u16::from_be_bytes([addr_data[10], addr_data[11]]);
             ProxyHeader::Tcp4 {
@@ -677,7 +664,7 @@ mod tests {
         raw.push(0x21); // ver_cmd: v2 + PROXY
         raw.push(0x11); // fam: TCP4
         raw.extend_from_slice(&12u16.to_be_bytes()); // addr length
-        // address data: src(4) + dst(4) + src_port(2) + dst_port(2) = 12
+                                                     // address data: src(4) + dst(4) + src_port(2) + dst_port(2) = 12
         raw.extend_from_slice(&[10, 0, 0, 1]); // src
         raw.extend_from_slice(&[192, 168, 1, 1]); // dst
         raw.extend_from_slice(&80u16.to_be_bytes()); // src port
@@ -701,7 +688,7 @@ mod tests {
         raw.push(0x21);
         raw.push(0x21); // fam: TCP6
         raw.extend_from_slice(&36u16.to_be_bytes()); // addr length
-        // src IPv6 (16) + dst IPv6 (16) + src_port (2) + dst_port (2)
+                                                     // src IPv6 (16) + dst IPv6 (16) + src_port (2) + dst_port (2)
         raw.extend_from_slice(&[0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1]); // ::1
         raw.extend_from_slice(&[0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1]); // ::1
         raw.extend_from_slice(&65535u16.to_be_bytes());
@@ -743,7 +730,7 @@ mod tests {
         raw.push(0x21);
         raw.push(0x11);
         raw.extend_from_slice(&12u16.to_be_bytes()); // claims 12 address bytes
-        // but we only supply 4
+                                                     // but we only supply 4
         raw.extend_from_slice(&[10, 0, 0, 1]);
         assert!(parse_proxy_header(&raw).unwrap().is_none());
     }
@@ -834,9 +821,7 @@ mod tests {
         max_len: usize,
         cidr: Option<&str>,
     ) -> Result<(TcpStream, Option<SocketAddr>), ProxyError> {
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
-            .await
-            .unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
 
         let payload = payload.to_vec();
@@ -860,7 +845,13 @@ mod tests {
     #[tokio::test]
     async fn integration_v1_complete() {
         let payload = b"PROXY TCP4 192.168.1.1 10.0.0.1 12345 80\r\n";
-        let result = run_proxy_test(payload, Duration::from_secs(3), MAX_HEADER_LEN, Some("0.0.0.0/0")).await;
+        let result = run_proxy_test(
+            payload,
+            Duration::from_secs(3),
+            MAX_HEADER_LEN,
+            Some("0.0.0.0/0"),
+        )
+        .await;
         let (_stream, proxy_addr) = result.unwrap();
         let addr = proxy_addr.expect("expected a proxied address");
         assert_eq!(addr, "192.168.1.1:12345".parse::<SocketAddr>().unwrap());
@@ -878,7 +869,13 @@ mod tests {
         raw.extend_from_slice(&80u16.to_be_bytes());
         raw.extend_from_slice(&443u16.to_be_bytes());
 
-        let result = run_proxy_test(&raw, Duration::from_secs(3), MAX_HEADER_LEN, Some("0.0.0.0/0")).await;
+        let result = run_proxy_test(
+            &raw,
+            Duration::from_secs(3),
+            MAX_HEADER_LEN,
+            Some("0.0.0.0/0"),
+        )
+        .await;
         let (_stream, proxy_addr) = result.unwrap();
         let addr = proxy_addr.expect("expected a proxied address");
         assert_eq!(addr, "10.0.0.1:80".parse::<SocketAddr>().unwrap());
@@ -890,7 +887,13 @@ mod tests {
         // Because we use `peek`, the stream is untouched and the
         // function returns `Ok((stream, None))`.
         let payload = b"GET / HTTP/1.1\r\nHost: example.com\r\n\r\n";
-        let result = run_proxy_test(payload, Duration::from_secs(3), MAX_HEADER_LEN, Some("0.0.0.0/0")).await;
+        let result = run_proxy_test(
+            payload,
+            Duration::from_secs(3),
+            MAX_HEADER_LEN,
+            Some("0.0.0.0/0"),
+        )
+        .await;
         let (_stream, proxy_addr) = result.unwrap();
         assert!(proxy_addr.is_none(), "expected no proxy address");
     }
@@ -902,11 +905,20 @@ mod tests {
         // the data, v2 check fails, v1 check fails, and because peek is
         // non-consuming we return Ok(None).
         let payload = b"\x0D\x0A\x0D\x0A\x00\x0D\x0A\x51\x55\x49\x54\x0B"; // last byte differs
-        let result = run_proxy_test(payload, Duration::from_secs(3), MAX_HEADER_LEN, Some("0.0.0.0/0")).await;
+        let result = run_proxy_test(
+            payload,
+            Duration::from_secs(3),
+            MAX_HEADER_LEN,
+            Some("0.0.0.0/0"),
+        )
+        .await;
         // The peek returns 12 bytes, but they don't match PROXY_V2_SIG,
         // and they don't start with "PROXY ", so this is a non-proxy result.
         let (_stream, proxy_addr) = result.unwrap();
-        assert!(proxy_addr.is_none(), "expected no proxy address for bad v2 sig");
+        assert!(
+            proxy_addr.is_none(),
+            "expected no proxy address for bad v2 sig"
+        );
     }
 
     #[tokio::test]
@@ -914,9 +926,7 @@ mod tests {
         // Send only "PROXY TCP4 " and stop — the reader should time out
         // waiting for the rest of the line.
         let payload = b"PROXY TCP4 ";
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
-            .await
-            .unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
 
         let jh = tokio::spawn(async move {
@@ -929,7 +939,13 @@ mod tests {
 
         let (stream, _) = listener.accept().await.unwrap();
         // Use a very short timeout so the test finishes quickly.
-        let result = maybe_read_proxy_header(stream, Some("0.0.0.0/0"), Duration::from_millis(200), MAX_HEADER_LEN).await;
+        let result = maybe_read_proxy_header(
+            stream,
+            Some("0.0.0.0/0"),
+            Duration::from_millis(200),
+            MAX_HEADER_LEN,
+        )
+        .await;
         assert!(result.is_err(), "expected error, got {:?}", result);
         match result.unwrap_err() {
             ProxyError::Timeout => {} // expected
@@ -942,9 +958,7 @@ mod tests {
     #[tokio::test]
     async fn integration_v2_partial_timeout() {
         // Send only the v2 signature (12 bytes) without the 4-byte header.
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
-            .await
-            .unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
 
         let jh = tokio::spawn(async move {
@@ -956,8 +970,13 @@ mod tests {
         });
 
         let (stream, _) = listener.accept().await.unwrap();
-        let result =
-            maybe_read_proxy_header(stream, Some("0.0.0.0/0"), Duration::from_millis(200), MAX_HEADER_LEN).await;
+        let result = maybe_read_proxy_header(
+            stream,
+            Some("0.0.0.0/0"),
+            Duration::from_millis(200),
+            MAX_HEADER_LEN,
+        )
+        .await;
         assert!(result.is_err(), "expected error, got {:?}", result);
         match result.unwrap_err() {
             ProxyError::Timeout => {} // expected
@@ -972,10 +991,19 @@ mod tests {
         // Connection from a non-trusted IP should return immediately
         // with no proxy address, without attempting any read.
         let payload = b"PROXY TCP4 192.168.1.1 10.0.0.1 12345 80\r\n";
-        let result = run_proxy_test(payload, Duration::from_secs(3), MAX_HEADER_LEN, Some("10.0.0.0/8")).await;
+        let result = run_proxy_test(
+            payload,
+            Duration::from_secs(3),
+            MAX_HEADER_LEN,
+            Some("10.0.0.0/8"),
+        )
+        .await;
         // The test client connects from 127.0.0.1, which is NOT in 10.0.0.0/8.
         let (_stream, proxy_addr) = result.unwrap();
-        assert!(proxy_addr.is_none(), "expected no proxy for non-trusted CIDR");
+        assert!(
+            proxy_addr.is_none(),
+            "expected no proxy for non-trusted CIDR"
+        );
     }
 
     #[tokio::test]
@@ -988,9 +1016,7 @@ mod tests {
         raw.push(0x11);
         raw.extend_from_slice(&0xFFFFu16.to_be_bytes());
 
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
-            .await
-            .unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
 
         let jh = tokio::spawn(async move {
@@ -1001,7 +1027,8 @@ mod tests {
         });
 
         let (stream, _) = listener.accept().await.unwrap();
-        let result = maybe_read_proxy_header(stream, Some("0.0.0.0/0"), Duration::from_secs(3), 100).await;
+        let result =
+            maybe_read_proxy_header(stream, Some("0.0.0.0/0"), Duration::from_secs(3), 100).await;
         assert!(result.is_err(), "expected error, got {:?}", result);
         match result.unwrap_err() {
             ProxyError::HeaderTooLarge(_) => {}
@@ -1022,9 +1049,7 @@ mod tests {
         full.extend_from_slice(proxy_hdr);
         full.extend_from_slice(app_data);
 
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
-            .await
-            .unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
 
         let jh = tokio::spawn(async move {
@@ -1035,10 +1060,14 @@ mod tests {
         });
 
         let (stream, _) = listener.accept().await.unwrap();
-        let (stream, proxy_addr) =
-            maybe_read_proxy_header(stream, Some("0.0.0.0/0"), Duration::from_secs(3), MAX_HEADER_LEN)
-                .await
-                .unwrap();
+        let (stream, proxy_addr) = maybe_read_proxy_header(
+            stream,
+            Some("0.0.0.0/0"),
+            Duration::from_secs(3),
+            MAX_HEADER_LEN,
+        )
+        .await
+        .unwrap();
         assert!(proxy_addr.is_some());
 
         // The app data must still be readable from the returned stream.

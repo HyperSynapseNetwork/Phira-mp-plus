@@ -179,7 +179,8 @@ fn welcome_messages_for(lang: &Language, state: &PlusServerState) -> Vec<String>
             return msgs.clone();
         }
     }
-    let template = crate::l10n::translate_system(lang, "welcome-message", &fluent::FluentArgs::new());
+    let template =
+        crate::l10n::translate_system(lang, "welcome-message", &fluent::FluentArgs::new());
     // l10n 缺失时 translate_system 返回键名本身。
     // 兼容 Fluent 把 `\n` 渲染成真实换行或字面 `\n` 两种情况：先统一转成真实换行再分行。
     if !template.is_empty() && template != "welcome-message" {
@@ -189,7 +190,10 @@ fn welcome_messages_for(lang: &Language, state: &PlusServerState) -> Vec<String>
             .map(|s| s.trim_end().to_string())
             .collect();
     }
-    FALLBACK_WELCOME_MESSAGES.iter().map(|s| s.to_string()).collect()
+    FALLBACK_WELCOME_MESSAGES
+        .iter()
+        .map(|s| s.to_string())
+        .collect()
 }
 
 /// 将单个模板字符串预编译为片段列表。
@@ -200,10 +204,7 @@ fn compile_template(tpl: &str, show_time: bool) -> Vec<WelcomeSegment> {
     while pos < tpl.len() {
         if tpl.as_bytes()[pos] != b'[' {
             // 快速扫描到下一个 '[' 或末尾
-            let next = tpl[pos..]
-                .find('[')
-                .map(|p| pos + p)
-                .unwrap_or(tpl.len());
+            let next = tpl[pos..].find('[').map(|p| pos + p).unwrap_or(tpl.len());
             segs.push(WelcomeSegment::Static(tpl[pos..next].to_string()));
             pos = next;
             continue;
@@ -256,7 +257,12 @@ fn compile_template(tpl: &str, show_time: bool) -> Vec<WelcomeSegment> {
     segs
 }
 
-pub fn send_welcome(user_id: i32, user_name: &str, online: usize, state: &PlusServerState) -> usize {
+pub fn send_welcome(
+    user_id: i32,
+    user_name: &str,
+    online: usize,
+    state: &PlusServerState,
+) -> usize {
     use std::time::{SystemTime, UNIX_EPOCH};
     let lang = state
         .users
@@ -310,8 +316,11 @@ pub fn send_welcome(user_id: i32, user_name: &str, online: usize, state: &PlusSe
                     ));
                 }
                 WelcomeSegment::ActiveRooms => {
-                    let no_rooms =
-                        crate::l10n::translate_system(&lang, "welcome-no-rooms", &fluent::FluentArgs::new());
+                    let no_rooms = crate::l10n::translate_system(
+                        &lang,
+                        "welcome-no-rooms",
+                        &fluent::FluentArgs::new(),
+                    );
                     let rooms_guard = state.rooms.try_read();
                     let room_list: Vec<String> = match rooms_guard {
                         Ok(ref rooms) => {
@@ -338,8 +347,12 @@ pub fn send_welcome(user_id: i32, user_name: &str, online: usize, state: &PlusSe
                                                     .map(|u| u.name.clone())
                                             })
                                             .unwrap_or_default();
-                                        let players =
-                                            room.users.try_read().ok().map(|u| u.len()).unwrap_or(0);
+                                        let players = room
+                                            .users
+                                            .try_read()
+                                            .ok()
+                                            .map(|u| u.len())
+                                            .unwrap_or(0);
                                         let max = control.max_users;
                                         let locked = control.locked;
                                         let cycling = control.cycle;
@@ -385,7 +398,8 @@ pub fn send_welcome(user_id: i32, user_name: &str, online: usize, state: &PlusSe
                 WelcomeSegment::TopPlaytime => {
                     let pt = ensure_playtime_cache().lock().unwrap();
                     let users_guard = state.users.try_read();
-                    let mut ranking: Vec<(i32, i64)> = pt.iter().map(|(&uid, &secs)| (uid, secs)).collect();
+                    let mut ranking: Vec<(i32, i64)> =
+                        pt.iter().map(|(&uid, &secs)| (uid, secs)).collect();
                     ranking.sort_by(|a, b| b.1.cmp(&a.1));
                     let top: Vec<String> = ranking
                         .iter()
@@ -449,7 +463,9 @@ pub fn send_welcome(user_id: i32, user_name: &str, online: usize, state: &PlusSe
                             for (uid, _) in uids.iter().take(10) {
                                 {
                                     let guard = PLAYERS.lock().unwrap();
-                                    if guard.contains_key(uid) { continue; }
+                                    if guard.contains_key(uid) {
+                                        continue;
+                                    }
                                 }
                                 if let Some(name) = client.fetch_user_by_id(&endpoint, *uid).await {
                                     track_player(*uid, &name);
@@ -541,7 +557,9 @@ async fn init_player_tracker(
             name: "player-count".into(),
             description: "游玩过的玩家总数".into(),
             usage: "player-count".into(),
-            handler: Arc::new(|_, _| vec![format!("  ◆ 玩家总数: {}", PLAYERS.lock().unwrap().len())]),
+            handler: Arc::new(|_, _| {
+                vec![format!("  ◆ 玩家总数: {}", PLAYERS.lock().unwrap().len())]
+            }),
         })
         .await;
 }
@@ -576,7 +594,10 @@ pub fn playtime_room_enter(user_id: i32, state: &PlusServerState) {
     if is_filtered_player(state, user_id) {
         return;
     }
-    ROOM_ENTER_AT.lock().unwrap().insert(user_id, now_ms_epoch());
+    ROOM_ENTER_AT
+        .lock()
+        .unwrap()
+        .insert(user_id, now_ms_epoch());
 }
 
 /// 离开房间：把在房时长累加到 playtime 表（异步落库，允许近似）。
@@ -610,8 +631,6 @@ pub fn playtime_disconnect(user_id: i32, state: &PlusServerState) {
 //  结算排行
 // ════════════════════════════════════
 
-
 // ════════════════════════════════════
 //  辅助
 // ════════════════════════════════════
-

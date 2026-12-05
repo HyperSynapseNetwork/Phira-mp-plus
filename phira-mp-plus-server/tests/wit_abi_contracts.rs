@@ -550,14 +550,7 @@ fn default_capabilities_include_expected_set() {
 #[test]
 fn default_capabilities_covers_basic_plugin_needs() {
     let caps = wasm_host_helpers::default_capabilities();
-    let essentials = [
-        "state.read",
-        "send",
-        "ext",
-        "config",
-        "timer",
-        "room-state",
-    ];
+    let essentials = ["state.read", "send", "ext", "config", "timer", "room-state"];
     for cap in &essentials {
         assert!(caps.contains(*cap), "default should contain {cap}");
     }
