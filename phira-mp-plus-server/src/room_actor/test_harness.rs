@@ -383,7 +383,7 @@ impl RoomHarness {
             room.uuid.to_string(),
             RoomState {
                 control: RoomControlSnapshot {
-                    host_id: players.first().map(|(id, _)| *id),
+                    host_id: players.first().map(|entry| entry.0),
                     locked: false,
                     cycle: false,
                     hidden: false,
@@ -397,8 +397,8 @@ impl RoomHarness {
                 },
                 lifecycle: InternalRoomState::SelectChart,
                 members: RoomMembers {
-                    users: players.iter().map(|(id, _)| *id).collect(),
-                    monitors: monitors.iter().map(|(id, _)| *id).collect(),
+                    users: players.iter().map(|entry| entry.0).collect(),
+                    monitors: monitors.iter().map(|entry| entry.0).collect(),
                 },
                 chart: None,
                 chart_name: None,
