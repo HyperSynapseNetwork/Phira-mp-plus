@@ -162,73 +162,7 @@ async fn round_batch_jsonb_appends_and_legacy_objects_stay_readable() {
 }
 
 #[tokio::test]
-async fn retention_trims_with_equal_and_null_timestamps() {
-    let Ok(url) = std::env::var("PM_TEST_DATABASE_URL") else {
-        if std::env::var("PM_REQUIRE_PG_TESTS").is_ok() {
-            panic!("PM_REQUIRE_PG_TESTS is set but PM_TEST_DATABASE_URL is missing");
-        }
-        return;
-    };
-    let pool = sqlx::postgres::PgPoolOptions::new()
-        .max_connections(2)
-        .connect(&url)
-        .await
-        .expect("connect test postgres");
-    phira_mp_plus_server::db::DbManager::new(&url)
-        .await
-        .expect("run migrations");
-
-    let table = format!(
-        "retention_probe_{}",
-        uuid::Uuid::new_v4().simple()
-    );
-    sqlx::query(&format!(
-        "CREATE TABLE {table} (id BIGSERIAL PRIMARY KEY, created_at BIGINT)"
-    ))
-    .execute(&pool)
-    .await
-    .expect("create probe table");
-    sqlx::query(&format!(
-        "INSERT INTO {table} (created_at) SELECT 1000 FROM generate_series(1, 2500)"
-    ))
-    .execute(&pool)
-    .await
-    .expect("insert equal timestamps");
-    sqlx::query(&format!("INSERT INTO {table} (created_at) VALUES (NULL), (NULL)"))
-        .execute(&pool)
-        .await
-        .expect("insert null timestamps");
-
-    let mut retention = std::collections::HashMap::new();
-    retention.insert(
-        table.clone(),
-        phira_mp_plus_server::server::config::TableRetention {
-            max_rows: Some(1000),
-            days: None,
-            time_col: Some("created_at".to_string()),
-        },
-    );
-    let db = phira_mp_plus_server::db::DbManager::Pg(pool.clone());
-    db.cleanup_expired(&retention).await;
-
-    let count: i64 = sqlx::query_scalar(&format!("SELECT count(*) FROM {table}"))
-        .fetch_one(&pool)
-        .await
-        .expect("count retained");
-    assert_eq!(
-        count, 800,
-        "80% of cap 1000 keeps 800 rows across multiple delete batches"
-    );
-
-    sqlx::query(&format!("DROP TABLE {table}"))
-        .execute(&pool)
-        .await
-        .expect("drop probe table");
-}
-
-#[tokio::test]
-async fn old_database_with_duplicate_user_visits_upgrades_cleanly() {
-    let Ok(base_url) = std::env::var("PM_TEST_DATABASE_URL") else {
+async fn old_database_with_duplicate_user_visits_upgrades_cleanly() {    let Ok(base_url) = std::env::var("PM_TEST_DATABASE_URL") else {
         if std::env::var("PM_REQUIRE_PG_TESTS").is_ok() {
             panic!("PM_REQUIRE_PG_TESTS is set but PM_TEST_DATABASE_URL is missing");
         }
@@ -298,4 +232,449 @@ async fn old_database_with_duplicate_user_visits_upgrades_cleanly() {
         .execute(&admin)
         .await
         .expect("drop upgrade probe database");
+}
+
+// ── Real PostgreSQL: retention allowlist and keyset trimming ─────────
+
+fn pg_test_database_url() -> Option<String> {
+    match std::env::var("PM_TEST_DATABASE_URL") {
+        Ok(url) => Some(url),
+        Err(_) => {
+            if std::env::var("PM_REQUIRE_PG_TESTS").is_ok() {
+                panic!("PM_REQUIRE_PG_TESTS is set but PM_TEST_DATABASE_URL is missing");
+            }
+            None
+        }
+    }
+}
+
+/// Throw-away database so retention/snapshot assertions are not affected by
+/// rows other tests or a developer's local database may contain.
+struct IsolatedPgDatabase {
+    admin: sqlx::PgPool,
+    name: String,
+    url: String,
+}
+
+impl IsolatedPgDatabase {
+    async fn create(prefix: &str) -> Option<Self> {
+        let base_url = pg_test_database_url()?;
+        let (server, _) = base_url.rsplit_once('/')?;
+        let admin_url = format!("{server}/postgres");
+        let name = format!("{prefix}_{}", uuid::Uuid::new_v4().simple());
+        let admin = sqlx::postgres::PgPoolOptions::new()
+            .max_connections(1)
+            .connect(&admin_url)
+            .await
+            .expect("connect admin postgres");
+        sqlx::query(&format!("CREATE DATABASE {name}"))
+            .execute(&admin)
+            .await
+            .expect("create isolated test database");
+        Some(Self {
+            admin,
+            url: format!("{server}/{name}"),
+            name,
+        })
+    }
+
+    async fn destroy(self) {
+        sqlx::query(&format!("DROP DATABASE {} WITH (FORCE)", self.name))
+            .execute(&self.admin)
+            .await
+            .expect("drop isolated test database");
+    }
+}
+
+#[tokio::test]
+async fn retention_trim_keeps_newest_rows_and_skips_unknown_tables() {
+    let Some(database) = IsolatedPgDatabase::create("pmp_retention").await else {
+        return;
+    };
+    let manager = phira_mp_plus_server::db::DbManager::new(&database.url)
+        .await
+        .expect("migrate isolated retention database");
+    let phira_mp_plus_server::db::DbManager::Pg(pool) = &manager;
+
+    // `playtime.session_start` is nullable, so this covers both tied
+    // timestamps and NULL (oldest) rows. user_id is the primary key.
+    sqlx::query(
+        "INSERT INTO playtime (user_id, total_secs, session_start)
+         SELECT g, 0, 1000 FROM generate_series(1, 2500) AS g",
+    )
+    .execute(pool)
+    .await
+    .expect("insert tied timestamps");
+    sqlx::query(
+        "INSERT INTO playtime (user_id, total_secs, session_start)
+         VALUES (2501, 0, NULL), (2502, 0, NULL)",
+    )
+    .execute(pool)
+    .await
+    .expect("insert null timestamps");
+
+    let newest_user: i64 =
+        sqlx::query_scalar("SELECT max(user_id) FROM playtime WHERE session_start = 1000")
+            .fetch_one(pool)
+            .await
+            .expect("read newest user id");
+    let expected_oldest_kept = newest_user - 799;
+
+    let mut retention = std::collections::HashMap::new();
+    retention.insert(
+        "playtime".to_string(),
+        phira_mp_plus_server::server::config::TableRetention {
+            max_rows: Some(1000),
+            days: None,
+            time_col: Some("session_start".to_string()),
+        },
+    );
+    manager.cleanup_expired(&retention).await;
+
+    let total: i64 = sqlx::query_scalar("SELECT count(*) FROM playtime")
+        .fetch_one(pool)
+        .await
+        .expect("count retained rows");
+    assert_eq!(total, 800, "row cap 1000 must trim down to 80% (800 rows)");
+    let null_rows: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM playtime WHERE session_start IS NULL")
+            .fetch_one(pool)
+            .await
+            .expect("count null timestamps");
+    assert_eq!(null_rows, 0, "NULL timestamps sort oldest and must be trimmed");
+    let oldest_kept: i64 = sqlx::query_scalar("SELECT min(user_id) FROM playtime")
+        .fetch_one(pool)
+        .await
+        .expect("read oldest retained user id");
+    assert_eq!(
+        oldest_kept, expected_oldest_kept,
+        "tie-break by primary key must delete exactly the rows older than the kept prefix"
+    );
+    let newest_kept: i64 = sqlx::query_scalar("SELECT max(user_id) FROM playtime")
+        .fetch_one(pool)
+        .await
+        .expect("read newest retained user id");
+    assert_eq!(newest_kept, newest_user, "newest rows must never be deleted");
+
+    // Days-based retention removes only expired rows and keeps fresh ones.
+    let now = phira_mp_plus_server::db::now_ms();
+    sqlx::query(
+        "INSERT INTO playtime (user_id, total_secs, session_start)
+         SELECT 3000 + g, 0, 0 FROM generate_series(1, 12) AS g",
+    )
+    .execute(pool)
+    .await
+    .expect("insert expired rows");
+    sqlx::query(
+        "INSERT INTO playtime (user_id, total_secs, session_start)
+         SELECT 4000 + g, 0, $1 FROM generate_series(1, 5) AS g",
+    )
+    .bind(now)
+    .execute(pool)
+    .await
+    .expect("insert fresh rows");
+
+    let mut days_retention = std::collections::HashMap::new();
+    days_retention.insert(
+        "playtime".to_string(),
+        phira_mp_plus_server::server::config::TableRetention {
+            max_rows: None,
+            days: Some(1),
+            time_col: Some("session_start".to_string()),
+        },
+    );
+    manager.cleanup_expired(&days_retention).await;
+
+    let expired: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM playtime WHERE user_id BETWEEN 3001 AND 3012")
+            .fetch_one(pool)
+            .await
+            .expect("count expired rows");
+    assert_eq!(expired, 0, "rows older than the retention window must be deleted");
+    let fresh: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM playtime WHERE user_id BETWEEN 4001 AND 4005")
+            .fetch_one(pool)
+            .await
+            .expect("count fresh rows");
+    assert_eq!(fresh, 5, "rows inside the retention window must be kept");
+
+    // A table outside the static allowlist must be skipped untouched.
+    let probe = format!("retention_probe_{}", uuid::Uuid::new_v4().simple());
+    sqlx::query(&format!(
+        "CREATE TABLE {probe} (id BIGSERIAL PRIMARY KEY, created_at BIGINT)"
+    ))
+    .execute(pool)
+    .await
+    .expect("create unknown probe table");
+    sqlx::query(&format!(
+        "INSERT INTO {probe} (created_at) SELECT 0 FROM generate_series(1, 20)"
+    ))
+    .execute(pool)
+    .await
+    .expect("seed unknown probe table");
+    let mut unknown_retention = std::collections::HashMap::new();
+    unknown_retention.insert(
+        probe.clone(),
+        phira_mp_plus_server::server::config::TableRetention {
+            max_rows: Some(5),
+            days: Some(1),
+            time_col: Some("created_at".to_string()),
+        },
+    );
+    manager.cleanup_expired(&unknown_retention).await;
+    let probe_rows: i64 = sqlx::query_scalar(&format!("SELECT count(*) FROM {probe}"))
+        .fetch_one(pool)
+        .await
+        .expect("count unknown probe rows");
+    assert_eq!(
+        probe_rows, 20,
+        "tables outside the retention allowlist must be skipped, not trimmed"
+    );
+    sqlx::query(&format!("DROP TABLE {probe}"))
+        .execute(pool)
+        .await
+        .expect("drop unknown probe table");
+
+    drop(manager);
+    database.destroy().await;
+}
+
+#[tokio::test]
+async fn room_snapshot_stale_sequence_does_not_overwrite_newer_payload() {
+    let Some(database) = IsolatedPgDatabase::create("pmp_snapshot").await else {
+        return;
+    };
+    let manager = phira_mp_plus_server::db::DbManager::new(&database.url)
+        .await
+        .expect("migrate isolated snapshot database");
+    let room_id = format!("room-{}", uuid::Uuid::new_v4().simple());
+
+    assert!(
+        manager
+            .record_room_snapshot(
+                &room_id,
+                "uuid-new",
+                serde_json::json!({"room_seq": 10, "marker": "new"}),
+            )
+            .await
+    );
+    // Replayed older snapshot: room_seq must gate the upsert.
+    assert!(
+        manager
+            .record_room_snapshot(
+                &room_id,
+                "uuid-stale",
+                serde_json::json!({"room_seq": 5, "marker": "stale"}),
+            )
+            .await
+    );
+    let latest = manager
+        .get_latest_room_snapshot(&room_id)
+        .await
+        .expect("read latest snapshot")
+        .expect("snapshot exists");
+    assert_eq!(latest["marker"].as_str(), Some("new"));
+    assert_eq!(latest["room_seq"].as_i64(), Some(10));
+
+    // Equal sequence with a different payload is a legitimate newer replay.
+    assert!(
+        manager
+            .record_room_snapshot(
+                &room_id,
+                "uuid-new",
+                serde_json::json!({"room_seq": 10, "marker": "same-seq-newer"}),
+            )
+            .await
+    );
+    let latest = manager
+        .get_latest_room_snapshot(&room_id)
+        .await
+        .expect("read latest snapshot")
+        .expect("snapshot exists");
+    assert_eq!(latest["marker"].as_str(), Some("same-seq-newer"));
+
+    drop(manager);
+    database.destroy().await;
+}
+
+// ── WAL crash recovery: tail truncation and marker durability ────────
+
+struct TestWalDirectory {
+    path: std::path::PathBuf,
+}
+
+impl TestWalDirectory {
+    fn new(prefix: &str) -> Self {
+        let path = std::env::temp_dir().join(format!(
+            "{prefix}_{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&path).expect("create WAL test directory");
+        Self { path }
+    }
+}
+
+impl Drop for TestWalDirectory {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.path);
+    }
+}
+
+fn user_history_event(user_id: i32) -> phira_mp_plus_server::persistence::PersistenceEvent {
+    phira_mp_plus_server::persistence::PersistenceEvent::UserRoomHistory {
+        user_id,
+        room_id: "wal-test-room".to_string(),
+        room_uuid: "wal-test-uuid".to_string(),
+        joined_at: 1,
+    }
+}
+
+#[tokio::test]
+async fn wal_replay_recovers_intact_prefix_after_truncated_tail() {
+    use phira_mp_plus_server::persistence::wal::PersistenceWal;
+
+    let directory = TestWalDirectory::new("pmp_wal_tail");
+    let wal_path = directory.path.join("persist.wal");
+    let wal = PersistenceWal::new(&wal_path);
+    wal.replay().await.expect("initial replay");
+    let (_, first_sequence) = wal
+        .admit(user_history_event(1))
+        .await
+        .expect("first admission");
+    wal.admit(user_history_event(2))
+        .await
+        .expect("second admission");
+
+    let bytes = tokio::fs::read(&wal_path).await.expect("read WAL");
+    assert!(bytes.len() > 16, "WAL must contain two frames");
+    // Tear the final frame the way a hard kill does: the first frame stays
+    // intact and proves the damage is isolated to the tail.
+    tokio::fs::write(&wal_path, &bytes[..bytes.len() - 5])
+        .await
+        .expect("truncate WAL tail");
+
+    let replayed = PersistenceWal::new(&wal_path);
+    let pending = replayed
+        .replay()
+        .await
+        .expect("an intact prefix must recover from a torn tail");
+    assert_eq!(pending.len(), 1, "only the intact admission remains");
+    assert_eq!(pending[0].2, first_sequence);
+    assert!(replayed.replay_succeeded());
+    assert!(
+        replayed.is_degraded(),
+        "recovered truncation must stay latched as degraded"
+    );
+    assert!(
+        replayed.is_fatal(),
+        "corruption degradation rejects further admissions"
+    );
+    assert_eq!(replayed.truncated_frames_count(), 1);
+    assert!(
+        replayed.admit(user_history_event(3)).await.is_err(),
+        "a degraded WAL must not accept new admissions"
+    );
+}
+
+#[tokio::test]
+async fn wal_replay_fails_closed_when_the_only_frame_is_truncated() {
+    use phira_mp_plus_server::persistence::wal::PersistenceWal;
+
+    let directory = TestWalDirectory::new("pmp_wal_sole_frame");
+    let wal_path = directory.path.join("persist.wal");
+    let wal = PersistenceWal::new(&wal_path);
+    wal.replay().await.expect("initial replay");
+    wal.admit(user_history_event(1))
+        .await
+        .expect("admission");
+
+    let bytes = tokio::fs::read(&wal_path).await.expect("read WAL");
+    let torn_len = bytes.len() / 2;
+    assert!(torn_len > 0 && torn_len < bytes.len());
+    tokio::fs::write(&wal_path, &bytes[..torn_len])
+        .await
+        .expect("truncate sole frame");
+
+    let replayed = PersistenceWal::new(&wal_path);
+    let error = replayed
+        .replay()
+        .await
+        .expect_err("a WAL with no intact prefix must fail closed");
+    assert!(
+        error.contains("no intact prefix"),
+        "unexpected fail-closed error: {error}"
+    );
+    assert!(!replayed.replay_succeeded());
+    assert!(replayed.is_fatal());
+    assert!(
+        replayed.admit(user_history_event(2)).await.is_err(),
+        "a failed replay must reject admissions"
+    );
+}
+
+#[tokio::test]
+async fn wal_marker_loss_or_corruption_never_silently_resets_sequence() {
+    use phira_mp_plus_server::persistence::wal::PersistenceWal;
+
+    let directory = TestWalDirectory::new("pmp_wal_marker");
+    let wal_path = directory.path.join("persist.wal");
+    let marker_path = wal_path.with_extension("wal.instance");
+    let wal = PersistenceWal::new(&wal_path);
+    wal.replay().await.expect("initial replay");
+    let (_, sequence) = wal.admit(user_history_event(1)).await.expect("admit");
+
+    // Missing marker with an intact WAL: the sequence is restored from the
+    // frames themselves, never silently reset to zero.
+    tokio::fs::remove_file(&marker_path)
+        .await
+        .expect("remove marker");
+    let replayed = PersistenceWal::new(&wal_path);
+    let pending = replayed
+        .replay()
+        .await
+        .expect("missing marker with intact WAL still replays");
+    assert_eq!(pending.len(), 1);
+    assert!(
+        replayed.current_sequence() >= sequence,
+        "missing marker must not regress the sequence high-water mark"
+    );
+
+    // Corrupt marker: replay must fail closed instead of treating the marker
+    // as absent and resetting the high-water mark.
+    tokio::fs::write(&marker_path, b"{not valid json")
+        .await
+        .expect("corrupt marker");
+    let corrupt = PersistenceWal::new(&wal_path);
+    let error = corrupt
+        .replay()
+        .await
+        .expect_err("a corrupt marker must fail closed");
+    assert!(
+        error.contains("marker") || error.contains("parse"),
+        "unexpected marker error: {error}"
+    );
+    assert!(!corrupt.replay_succeeded());
+
+    // A clean marker left behind by compact-to-zero records the high-water
+    // sequence even though the WAL file is gone.
+    let clean_dir = TestWalDirectory::new("pmp_wal_clean_marker");
+    let clean_wal_path = clean_dir.path.join("persist.wal");
+    let clean_marker_path = clean_wal_path.with_extension("wal.instance");
+    tokio::fs::write(
+        &clean_marker_path,
+        br#"{"version":1,"clean":true,"max_sequence":123}"#,
+    )
+    .await
+    .expect("write clean marker");
+    let compacted = PersistenceWal::new(&clean_wal_path);
+    let pending = compacted
+        .replay()
+        .await
+        .expect("clean compacted marker replays");
+    assert!(pending.is_empty());
+    assert_eq!(
+        compacted.current_sequence(),
+        123,
+        "clean marker high-water must survive compact-to-zero"
+    );
 }

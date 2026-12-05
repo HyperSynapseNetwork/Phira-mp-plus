@@ -121,7 +121,10 @@ impl DbManager {
     }
 
     /// 按每表保留策略清理：支持 保留天数（超期删除）与 行数上限（超限清最旧行至 80%）。
-    /// 每表策略来自 `config.table_retention`（键=任意 PMP 表，值含 time_col）。
+    ///
+    /// 只处理内置保留表白名单中的表与时间列。表名和列名来自静态清单，
+    /// 配置无法向 SQL 注入任意标识符；未知表会被跳过并记录告警。
+    /// 删除以 `(time_col, 主键)` 为游标分批执行，避免对大表反复使用 OFFSET。
     pub async fn cleanup_expired(
         &self,
         table_retention: &std::collections::HashMap<String, crate::server::config::TableRetention>,
@@ -134,35 +137,39 @@ impl DbManager {
                 .unwrap_or(0)
         };
         for (table, r) in table_retention {
-            if !valid_identifier(table) {
-                tracing::warn!(%table, "invalid table retention identifier; skipped");
-                continue;
-            }
             if r.max_rows.is_none() && r.days.is_none() {
                 continue;
             }
+            let Some(spec) = retention_spec(table) else {
+                tracing::warn!(
+                    %table,
+                    "table retention references a table outside the PMP allowlist; skipped"
+                );
+                continue;
+            };
             let Some(time_col) = r.time_col.as_deref() else {
                 tracing::warn!(%table, "table retention missing time_col; skipped");
                 continue;
             };
-            if !valid_identifier(time_col) {
-                tracing::warn!(%table, %time_col, "invalid table retention identifier; skipped");
+            if !spec.time_columns.contains(&time_col) {
+                tracing::warn!(
+                    %table, %time_col,
+                    "table retention time column is not a known timestamp column for this table; skipped"
+                );
                 continue;
             }
-            // 保留天数：超期删除。
+            // 保留天数：超期删除，按最旧优先分批执行。
             if let Some(days) = r.days {
                 if days > 0 {
                     let cutoff = now().saturating_sub(days as i64 * 86_400_000);
-                    let sql = format!("DELETE FROM {table} WHERE {time_col} < $1");
-                    if let Err(e) = sqlx::query(&sql).bind(cutoff).execute(pool).await {
-                        tracing::warn!(%table, %days, error = %e, "table retention (days) cleanup failed");
-                    }
+                    self.delete_expired_in_batches(pool, spec, time_col, cutoff)
+                        .await;
                 }
             }
             // 行数上限：超限清最旧行至 80%。
             if let Some(max_rows) = r.max_rows {
                 if max_rows > 0 {
-                    self.trim_table_to_cap(pool, table, time_col, max_rows).await;
+                    self.trim_table_to_cap(pool, spec, time_col, max_rows).await;
                 }
             }
         }
@@ -185,52 +192,145 @@ impl DbManager {
         }
     }
 
+    /// 删除时间列为 `time_col` 且早于 `cutoff` 的行，最旧优先分批发删除。
+    async fn delete_expired_in_batches(
+        &self,
+        pool: &sqlx::PgPool,
+        spec: &RetentionTableSpec,
+        time_col: &str,
+        cutoff: i64,
+    ) {
+        let table = spec.table;
+        let order = ordered_columns(time_col, spec.primary_key, false);
+        let sql = format!(
+            "DELETE FROM {table} WHERE ctid IN (\
+             SELECT ctid FROM {table} WHERE {time_col} < $1 \
+             ORDER BY {order} LIMIT $2)"
+        );
+        for _ in 0..RETENTION_MAX_BATCHES {
+            match sqlx::query(&sql)
+                .bind(cutoff)
+                .bind(RETENTION_BATCH_SIZE)
+                .execute(pool)
+                .await
+            {
+                Ok(result) if result.rows_affected() > 0 => continue,
+                Ok(_) => return,
+                Err(e) => {
+                    tracing::warn!(%table, %time_col, error = %e, "table retention (days) cleanup failed");
+                    return;
+                }
+            }
+        }
+        tracing::warn!(
+            %table,
+            "table retention (days) reached the batch bound; remaining rows will be trimmed next cycle"
+        );
+    }
+
     /// 将表清理到最大行数上限（保留最新 `target` 行，删更旧的全部）。
+    ///
+    /// 先用一次有序定位找到保留区的最后一行，再以该行为 keyset 边界分批
+    /// 删除更旧的行。删除过程中不再重复执行 OFFSET 扫描。
     async fn trim_table_to_cap(
         &self,
         pool: &sqlx::PgPool,
-        table: &str,
+        spec: &RetentionTableSpec,
         time_col: &str,
         cap: u64,
     ) {
-        if !valid_identifier(table) || !valid_identifier(time_col) {
-            tracing::warn!(%table, %time_col, "invalid table retention identifier; skipped");
-            return;
-        }
-        let Ok(count) = sqlx::query_scalar::<_, i64>(&format!("SELECT count(*) FROM {table}"))
+        let table = spec.table;
+        let count = match sqlx::query_scalar::<_, i64>(&format!("SELECT count(*) FROM {table}"))
             .fetch_one(pool)
             .await
-        else {
-            return;
+        {
+            Ok(count) => count,
+            Err(e) => {
+                tracing::warn!(%table, error = %e, "table row-cap count failed");
+                return;
+            }
         };
-        if count <= cap as i64 {
+        if count <= 0 || (count as u64) <= cap {
             return;
         }
         let target = std::cmp::max((cap as f64 * 0.8) as i64, 1);
-        // Delete in bounded batches by offset: each pass removes the rows just
-        // past the kept prefix, so a large table never runs one huge ctid
-        // anti-join. The ORDER BY uses the retention time index when present.
-        const BATCH: u64 = 1000;
-        // Bound the number of batches so a table that keeps growing under
-        // concurrent inserts cannot spin this cleanup forever.
-        let max_batches = ((count as u64 / BATCH) + 8).min(10_000);
-        let mut batches = 0u64;
-        loop {
-            if batches >= max_batches {
-                tracing::warn!(
-                    %table, %cap,
-                    "table trim reached the batch bound; remaining rows will be trimmed next cycle"
-                );
-                break;
+        let columns = column_list_with_time(time_col, spec);
+        let newest_first = ordered_columns(time_col, spec.primary_key, true);
+        let boundary_sql = format!(
+            "SELECT {columns} FROM {table} ORDER BY {newest_first} OFFSET $1 LIMIT 1"
+        );
+        let boundary = match sqlx::query(&boundary_sql)
+            // `target` is the number of rows to keep; the last kept row is at
+            // zero-based offset `target - 1`.
+            .bind(target - 1)
+            .fetch_optional(pool)
+            .await
+        {
+            Ok(Some(row)) => row,
+            Ok(None) => return,
+            Err(e) => {
+                tracing::warn!(%table, error = %e, "table row-cap boundary lookup failed");
+                return;
             }
-            batches += 1;
-            let sql = trim_query(table, time_col, target as u64, BATCH);
-            match sqlx::query(&sql).execute(pool).await {
-                Ok(result) => {
-                    if result.rows_affected() == 0 {
-                        break;
-                    }
+        };
+
+        use sqlx::Row;
+        let threshold_time: Option<i64> = match boundary.try_get(0) {
+            Ok(value) => value,
+            Err(e) => {
+                tracing::warn!(%table, %time_col, error = %e, "table row-cap boundary time unreadable");
+                return;
+            }
+        };
+        let (filter, mut values) = older_than_filter(time_col, spec, threshold_time);
+        for (index, column) in spec.primary_key.iter().enumerate() {
+            let value = match column.kind {
+                RetentionKeyKind::Integer => boundary
+                    .try_get::<i64, _>(index + 1)
+                    .map(RetentionKeyValue::Integer),
+                RetentionKeyKind::Text => boundary
+                    .try_get::<String, _>(index + 1)
+                    .map(RetentionKeyValue::Text),
+            };
+            match value {
+                Ok(value) => values.push(value),
+                Err(e) => {
+                    tracing::warn!(
+                        %table, key = column.name, error = %e,
+                        "table row-cap boundary key unreadable"
+                    );
+                    return;
                 }
+            }
+        }
+
+        // Oldest-first batching removes the rows proven older than the kept
+        // prefix; the condition is a keyset range so each batch only scans
+        // rows that are still candidates.
+        let oldest_first = ordered_columns(time_col, spec.primary_key, false);
+        let delete_sql = format!(
+            "DELETE FROM {table} WHERE ctid IN (\
+             SELECT ctid FROM {table} WHERE {filter} \
+             ORDER BY {oldest_first} LIMIT ${})",
+            values.len() + 1
+        );
+        let max_batches =
+            ((count as u64 / RETENTION_BATCH_SIZE as u64) + 8).min(RETENTION_MAX_BATCHES as u64);
+        for _ in 0..max_batches {
+            let mut query = sqlx::query(&delete_sql);
+            for value in &values {
+                query = match value {
+                    RetentionKeyValue::Integer(value) => query.bind(*value),
+                    RetentionKeyValue::Text(value) => query.bind(value.as_str()),
+                };
+            }
+            match query
+                .bind(RETENTION_BATCH_SIZE)
+                .execute(pool)
+                .await
+            {
+                Ok(result) if result.rows_affected() > 0 => continue,
+                Ok(_) => break,
                 Err(e) => {
                     tracing::warn!(%table, %cap, error = %e, "table row-cap trim failed");
                     return;
@@ -241,16 +341,341 @@ impl DbManager {
     }
 }
 
-fn valid_identifier(value: &str) -> bool {
-    !value.is_empty() && value.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
+/// 分批删除的固定批量；与保留策略配置无关。
+const RETENTION_BATCH_SIZE: i64 = 1000;
+/// 单次清理最多执行的批次数，避免持续写入时清理任务无法退出。
+const RETENTION_MAX_BATCHES: usize = 10_000;
+
+#[derive(Clone, Copy)]
+enum RetentionKeyKind {
+    Integer,
+    Text,
 }
 
-fn trim_query(table: &str, time_col: &str, target: u64, batch: u64) -> String {
-    format!(
-        "DELETE FROM {table} WHERE ctid IN (\
-         SELECT ctid FROM {table} ORDER BY {time_col} DESC NULLS LAST, ctid DESC \
-         OFFSET {target} LIMIT {batch})"
-    )
+struct RetentionKeyColumn {
+    name: &'static str,
+    kind: RetentionKeyKind,
+}
+
+struct RetentionTableSpec {
+    table: &'static str,
+    primary_key: &'static [RetentionKeyColumn],
+    /// Timestamp columns an operator may use for this table.
+    time_columns: &'static [&'static str],
+}
+
+enum RetentionKeyValue {
+    Integer(i64),
+    Text(String),
+}
+
+/// Tables eligible for configured retention.
+///
+/// This list mirrors the current migration schema. It intentionally excludes
+/// tables removed by forward migrations (`room_history`, `mp_sim_events`,
+/// `mp_round_touch_batches`, `mp_round_judge_batches`). Adding a table here is
+/// a deliberate schema change: table names and key columns are static so the
+/// retention SQL can never interpolate arbitrary configuration values.
+const RETENTION_TABLES: &[RetentionTableSpec] = &[
+    RetentionTableSpec {
+        table: "playtime",
+        primary_key: &[RetentionKeyColumn {
+            name: "user_id",
+            kind: RetentionKeyKind::Integer,
+        }],
+        time_columns: &["session_start"],
+    },
+    RetentionTableSpec {
+        table: "mp_users",
+        primary_key: &[RetentionKeyColumn {
+            name: "user_id",
+            kind: RetentionKeyKind::Integer,
+        }],
+        time_columns: &[
+            "first_seen_at",
+            "last_seen_at",
+            "last_connected_at",
+            "last_disconnected_at",
+            "updated_at",
+        ],
+    },
+    RetentionTableSpec {
+        table: "mp_room_snapshots",
+        primary_key: &[RetentionKeyColumn {
+            name: "room_id",
+            kind: RetentionKeyKind::Text,
+        }],
+        time_columns: &["created_at", "updated_at"],
+    },
+    RetentionTableSpec {
+        table: "mp_events",
+        primary_key: &[RetentionKeyColumn {
+            name: "sequence",
+            kind: RetentionKeyKind::Integer,
+        }],
+        time_columns: &["created_at"],
+    },
+    RetentionTableSpec {
+        table: "mp_user_room_history",
+        primary_key: &[RetentionKeyColumn {
+            name: "id",
+            kind: RetentionKeyKind::Integer,
+        }],
+        time_columns: &["joined_at", "created_at"],
+    },
+    RetentionTableSpec {
+        table: "mp_rounds",
+        primary_key: &[RetentionKeyColumn {
+            name: "round_uuid",
+            kind: RetentionKeyKind::Text,
+        }],
+        time_columns: &["started_at", "finished_at", "created_at", "updated_at"],
+    },
+    RetentionTableSpec {
+        table: "mp_round_player_data",
+        primary_key: &[RetentionKeyColumn {
+            name: "data_uuid",
+            kind: RetentionKeyKind::Text,
+        }],
+        time_columns: &["created_at", "updated_at"],
+    },
+    RetentionTableSpec {
+        table: "mp_round_results",
+        primary_key: &[
+            RetentionKeyColumn {
+                name: "round_uuid",
+                kind: RetentionKeyKind::Text,
+            },
+            RetentionKeyColumn {
+                name: "user_id",
+                kind: RetentionKeyKind::Integer,
+            },
+        ],
+        time_columns: &["created_at", "updated_at"],
+    },
+    RetentionTableSpec {
+        table: "mp_runtime_telemetry_batches",
+        primary_key: &[RetentionKeyColumn {
+            name: "sequence",
+            kind: RetentionKeyKind::Integer,
+        }],
+        time_columns: &["created_at"],
+    },
+    RetentionTableSpec {
+        table: "mp_runtime_telemetry_items",
+        primary_key: &[RetentionKeyColumn {
+            name: "sequence",
+            kind: RetentionKeyKind::Integer,
+        }],
+        time_columns: &["created_at"],
+    },
+    RetentionTableSpec {
+        table: "mp_runtime_persistence_meta",
+        primary_key: &[RetentionKeyColumn {
+            name: "key",
+            kind: RetentionKeyKind::Text,
+        }],
+        time_columns: &["updated_at"],
+    },
+    RetentionTableSpec {
+        table: "mp_runtime_retention_policies",
+        primary_key: &[RetentionKeyColumn {
+            name: "scope",
+            kind: RetentionKeyKind::Text,
+        }],
+        time_columns: &["updated_at"],
+    },
+    RetentionTableSpec {
+        table: "mp_runtime_benchmark_reports",
+        primary_key: &[RetentionKeyColumn {
+            name: "sequence",
+            kind: RetentionKeyKind::Integer,
+        }],
+        time_columns: &["created_at"],
+    },
+    RetentionTableSpec {
+        table: "mp_settings",
+        primary_key: &[RetentionKeyColumn {
+            name: "key",
+            kind: RetentionKeyKind::Text,
+        }],
+        time_columns: &["updated_at"],
+    },
+    RetentionTableSpec {
+        table: "_pmp_schema_version",
+        primary_key: &[RetentionKeyColumn {
+            name: "version",
+            kind: RetentionKeyKind::Integer,
+        }],
+        time_columns: &["applied_at"],
+    },
+    RetentionTableSpec {
+        table: "user_ip_history",
+        primary_key: &[
+            RetentionKeyColumn {
+                name: "user_id",
+                kind: RetentionKeyKind::Integer,
+            },
+            RetentionKeyColumn {
+                name: "ip",
+                kind: RetentionKeyKind::Text,
+            },
+        ],
+        time_columns: &["first_seen_at", "last_seen_at"],
+    },
+    RetentionTableSpec {
+        table: "mp_user_visits",
+        primary_key: &[RetentionKeyColumn {
+            name: "visit_id",
+            kind: RetentionKeyKind::Integer,
+        }],
+        time_columns: &["connected_at", "created_at"],
+    },
+    RetentionTableSpec {
+        table: "mp_server_instances",
+        primary_key: &[RetentionKeyColumn {
+            name: "instance_id",
+            kind: RetentionKeyKind::Text,
+        }],
+        time_columns: &["created_at", "last_alive_at"],
+    },
+    RetentionTableSpec {
+        table: "mp_user_bans",
+        primary_key: &[RetentionKeyColumn {
+            name: "user_id",
+            kind: RetentionKeyKind::Integer,
+        }],
+        time_columns: &["created_at", "updated_at"],
+    },
+    RetentionTableSpec {
+        table: "mp_ip_bans",
+        primary_key: &[RetentionKeyColumn {
+            name: "ip",
+            kind: RetentionKeyKind::Text,
+        }],
+        time_columns: &["created_at", "updated_at"],
+    },
+    RetentionTableSpec {
+        table: "mp_room_bans",
+        primary_key: &[
+            RetentionKeyColumn {
+                name: "room_uuid",
+                kind: RetentionKeyKind::Text,
+            },
+            RetentionKeyColumn {
+                name: "user_id",
+                kind: RetentionKeyKind::Integer,
+            },
+        ],
+        time_columns: &["created_at", "updated_at"],
+    },
+    RetentionTableSpec {
+        table: "mp_room_whitelist",
+        primary_key: &[
+            RetentionKeyColumn {
+                name: "room_uuid",
+                kind: RetentionKeyKind::Text,
+            },
+            RetentionKeyColumn {
+                name: "user_id",
+                kind: RetentionKeyKind::Integer,
+            },
+        ],
+        time_columns: &["created_at"],
+    },
+];
+
+fn retention_spec(table: &str) -> Option<&'static RetentionTableSpec> {
+    RETENTION_TABLES.iter().find(|spec| spec.table == table)
+}
+
+fn key_expression(column: &RetentionKeyColumn) -> String {
+    match column.kind {
+        // Cast integer keys to BIGINT so the boundary row can always be read
+        // as i64, whether the column is INT4 or INT8.
+        RetentionKeyKind::Integer => format!("{}::bigint", column.name),
+        RetentionKeyKind::Text => column.name.to_string(),
+    }
+}
+
+fn ordered_columns(
+    time_col: &str,
+    primary_key: &[RetentionKeyColumn],
+    newest_first: bool,
+) -> String {
+    let direction = if newest_first { "DESC" } else { "ASC" };
+    let nulls = if newest_first {
+        "NULLS LAST"
+    } else {
+        "NULLS FIRST"
+    };
+    let mut columns = vec![format!("{time_col} {direction} {nulls}")];
+    columns.extend(
+        primary_key
+            .iter()
+            .map(|column| format!("{} {direction}", key_expression(column))),
+    );
+    columns.join(", ")
+}
+
+fn column_list_with_time(time_col: &str, spec: &RetentionTableSpec) -> String {
+    std::iter::once(time_col.to_string())
+        .chain(spec.primary_key.iter().map(key_expression))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+fn primary_key_tuple(spec: &RetentionTableSpec) -> String {
+    if spec.primary_key.len() == 1 {
+        key_expression(&spec.primary_key[0])
+    } else {
+        format!(
+            "({})",
+            spec.primary_key
+                .iter()
+                .map(key_expression)
+                .collect::<Vec<_>>()
+                .join(", ")
+        )
+    }
+}
+
+fn placeholders(start: usize, count: usize) -> String {
+    (start..start + count)
+        .map(|index| format!("${index}"))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// Build the keyset predicate selecting rows strictly older than the boundary
+/// row in `(time_col, primary key) DESC NULLS LAST` order.
+fn older_than_filter(
+    time_col: &str,
+    spec: &RetentionTableSpec,
+    threshold_time: Option<i64>,
+) -> (String, Vec<RetentionKeyValue>) {
+    let key_tuple = primary_key_tuple(spec);
+    match threshold_time {
+        Some(threshold) => {
+            let key_placeholders = placeholders(2, spec.primary_key.len());
+            (
+                format!(
+                    "({time_col} < $1 OR {time_col} IS NULL OR \
+                     ({time_col} = $1 AND {key_tuple} < ({key_placeholders})))"
+                ),
+                vec![RetentionKeyValue::Integer(threshold)],
+            )
+        }
+        None => {
+            let key_placeholders = placeholders(1, spec.primary_key.len());
+            (
+                format!(
+                    "({time_col} IS NULL AND {key_tuple} < ({key_placeholders}))"
+                ),
+                Vec::new(),
+            )
+        }
+    }
 }
 
 #[cfg(feature = "postgres")]
@@ -401,12 +826,38 @@ async fn init_tables(pool: &sqlx::PgPool) -> Result<()> {
 #[cfg(test)]
 mod tests {
     #[test]
-    fn row_cap_retains_exact_target_even_when_timestamps_tie() {
-        assert!(super::valid_identifier("mp_runtime_telemetry_items"));
-        assert!(!super::valid_identifier("items; DROP TABLE items"));
-        let sql = super::trim_query("items", "created_at", 80, 1000);
-        assert!(sql.contains("ORDER BY created_at DESC NULLS LAST, ctid DESC"));
-        assert!(sql.contains("OFFSET 80 LIMIT 1000"));
+    fn retention_allowlist_only_accepts_known_tables_and_time_columns() {
+        assert!(super::retention_spec("mp_events").is_some());
+        assert!(super::retention_spec("mp_room_snapshots").is_some());
+        // Tables removed by forward migrations and arbitrary probe tables are
+        // not valid retention targets.
+        assert!(super::retention_spec("room_history").is_none());
+        assert!(super::retention_spec("retention_probe_123").is_none());
+
+        let spec = super::retention_spec("mp_events").expect("mp_events is allowlisted");
+        assert!(spec.time_columns.contains(&"created_at"));
+        assert!(!spec.time_columns.contains(&"payload"));
+        assert_eq!(spec.primary_key.len(), 1);
+    }
+
+    #[test]
+    fn retention_filter_is_a_keyset_range_without_offset() {
+        let spec = super::retention_spec("mp_events").expect("mp_events is allowlisted");
+        let (filter, values) = super::older_than_filter("created_at", spec, Some(42));
+        assert!(filter.contains("created_at < $1"));
+        assert!(filter.contains("created_at IS NULL"));
+        assert!(filter.contains("sequence::bigint < ($2)"));
+        assert!(!filter.contains("OFFSET"));
+        assert_eq!(values.len(), 1);
+
+        let (filter, values) = super::older_than_filter("created_at", spec, None);
+        assert!(filter.contains("created_at IS NULL"));
+        assert!(filter.contains("sequence::bigint < ($1)"));
+        assert!(values.is_empty());
+
+        let composite = super::retention_spec("mp_round_results").expect("allowlisted");
+        let (filter, _) = super::older_than_filter("created_at", composite, Some(7));
+        assert!(filter.contains("(round_uuid, user_id::bigint) < ($2, $3)"));
     }
 
     /// Verify the migrator resolves and finds migration files.
