@@ -1,16 +1,19 @@
 //! Backup and restore utilities for `pmp-admin`.
 //!
-//! A backup is an explicit, self-verifying bundle. Every required artifact is
-//! either copied into the bundle or the whole operation fails:
+//! A backup is an explicit, self-verifying bundle:
 //!
-//! - `server_config.yml` (the file passed with `--config`)
-//! - `data/persistence-worker.wal.jsonl`
-//! - `data/persistence-dead-letter.jsonl`
-//! - `data/extensions.json`
-//! - `plugins/` (recursive)
-//! - `postgres.dump` (logical `pg_dump --format=custom --no-owner`)
-//! - `BACKUP.json` metadata
-//! - `MANIFEST.sha256` covering every other file in the bundle
+//! - `server_config.yml` (the file passed with `--config`) — required
+//! - `data/persistence-worker.wal.jsonl` — absent defaults are recorded
+//! - `data/persistence-dead-letter.jsonl` — absent defaults are recorded
+//! - `data/extensions.json` — absent defaults are recorded
+//! - `plugins/` (recursive) — an absent default directory is treated as empty
+//! - `postgres.dump` (logical `pg_dump --format=custom --no-owner`) — required
+//! - `BACKUP.json` metadata (including absent artifact records)
+//! - `MANIFEST.sha256` covering every file that was copied
+//!
+//! Explicitly configured file/directory paths must exist; only the built-in
+//! default layout (or the standard files inside an explicitly selected
+//! `--data-dir`) may be empty on a fresh installation.
 //!
 //! This module is NOT part of the server runtime. It is only used by the
 //! standalone `pmp-admin` binary (`src/bin/pmp-admin.rs`).
@@ -54,17 +57,69 @@ pub struct BackupReport {
     pub total_size: u64,
 }
 
+/// One backup input path plus whether a missing default-layout artifact is
+/// acceptable. Explicitly configured paths set `allow_absent = false`.
+#[derive(Debug, Clone)]
+pub struct ArtifactPath {
+    pub path: PathBuf,
+    pub allow_absent: bool,
+}
+
+impl ArtifactPath {
+    /// A path explicitly configured by the operator: missing is an error.
+    pub fn required(path: PathBuf) -> Self {
+        Self {
+            path,
+            allow_absent: false,
+        }
+    }
+
+    /// A path from the built-in installation layout: missing is recorded as
+    /// absent instead of failing the backup.
+    pub fn default_layout(path: PathBuf) -> Self {
+        Self {
+            path,
+            allow_absent: true,
+        }
+    }
+}
+
 /// Fully resolved backup inputs. The CLI turns flags and config values into
 /// this structure; tests can construct it directly.
 #[derive(Debug, Clone)]
 pub struct BackupOptions {
     pub config_path: PathBuf,
-    pub wal_path: PathBuf,
-    pub dead_letter_path: PathBuf,
-    pub extensions_path: PathBuf,
-    pub plugins_dir: PathBuf,
+    pub wal: ArtifactPath,
+    pub dead_letter: ArtifactPath,
+    pub extensions: ArtifactPath,
+    pub plugins: ArtifactPath,
     pub output_dir: PathBuf,
     pub database_url: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ArtifactStatus {
+    Included,
+    Absent,
+    Empty,
+}
+
+impl ArtifactStatus {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Included => "included",
+            Self::Absent => "absent",
+            Self::Empty => "empty",
+        }
+    }
+}
+
+struct ArtifactStatuses {
+    wal: ArtifactStatus,
+    dead_letter: ArtifactStatus,
+    extensions: ArtifactStatus,
+    plugins: ArtifactStatus,
+    plugins_files: usize,
 }
 
 /// Configuration values `pmp-admin` needs from `server_config.yml`.
@@ -135,10 +190,10 @@ pub fn create_backup(options: &BackupOptions) -> Result<BackupReport, String> {
 
 fn validate_backup_inputs(options: &BackupOptions) -> Result<(), String> {
     require_regular_file(&options.config_path, "config file")?;
-    require_regular_file(&options.wal_path, "persistence WAL")?;
-    require_regular_file(&options.dead_letter_path, "persistence dead-letter journal")?;
-    require_regular_file(&options.extensions_path, "extensions data")?;
-    require_directory(&options.plugins_dir, "plugins directory")?;
+    file_present(&options.wal, "persistence WAL")?;
+    file_present(&options.dead_letter, "persistence dead-letter journal")?;
+    file_present(&options.extensions, "extensions data")?;
+    directory_present(&options.plugins, "plugins directory")?;
     if options.database_url.trim().is_empty() {
         return Err("database URL is required for the PostgreSQL dump".to_string());
     }
@@ -161,20 +216,38 @@ fn require_regular_file(path: &Path, role: &str) -> Result<(), String> {
     Ok(())
 }
 
-fn require_directory(path: &Path, role: &str) -> Result<(), String> {
-    let metadata = fs::metadata(path).map_err(|e| {
-        format!(
+/// Return whether a file artifact exists. Missing default-layout artifacts are
+/// allowed and reported as `false`; explicitly configured paths fail closed.
+fn file_present(artifact: &ArtifactPath, role: &str) -> Result<bool, String> {
+    match fs::metadata(&artifact.path) {
+        Ok(metadata) if metadata.is_file() => Ok(true),
+        Ok(_) => Err(format!(
+            "{role} '{}' is not a regular file",
+            artifact.path.display()
+        )),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound && artifact.allow_absent => Ok(false),
+        Err(e) => Err(format!(
             "required {role} '{}' is missing or unreadable: {e}",
-            path.display()
-        )
-    })?;
-    if !metadata.is_dir() {
-        return Err(format!(
-            "required {role} '{}' is not a directory",
-            path.display()
-        ));
+            artifact.path.display()
+        )),
     }
-    Ok(())
+}
+
+/// Return whether a directory artifact exists. An absent default-layout
+/// plugins directory is treated as empty.
+fn directory_present(artifact: &ArtifactPath, role: &str) -> Result<bool, String> {
+    match fs::metadata(&artifact.path) {
+        Ok(metadata) if metadata.is_dir() => Ok(true),
+        Ok(_) => Err(format!(
+            "{role} '{}' is not a directory",
+            artifact.path.display()
+        )),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound && artifact.allow_absent => Ok(false),
+        Err(e) => Err(format!(
+            "required {role} '{}' is missing or unreadable: {e}",
+            artifact.path.display()
+        )),
+    }
 }
 
 fn allocate_backup_dir(output_dir: &Path) -> Result<PathBuf, String> {
@@ -218,27 +291,33 @@ fn create_backup_inner(options: &BackupOptions, backup_dir: &Path) -> Result<Bac
     )?;
     entries.push(CONFIG_FILE.to_string());
 
-    let data_entries = [
-        (
-            &options.wal_path,
-            format!("{DATA_SUBDIR}/{WAL_FILE_NAME}"),
-            "persistence WAL",
-        ),
-        (
-            &options.dead_letter_path,
-            format!("{DATA_SUBDIR}/{DEAD_LETTER_FILE_NAME}"),
-            "persistence dead-letter journal",
-        ),
-        (
-            &options.extensions_path,
-            format!("{DATA_SUBDIR}/{EXTENSIONS_FILE_NAME}"),
-            "extensions data",
-        ),
-    ];
-    for (source, relative, role) in data_entries {
-        let destination = backup_dir.join(&relative);
-        copy_required_file(source, &destination, role)?;
-        entries.push(relative);
+    let wal_relative = format!("{DATA_SUBDIR}/{WAL_FILE_NAME}");
+    let wal_status =
+        copy_file_artifact(&options.wal, "persistence WAL", &wal_relative, backup_dir)?;
+    if wal_status == ArtifactStatus::Included {
+        entries.push(wal_relative);
+    }
+
+    let dead_letter_relative = format!("{DATA_SUBDIR}/{DEAD_LETTER_FILE_NAME}");
+    let dead_letter_status = copy_file_artifact(
+        &options.dead_letter,
+        "persistence dead-letter journal",
+        &dead_letter_relative,
+        backup_dir,
+    )?;
+    if dead_letter_status == ArtifactStatus::Included {
+        entries.push(dead_letter_relative);
+    }
+
+    let extensions_relative = format!("{DATA_SUBDIR}/{EXTENSIONS_FILE_NAME}");
+    let extensions_status = copy_file_artifact(
+        &options.extensions,
+        "extensions data",
+        &extensions_relative,
+        backup_dir,
+    )?;
+    if extensions_status == ArtifactStatus::Included {
+        entries.push(extensions_relative);
     }
 
     // Create the plugins destination first: an empty plugins directory is part
@@ -249,13 +328,22 @@ fn create_backup_inner(options: &BackupOptions, backup_dir: &Path) -> Result<Bac
             backup_dir.join(PLUGINS_SUBDIR).display()
         )
     })?;
-    entries.extend(copy_plugins_dir(&options.plugins_dir, backup_dir)?);
+    let (plugins_status, plugins_files) = copy_plugins_artifact(&options.plugins, backup_dir)?;
+    let plugins_file_count = plugins_files.len();
+    entries.extend(plugins_files);
 
     let dump_path = backup_dir.join(POSTGRES_DUMP_FILE);
     run_pg_dump(&options.database_url, &dump_path)?;
     entries.push(POSTGRES_DUMP_FILE.to_string());
 
-    write_metadata(backup_dir, options)?;
+    let statuses = ArtifactStatuses {
+        wal: wal_status,
+        dead_letter: dead_letter_status,
+        extensions: extensions_status,
+        plugins: plugins_status,
+        plugins_files: plugins_file_count,
+    };
+    write_metadata(backup_dir, options, &statuses)?;
     entries.push(METADATA_FILE.to_string());
 
     let (file_count, total_size) = write_manifest(backup_dir, &entries)?;
@@ -264,6 +352,35 @@ fn create_backup_inner(options: &BackupOptions, backup_dir: &Path) -> Result<Bac
         file_count,
         total_size,
     })
+}
+
+fn copy_file_artifact(
+    artifact: &ArtifactPath,
+    role: &str,
+    destination_relative: &str,
+    backup_dir: &Path,
+) -> Result<ArtifactStatus, String> {
+    if !file_present(artifact, role)? {
+        return Ok(ArtifactStatus::Absent);
+    }
+    copy_required_file(&artifact.path, &backup_dir.join(destination_relative), role)?;
+    Ok(ArtifactStatus::Included)
+}
+
+fn copy_plugins_artifact(
+    artifact: &ArtifactPath,
+    backup_dir: &Path,
+) -> Result<(ArtifactStatus, Vec<String>), String> {
+    if !directory_present(artifact, "plugins directory")? {
+        return Ok((ArtifactStatus::Absent, Vec::new()));
+    }
+    let files = copy_plugins_dir(&artifact.path, backup_dir)?;
+    let status = if files.is_empty() {
+        ArtifactStatus::Empty
+    } else {
+        ArtifactStatus::Included
+    };
+    Ok((status, files))
 }
 
 fn copy_required_file(source: &Path, destination: &Path, role: &str) -> Result<(), String> {
@@ -342,8 +459,9 @@ fn run_pg_dump(database_url: &str, destination: &Path) -> Result<(), String> {
         .arg("--no-password")
         .arg("--file")
         .arg(destination)
-        .arg("--dbname")
-        .arg(database_url)
+        // Keep the DSN out of argv: local users can read process command
+        // lines, while the environment is only visible to the same user.
+        .env("PGDATABASE", database_url)
         .output()
         .map_err(|e| {
             if e.kind() == std::io::ErrorKind::NotFound {
@@ -390,23 +508,55 @@ fn describe_exit_status(status: &std::process::ExitStatus) -> String {
     }
 }
 
-fn write_metadata(backup_dir: &Path, options: &BackupOptions) -> Result<(), String> {
+fn write_metadata(
+    backup_dir: &Path,
+    options: &BackupOptions,
+    statuses: &ArtifactStatuses,
+) -> Result<(), String> {
     let created_at = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs())
         .unwrap_or(0);
     // Never persist the database URL (it can contain a password).
+    let artifacts = serde_json::json!({
+        "config": {
+            "source": options.config_path.display().to_string(),
+            "status": ArtifactStatus::Included.as_str(),
+        },
+        "wal": {
+            "source": options.wal.path.display().to_string(),
+            "status": statuses.wal.as_str(),
+        },
+        "dead_letter": {
+            "source": options.dead_letter.path.display().to_string(),
+            "status": statuses.dead_letter.as_str(),
+        },
+        "extensions": {
+            "source": options.extensions.path.display().to_string(),
+            "status": statuses.extensions.as_str(),
+        },
+        "plugins": {
+            "source": options.plugins.path.display().to_string(),
+            "status": statuses.plugins.as_str(),
+            "files": statuses.plugins_files,
+        },
+        "postgres_dump": {
+            "path": POSTGRES_DUMP_FILE,
+            "status": ArtifactStatus::Included.as_str(),
+        },
+    });
     let metadata = serde_json::json!({
         "format_version": 1,
         "tool": "pmp-admin",
         "created_at_unix": created_at,
         "config_source": options.config_path.display().to_string(),
-        "wal_source": options.wal_path.display().to_string(),
-        "dead_letter_source": options.dead_letter_path.display().to_string(),
-        "extensions_source": options.extensions_path.display().to_string(),
-        "plugins_source": options.plugins_dir.display().to_string(),
+        "wal_source": options.wal.path.display().to_string(),
+        "dead_letter_source": options.dead_letter.path.display().to_string(),
+        "extensions_source": options.extensions.path.display().to_string(),
+        "plugins_source": options.plugins.path.display().to_string(),
         "postgres_dump": POSTGRES_DUMP_FILE,
         "manifest": MANIFEST_FILE,
+        "artifacts": artifacts,
     });
     let metadata_path = backup_dir.join(METADATA_FILE);
     let mut file = File::create(&metadata_path)
@@ -896,10 +1046,10 @@ mod tests {
         let root = temp_dir("create-missing");
         let options = BackupOptions {
             config_path: root.join("missing-config.yml"),
-            wal_path: root.join("missing.wal"),
-            dead_letter_path: root.join("missing-dlq"),
-            extensions_path: root.join("missing-extensions.json"),
-            plugins_dir: root.join("missing-plugins"),
+            wal: ArtifactPath::required(root.join("missing.wal")),
+            dead_letter: ArtifactPath::required(root.join("missing-dlq")),
+            extensions: ArtifactPath::required(root.join("missing-extensions.json")),
+            plugins: ArtifactPath::required(root.join("missing-plugins")),
             output_dir: root.join("backups"),
             database_url: "postgres://localhost/test".to_string(),
         };
@@ -907,6 +1057,57 @@ mod tests {
         let err = create_backup(&options).unwrap_err();
         assert!(err.contains("config file"), "{err}");
         assert!(!root.join("backups").exists());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn validation_allows_absent_default_layout_artifacts() {
+        let root = temp_dir("absent-defaults");
+        let config_path = root.join("server_config.yml");
+        fs::write(
+            &config_path,
+            b"port: 12346\ndatabase_url: postgres://localhost/pmp\n",
+        )
+        .unwrap();
+        let options = BackupOptions {
+            config_path,
+            wal: ArtifactPath::default_layout(root.join("data/persistence-worker.wal.jsonl")),
+            dead_letter: ArtifactPath::default_layout(
+                root.join("data/persistence-dead-letter.jsonl"),
+            ),
+            extensions: ArtifactPath::default_layout(root.join("data/extensions.json")),
+            plugins: ArtifactPath::default_layout(root.join("plugins")),
+            output_dir: root.join("backups"),
+            database_url: "postgres://localhost/pmp".to_string(),
+        };
+
+        validate_backup_inputs(&options).unwrap();
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn validation_rejects_absent_explicit_artifact() {
+        let root = temp_dir("absent-explicit");
+        let config_path = root.join("server_config.yml");
+        fs::write(
+            &config_path,
+            b"port: 12346\ndatabase_url: postgres://localhost/pmp\n",
+        )
+        .unwrap();
+        let options = BackupOptions {
+            config_path,
+            wal: ArtifactPath::required(root.join("data/configured-but-missing.wal")),
+            dead_letter: ArtifactPath::default_layout(
+                root.join("data/persistence-dead-letter.jsonl"),
+            ),
+            extensions: ArtifactPath::default_layout(root.join("data/extensions.json")),
+            plugins: ArtifactPath::default_layout(root.join("plugins")),
+            output_dir: root.join("backups"),
+            database_url: "postgres://localhost/pmp".to_string(),
+        };
+
+        let err = validate_backup_inputs(&options).unwrap_err();
+        assert!(err.contains("persistence WAL"), "{err}");
         let _ = fs::remove_dir_all(&root);
     }
 }

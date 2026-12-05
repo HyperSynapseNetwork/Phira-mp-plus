@@ -24,14 +24,14 @@
 </div>
 
 > [!TIP]
-> 第一次来？直接看[快速开始](#快速开始)。
+> 第一次来？直接看[一键安装](#一键安装)。
 
 ## 简介
 
 **Phira-mp+（PMP）** 是 [phira-mp](https://github.com/HyperSynapseNetwork/phira-mp) 的增强版多人游戏服务端，支持 WASM 插件系统。
 
 > [!WARNING]
-> 本项目使用了**AI**进行开发
+> 本项目使用了**AI**进行开发；根目录 `AGENTS.md` 提供项目结构、真实命令与关键不变量，供编码代理参考。
 
 ### 核心特性
 
@@ -78,152 +78,9 @@ sudo sh install.sh
 
 升级、回滚、卸载与完整选项见[部署文档](docs/deployment.md)。
 
-## 快速开始
+## 其他部署方式
 
-### 下载发行版（推荐）
-
-从 [Releases](https://github.com/HyperSynapseNetwork/Phira-mp-plus/releases) 下载对应平台的二进制：
-- Linux（静态 musl）：`phira-mp-plus-server-linux-musl` / `-arm64-musl`
-- Windows：`phira-mp-plus-server-windows-x86_64`
-
-> [!NOTE]
-> **平台说明**：Windows 版本**不编译、不支持 OpenUDS**（Unix Domain Socket 是 Unix 特性，模块已 `#[cfg(unix)]` 排除）；其余功能与 Linux 版一致。
-
-**环境配置：**
-
-```bash
-# 1. 安装 PostgreSQL（Ubuntu/Debian）
-sudo apt update && sudo apt install -y postgresql
-sudo systemctl start postgresql
-
-# 2. 配置数据库（database_url 必填，不能留空）
-sudo -u postgres psql -c "ALTER USER postgres PASSWORD 'your_password';"
-sudo -u postgres createdb phira_mp_plus
-
-# 3. 下载 phira-mp-plus-server-linux-musl 并赋予执行权限
-chmod +x phira-mp-plus-server-linux-musl
-
-# 4. 启动（默认配置 + PM_DATABASE_URL 指定数据库即可）
-PM_DATABASE_URL="postgres://postgres:your_password@localhost:5432/phira_mp_plus" ./phira-mp-plus-server-linux-musl
-# （如需自定义其它配置，可用 --config 指定 server_config.yml）
-```
-
-> [!IMPORTANT]
-> `database_url` **必填**（留空会启动失败）：PMP 需要 PostgreSQL 连接。
-> 数据库需先创建（`createdb`），PMP 启动后自动 sqlx 迁移建表。
-> 以非 postgres 用户运行时，`localhost` 走密码认证，需先设置 postgres 密码（`ALTER USER`）。
-
-### Docker 部署（推荐）
-
-需要 Docker 和 Docker Compose：
-
-```bash
-# 克隆仓库
-git clone https://github.com/HyperSynapseNetwork/Phira-mp-plus.git
-cd Phira-mp-plus
-
-# Docker Compose 会自动配置 database_url，默认配置即可
-# 一键启动（PostgreSQL + PMP）
-docker compose up -d
-
-# 查看日志
-docker compose logs -f phira-mp-plus
-
-# 停止
-docker compose down
-```
-
-Docker Compose 会自动创建 PostgreSQL 容器并初始化数据库。配置文件通过 `server_config.yml` 挂载，数据持久化在 Docker volumes 中。
-
-### 手动部署（从源码编译）
-
-**1. 安装依赖**
-
-```bash
-# 安装 Rust
-curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
-rustup update stable
-
-# 安装 PostgreSQL（Ubuntu/Debian）
-sudo apt update && sudo apt install -y postgresql
-sudo systemctl start postgresql
-
-# 对于二进制部署，安装 musl 目标并构建（可选）
-rustup target add x86_64-unknown-linux-musl
-sudo apt install -y musl-tools
-```
-
-**2. 构建**
-
-```bash
-git clone https://github.com/HyperSynapseNetwork/Phira-mp-plus.git
-cd Phira-mp-plus
-cargo build --release --target x86_64-unknown-linux-musl
-```
-
-**3. 配置**
-
-创建 `server_config.yml`：
-
-```yaml
-port: 12346
-http_port: 12347
-monitors:
-  - 12345
-  - 67890
-phira_api_endpoint: "https://phira.5wyxi.com"
-plugins_dir: plugins
-connection_rate_limit: 60
-connection_rate_window: 10
-table_retention:
-  mp_events: { days: 30 }
-server_name: "My Phira Server"
-chat_enabled: true
-cli_enabled: true
-```
-
-**4. 启动**
-
-```bash
-# database_url 必填；未设置或为空串会启动失败
-# 需要预先创建数据库（PMP 不会自动建库）
-./target/x86_64-unknown-linux-musl/release/phira-mp-plus-server
-
-# 指定自定义配置启动
-./target/x86_64-unknown-linux-musl/release/phira-mp-plus-server --config my_config.yml
-
-# 指定数据库连接串（覆盖配置文件）
-PM_DATABASE_URL="postgres://user:pass@host:5432/phira_mp_plus" ./phira-mp-plus-server
-```
-
-> [!NOTE]
-> **PostgreSQL 设置**：请先创建 `phira_mp_plus` 数据库；PMP 启动后只执行迁移建表。
->
-> ```bash
-> sudo -u postgres psql -c "CREATE DATABASE phira_mp_plus;"
-> ```
-
-配置加载规则：默认读取 `server_config.yml`，也可通过 `--config <FILE>` 指定；配置文件缺失时使用内置默认值，存在但格式或取值无效时拒绝启动，未知字段会被忽略。只有用户显式提供的命令行参数才覆盖 YAML，避免 CLI 默认值意外覆盖配置文件。完整说明见 [docs/deployment.md](docs/deployment.md)。
-
-### 命令行参数
-
-```
-phira-mp-plus-server [OPTIONS]
-
-  -p, --port <PORT>          覆盖 TCP 监听端口（内置默认 12346）
-  -d, --plugins-dir <DIR>    覆盖插件目录（内置默认 "plugins"）
-  -e, --ext-file <FILE>      覆盖扩展数据文件（内置默认 "data/extensions.json"）
-  -l, --log-file <NAME>      日志文件基础名称 [默认: "phira-mp-plus"]
-  -m, --monitor <IDS>...     覆盖允许旁观的用户 ID
-      --http-port <PORT>     覆盖 HTTP/SSE 端口（内置默认 12347）
-      --forwarded-http-port <PORT>  可信 X-Forwarded-For 兼容监听端口（内置默认 0）
-      --no-cli               禁用交互式管理控制台
-  -c, --config <FILE>        YAML 配置文件路径 [默认: "server_config.yml"]
-  -h, --help                 显示帮助
-  -V, --version              显示版本
-```
-
-更多配置项见 [docs/deployment.md](docs/deployment.md)。
+优先使用上面的一键安装。二进制、Docker Compose、源码编译与手动配置见[部署文档](docs/deployment.md)。
 
 ## 项目结构
 

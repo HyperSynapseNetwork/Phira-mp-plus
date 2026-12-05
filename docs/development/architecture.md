@@ -11,6 +11,29 @@ PMP (游戏运行时) → PostgreSQL
 
 - **PMP** (Phira-mp+): TCP 游戏协议、房间状态机、WASM 插件执行、事件持久化
 
+## 代码地图
+
+Crate 依赖（各 `Cargo.toml`）：
+
+- `phira-mp-common` → `phira-mp-macros`；提供 wire 类型、`BinaryData`、`PROTOCOL_VERSION`、`Stream`。
+- `phira-mp-plus-server-api` 与 `phira-plugin-sdk` 不依赖主服务。
+- `phira-mp-plus-server` → common、macros、server-api；插件 guest 依赖 SDK 与 `wit/phira-plugin.wit`。
+
+服务端内部目标分层（`phira-mp-plus-server/src/server/mod.rs` 顶部注释）：
+
+| 层 | 模块与状态 owner |
+|---|---|
+| L0 | `server/config.rs`、`rate_limiter.rs`、`db.rs`（`DbManager`）、`persistence/wal/` |
+| L1 | `session*.rs`（`Session`/`User`）、`room.rs` + `room_actor/`（`RoomActorState` 由 mailbox 持有）、`persistence/`（`PersistenceWorker`、高频 writer）、`plugin.rs`、`openuds/` |
+| L2 | `server/`（`PlusServerState`/`ServerHandles`、`init`、`accept`、`rooms`、`events`、`query`、`snapshot`、`recovery`） |
+| L3 | `plugin_http/`、`cli/`、`main.rs` |
+
+关键状态流：
+
+- 客户端命令 → `session*` → `RoomCommandGateway`/per-room mailbox → `RoomActor` 修改 `RoomActorState` → 刷新快照 → 广播。
+- 持久化事件 → `PersistenceWorker` → `persistence/wal/` admission fsync → PostgreSQL/DLQ → ACK。
+- 插件调用 → `wasm_host.rs`/`wit_host/` → WIT host API；`plugin_http.rs` 处理 HTTP/SSE/WS 路由。
+
 ## 核心组件
 
 ### Actor 模型

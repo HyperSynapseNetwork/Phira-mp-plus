@@ -4,12 +4,13 @@ on:
   workflow_dispatch:
     inputs:
       bump:
-        description: 升级类型 | major=A+1 | minor=B+1（默认）
+        description: 版本升级类型（默认 patch）
         type: choice
         options:
-          - minor  # → A.B+1.C
-          - major  # → A+1.0.C
-        default: "minor"
+          - patch
+          - minor
+          - major
+        default: "patch"
 
 permissions:
   contents: write
@@ -47,23 +48,16 @@ jobs:
           FULL_VERSION=$(grep '^version = ' phira-mp-plus-server/Cargo.toml | sed 's/.*"\(.*\)"/\1/')
           MAJOR=$(echo "$FULL_VERSION" | cut -d. -f1)
           MINOR=$(echo "$FULL_VERSION" | cut -d. -f2)
+          PATCH=$(echo "$FULL_VERSION" | cut -d. -f3)
 
-          if [[ "${{ github.event.inputs.bump }}" == "major" ]]; then
-            MAJOR=$((MAJOR + 1))
-            MINOR=0
-          else
-            MINOR=$((MINOR + 1))
-          fi
-
-          # C = 自上一个版本标签（v*.*.*）以来的 commit 数。
-          # A/B 递增时下级自然归零：C 回到「自上次标签」的小数字，
-          # 而非 vA.B.0（本流程打 vA.B.C 标签，vA.B.0 永不匹配 → 落成总 commit 数）。
-          LAST_TAG=$(git describe --tags --abbrev=0 --match 'v*.*.*' 2>/dev/null || true)
-          if [ -n "$LAST_TAG" ]; then
-            PATCH=$(git rev-list --count "$LAST_TAG"..HEAD)
-          else
-            PATCH=$(git rev-list --count HEAD)
-          fi
+          case "${{ github.event.inputs.bump }}" in
+            major)
+              MAJOR=$((MAJOR + 1)); MINOR=0; PATCH=0 ;;
+            minor)
+              MINOR=$((MINOR + 1)); PATCH=0 ;;
+            *)
+              PATCH=$((PATCH + 1)) ;;
+          esac
 
           NEW_VERSION="${MAJOR}.${MINOR}.${PATCH}"
           echo "major=$MAJOR" >> "$GITHUB_OUTPUT"
@@ -79,6 +73,22 @@ jobs:
           # `release.yml --locked` 因锁文件未同步而失败。phira-plugin-sdk
           # 使用独立版本号，不随 server 联动。
           python3 scripts/sync-workspace-version.py "${{ steps.version.outputs.version }}"
+          python3 scripts/check-versioning.py --write
+
+      - name: 确认版本号未发布
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          TAG="${{ steps.version.outputs.tag }}"
+          if git ls-remote --exit-code --tags origin "refs/tags/$TAG" >/dev/null 2>&1; then
+            echo "::error::tag $TAG already exists; choose a higher version"
+            exit 1
+          fi
+          if gh release view "$TAG" --repo "${GITHUB_REPOSITORY}" >/dev/null 2>&1; then
+            echo "::error::release $TAG already exists; choose a higher version"
+            exit 1
+          fi
 
       - name: 提交并打标签
         run: |
@@ -86,7 +96,7 @@ jobs:
           TAG="${{ steps.version.outputs.tag }}"
           git config user.name "github-actions"
           git config user.email "actions@github.com"
-          git add phira-mp-plus-server/Cargo.toml Cargo.lock
+          git add phira-mp-plus-server/Cargo.toml Cargo.lock versioning.json
           git commit -m "chore: bump version to $TAG"
           git tag -a "$TAG" -m "Version $TAG"
           git push --follow-tags
