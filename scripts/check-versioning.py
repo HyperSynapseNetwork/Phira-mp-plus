@@ -37,6 +37,7 @@ COMMON_LIB = ROOT / "phira-mp" / "phira-mp-common" / "src" / "lib.rs"
 MIGRATIONS = ROOT / "phira-mp-plus-server" / "migrations"
 
 VERSION_RE = re.compile(r'^version\s*=\s*"([^"]+)"', re.MULTILINE)
+SEMVER_RE = re.compile(r"^[0-9]+\.[0-9]+\.[0-9]+(?:[-+][0-9A-Za-z.-]+)?$")
 WIT_RE = re.compile(r"^package\s+phira:plugin@([0-9]+\.[0-9]+\.[0-9]+);", re.MULTILINE)
 WIRE_RE = re.compile(r"pub const PROTOCOL_VERSION: u8 = ([0-9]+);")
 
@@ -122,7 +123,7 @@ def main() -> int:
         server = actual_axes.get("server", "")
         if (
             differing <= {"server"}
-            and VERSION_RE.fullmatch(server)
+            and SEMVER_RE.fullmatch(server)
             and actual.get("manifest_version") == expected.get("manifest_version")
             and actual.get("scheme") == expected.get("scheme")
             and actual.get("notes") == expected.get("notes")
