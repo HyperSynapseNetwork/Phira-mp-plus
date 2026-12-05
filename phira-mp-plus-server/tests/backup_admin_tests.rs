@@ -89,6 +89,7 @@ impl Fixture {
         fs::create_dir_all(&plugins).unwrap();
         fs::create_dir_all(&fake_bin).unwrap();
         fs::create_dir_all(&empty_bin).unwrap();
+        fs::create_dir_all(&output).unwrap();
         fs::write(
             &config,
             format!("port: 12346\ndatabase_url: \"{CONFIG_DSN}\"\n"),

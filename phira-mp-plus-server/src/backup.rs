@@ -773,8 +773,11 @@ mod tests {
 
     #[test]
     fn verify_nonexistent_fails() {
-        let result = verify_backup("/tmp/nonexistent-pmp-backup");
+        let dir = temp_dir("verify-nonexistent");
+        let missing = dir.join("does-not-exist");
+        let result = verify_backup(missing.to_str().unwrap());
         assert!(result.is_err());
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
