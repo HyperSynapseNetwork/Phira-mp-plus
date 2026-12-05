@@ -77,7 +77,7 @@ help groups
 
 ### `check-config`
 
-验证当前加载的配置并显示脱敏摘要（含活跃会话/房间数，吸收原 `status`/`doctor`）。
+验证当前加载的配置并显示脱敏摘要（含活跃会话/房间数）。
 
 **输出:** 服务端版本、端口、数据库、插件目录、容量、保留期、活跃会话/房间数等
 
@@ -98,7 +98,7 @@ help groups
 |------|------|
 | room_id | 房间名称 |
 | 用户数 | 房间内玩家数 |
-| 状态 | 房间状态 (Wait/Playing/SelectChart) |
+| 状态 | 房间状态 (SelectingChart/WaitingForReady/Playing) |
 | 谱面 | 当前谱面 ID |
 
 ---
@@ -406,13 +406,13 @@ help groups
 
 ---
 
-### `ban ip <ip> [reason]`
+### `ban ip <IP|user_id> [reason]`
 
-封禁指定 IP 地址。
+封禁指定 IP，或封禁某用户历史上使用过的全部 IP。
 
 | 参数 | 类型 | 说明 |
 |------|------|------|
-| `ip` | `str` | IP 地址 |
+| `IP\|user_id` | `str` | IP 地址或 Phira 用户 ID |
 | `reason` | `str` (可选) | 封禁原因 |
 
 **输出:** 封禁确认消息
@@ -715,26 +715,6 @@ benchmark run ramp --cpu 80 --ram 4g --duration 1h
 
 ## 实用工具
 
-### `player-count`
-
-查看游玩过的玩家总数。
-
-**输出:** `◆ 玩家总数: N`
-
----
-
-
-
-### `welcome-config`
-
-查看欢迎语配置与占位符说明。
-
-**输出:** 欢迎语消息列表、可用占位符及当前配置
-
-欢迎语模板：`server_config.yml` 的 `welcome.messages[lang]`（单文件配置）> 内置国际化默认（en-US/zh-CN/zh-TW **三语键集一致**，随版本更新）。**缺省不配置 → 内置国际化，按用户语言渲染**。`welcome-config` 命令可查看内置默认与占位符。
-
----
-
 ### `roomcreation on|off`
 
 开关玩家建房功能。
@@ -768,7 +748,7 @@ benchmark run ramp --cpu 80 --ram 4g --duration 1h
 ```
 /rooms
 /connections off
-/server stats
+/check-config
 ```
 
 ---

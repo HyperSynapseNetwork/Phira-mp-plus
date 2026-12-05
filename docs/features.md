@@ -35,7 +35,7 @@
 - `Chat`、`CreateRoom`、`JoinRoom`、`LeaveRoom`、`NewHost`、`SelectChart`、`GameStart`、`Ready`、`CancelReady`、`CancelGame`、`StartPlaying`、`Played`、`GameEnd`、`Abort`、`LockRoom`、`CycleRoom`
 
 ### 1.4 RoomState / RoomEvent
-- `RoomState`：SelectChart / WaitingForReady / Playing
+- `RoomState`：SelectingChart / WaitingForReady / Playing
 - `RoomEvent`：CreateRoom / UpdateRoom / JoinRoom / LeaveRoom / **PlayerScore / StartRound**（对应 SSE 事件名）
 
 ---
@@ -81,7 +81,7 @@
 - **每会话出站队列 + 认证屏障**：认证帧 flush 前缓冲（有界 256 事件/1MiB/8s）；cutover 剔除快照已含事件但不丢 Chat/语义
 - **每会话业务命令邮箱**：`run_or_deadline` 区分 commit/response deadline；不确定结果 close_uncertain
 - **命令权限**：Normal/Console/Monitor 权限区分，拒绝映射官方错误响应
-- **速率限制**：Chat 10/3s、RoomOp 20/6s、Api 12/3s
+- **速率限制**：Chat 10 突发、3/s；RoomOp 20 突发、6/s；Api 12 突发、3/s
 - **会话容量**：`max_sessions`（4096）+ `max_pending_auth`（256）
 - **欢迎语**：本地化欢迎消息（en-US/zh-CN/zh-TW **三语键集一致**，按用户语言渲染；**单文件配置** = server_config.yml 的 `welcome` 段，缺省回落内置国际化且随版本更新）
 - **登录统计**：`mp_user_visits`（幂等）、playtime 累计、login_count 对账
@@ -98,14 +98,14 @@
 
 ## 五、管理 CLI（`cli/`）
 
-**核心/生命周期**：`exit/quit`、`help`、`check-config`（含活跃会话/房间数，吸收 status/doctor）、`config reload`
+**核心/生命周期**：`exit`、`help`、`check-config`（含活跃会话/房间数）、`config reload`
 **用户**：`users`、`kick`、`admin-id list/add/remove/set`
-**封禁**：`ban [reason]`、`ban ip`、`unban`、`banlist`、`ip-history`
+**封禁**：`ban [ip] <user_id|IP> [reason]`、`unban [ip]`、`banlist [ip]`、`ip-history`
 **广播**：`broadcast all|room|user`
-**房间**：`rooms`、`room create-empty`、`room info`、`room start/ready/cancel/kick`、`room force-move`、`room close`、`room set <field>`（lock/cycle/hidden/persistent/degraded/host/chart/api_endpoint/tournament/live）、`room history/rounds/round/uuid`、`room ban/unban/banlist`
+**房间**：`rooms`、`room create-empty`、`room info`、`room start/ready/cancel/kick`、`room force-move`、`room close`、`room set <field>`（lock/cycle/hidden/persistent/degraded/host/chart-id/phira_api_endpoint/tournament/live）、`room history/rounds/round/uuid`、`room ban/unban/banlist`、`room whitelist add/remove/list/clear`
 **插件**：`plugin list/enable/disable/remove/reload/info/call`（WASM 插件可动态注册 CLI 命令）
 **扩展**：`extension list/get`
-**杂项**：`roomcreation on|off`、`welcome-config`、`player-count`
+**杂项**：`roomcreation on|off`
 > `roomcreation` / `update auto` / `connections` 是**运行时开关**（config reload 不重置，YAML 对应项仅启动时生效）——语义统一：运行时开关 = reload 免疫。
 **基准**：`benchmark run <fixed|ramp>`（进程内沙箱压测：独立内存 users/rooms/插件/事件总线/round store 与配额，生产用户、房间、PostgreSQL、插件零污染；详见 cli.md）
 **运行时**：`runtime`（一次打印 registry/phira/events/schema/persistence/latency 全部分区）
@@ -146,7 +146,7 @@
 
 ## 八、持久化（`persistence/`）
 
-- **PostgreSQL 18 张表**：playtime、mp_users、mp_room_snapshots、mp_events、mp_user_room_history、mp_rounds、mp_round_player_data（合并触控/判定，UUID 主键 + 嵌套批）、mp_round_results、mp_runtime_telemetry_*、mp_runtime_persistence_meta、mp_runtime_retention_policies、mp_runtime_benchmark_reports、mp_settings、user_ip_history、mp_user_visits、mp_server_instances、_pmp_schema_version
+- **PostgreSQL 22 张表**：playtime、mp_users、mp_room_snapshots、mp_events、mp_user_room_history、mp_rounds、mp_round_player_data（合并触控/判定，UUID 主键 + 嵌套批）、mp_round_results、mp_runtime_telemetry_*、mp_runtime_persistence_meta、mp_runtime_retention_policies、mp_runtime_benchmark_reports、mp_settings、user_ip_history、mp_user_visits、mp_server_instances、mp_user_bans、mp_ip_bans、mp_room_bans、mp_room_whitelist、_pmp_schema_version
 - **WAL**：`persistence-worker.wal.jsonl`（SHA-256 校验，fsync 后入队）；marker 检测意外删除；启动重放未 ack；自动压缩（pending<25% 且 >256KiB）
 - **死信**：`persistence-dead-letter.jsonl`（DB 重试耗尽后写入）；启动重放 + 畸形隔离
 - **持久化 worker**：有界队列（2048）+ WAL 先写；queue 满 100ms 返回 WalOnly（事件已写 WAL）；5s 恢复扫描器
@@ -219,9 +219,9 @@
 - **自动更新**（默认关闭）：`update auto on|off` 开关；启动时与按 `check_interval_secs` 间隔检查 GitHub Release，发现新版本且无在线玩家满 `min_idle_minutes` 后，以 `.part` + HTTP Range 断点续传、有限重试下载，严格匹配 Release `SHA256SUMS` 校验后才原子替换并重启
 - **命令**：`update check`（检查新版）/ `update apply`（立即更新，检查在线与空闲）/ `update force`（跳过检查强制更新）/ `update schedule`（预约更新）/ `update cancel`（取消预约）/ `update auto [on|off]`（开关）
 - **预约更新**：`update schedule` 与自动更新统一走 `pending_update` 预约流程（幂等，不重复预约），后台执行器在下线满 `min_idle_minutes` 后执行；重启成功后一次性提示「更新完成：已更新到 vX」
-- **重启接管**：替换二进制后 spawn 新进程（stdin 重开 `/dev/tty`，管理控制台续用；`PMP_RESTARTED` 跳过交互提示），旧进程以非零退出码退出触发 systemd `Restart=on-failure` / Docker 重启；新进程绑定端口有 3 秒重试窗口
+- **重启接管**：替换二进制后置 `restart_requested`，统一优雅停机管线 drain 会话/WAL 后以退出码 10 退出，由 systemd `Restart=on-failure` / Docker 重启；新进程绑定端口有 3 秒重试窗口
 - **产物**：Linux 统一发布静态 musl（`linux-musl` / `linux-arm64-musl`，原生 arm runner 构建，无 glibc 依赖，兼容任意 Linux 版本），不再发布 glibc 构建
-- **谱面时长**：选谱时用 HTTP Range 只下 zip 内的音频文件，lofty 探针解析 MP3/FLAC/WAV/OGG 真实时长（弃用 info.txt `EditTime`——非时长字段），用于对局超时计算
+- **谱面时长**：选谱时用 HTTP Range 只下 zip 内的音频文件，lofty 探针解析 MP3/FLAC/WAV 真实时长（OGG/Opus 跳过，避免 CDN 错位），用于对局超时计算
 - **低兼容终端提示**：首次选 y 写 `data/low-compat-ack` 持久化，之后不再提示；自动更新重启进程自动跳过
 
 ---
@@ -297,6 +297,10 @@
 | `mp_events` | 领域事件日志（room.join / round.completed / chat.message 等，带全局序列，PPB 事件溯源数据源） |
 | `mp_server_instances` | 服务器实例跟踪（心跳） |
 | `mp_settings` | 设置 |
+| `mp_user_bans` | 用户封禁权威表 |
+| `mp_ip_bans` | IP 封禁权威表 |
+| `mp_room_bans` | 房间黑名单权威表 |
+| `mp_room_whitelist` | 房间白名单权威表 |
 | `mp_runtime_telemetry_batches` | **高频运行时遥测批量**：Touch/Judge 遥测项由 HighFrequencyWriter 批量（256 条/500ms）COPY 入库（pipeline=`runtime.telemetry_batcher`），可观测性/审计用；**不影响** `mp_round_player_data` 的回放数据 |
 | `mp_runtime_telemetry_items` | 同上遥测的逐条明细 |
 | `mp_runtime_benchmark_reports` | benchmark 报告 |
