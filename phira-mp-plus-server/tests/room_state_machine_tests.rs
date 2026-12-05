@@ -328,6 +328,26 @@ async fn force_start_with_all_players_unready_ends_round_immediately() {
 }
 
 #[tokio::test]
+async fn countdown_force_start_refuses_zero_players() {
+    let mut harness = RoomHarness::new("t-zero-force", &[], &[(10, "monitor")]);
+    harness.set_lifecycle(wait_for_ready(&[], false));
+    harness.actor.state.ready_countdown_started_at = Some(0);
+
+    harness.force_start().await;
+
+    assert!(
+        matches!(
+            &harness.actor.state.lifecycle,
+            InternalRoomState::WaitForReady { .. }
+        ),
+        "a monitor-only room must stay in WaitForReady after the countdown"
+    );
+    assert!(!harness.is_playing());
+    assert_eq!(harness.round_store().open_count(), 0);
+    assert!(!has_start_playing(&harness.lifecycle().sent_messages()));
+}
+
+#[tokio::test]
 async fn chat_is_serialized_through_the_room_actor() {
     let mut harness = RoomHarness::new("t-chat", &[(1, "p1")], &[(10, "monitor")]);
 

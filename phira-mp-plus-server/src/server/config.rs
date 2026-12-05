@@ -691,9 +691,10 @@ impl PlusConfig {
                 "max_pending_auth 必须大于 0 且不能超过 max_sessions".into(),
             ));
         }
-        if !(1..=300).contains(&self.graceful_shutdown_timeout_secs) {
+        if !(1..=20).contains(&self.graceful_shutdown_timeout_secs) {
             return Err(AppError::ConfigValidation(
-                "graceful_shutdown_timeout_secs 必须在 1..=300 范围内".into(),
+                "graceful_shutdown_timeout_secs 必须在 1..=20 范围内，且必须低于 systemd/Compose 的 30s 外部停止超时"
+                    .into(),
             ));
         }
         if self.plugins_dir.trim().is_empty() {
@@ -1257,6 +1258,39 @@ mod tests {
         }
         .validate()
         .is_err());
+    }
+
+    #[test]
+    fn shutdown_budget_must_stay_below_the_external_stop_timeout() {
+        let database_url = "postgres://pmp:pmp@localhost/pmp".to_string();
+        let default = PlusConfig {
+            database_url: database_url.clone(),
+            ..Default::default()
+        };
+        assert_eq!(default.graceful_shutdown_timeout_secs, 20);
+        assert!(default.validate().is_ok());
+        assert!(PlusConfig {
+            graceful_shutdown_timeout_secs: 20,
+            database_url: database_url.clone(),
+            ..Default::default()
+        }
+        .validate()
+        .is_ok());
+
+        for too_long in [21, 30, 300] {
+            let error = PlusConfig {
+                graceful_shutdown_timeout_secs: too_long,
+                database_url: database_url.clone(),
+                ..Default::default()
+            }
+            .validate()
+            .expect_err("budgets at or above the 30s external stop timeout must be rejected");
+            let message = error.to_string();
+            assert!(
+                message.contains("1..=20") && message.contains("30s"),
+                "unexpected validation message: {message}"
+            );
+        }
     }
 
     #[test]

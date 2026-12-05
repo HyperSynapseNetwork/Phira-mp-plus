@@ -1227,30 +1227,39 @@ impl PluginManager {
     }
 
     pub async fn reload_plugins(&self) -> Result<usize, String> {
-        self.cleanup_all().await;
+        if let Err(err) = self.cleanup_all().await {
+            warn!(%err, "plugin cleanup during reload failed");
+        }
         self.load_plugins().await
     }
 
-    pub async fn cleanup_all(&self) {
+    /// Shut down every loaded plugin. Returns an error when the cleanup task
+    /// itself fails or a plugin still has an in-process call and therefore
+    /// cannot be cleaned up; the shutdown path turns that into a non-zero exit.
+    pub async fn cleanup_all(&self) -> Result<(), String> {
         let slots = {
             let mut guard = self.plugins.write().await;
             std::mem::take(&mut *guard)
         };
-        if let Err(err) = tokio::task::spawn_blocking(move || {
+        let attempted = slots.len();
+        let result = tokio::task::spawn_blocking(move || {
+            let mut skipped = 0usize;
             for slot in slots {
                 slot.quarantine();
                 match slot.host.try_lock() {
                     Ok(mut plugin) => plugin.cleanup(),
                     Err(_) => {
-                        warn!("plugin cleanup skipped because an in-process call is still running")
+                        skipped += 1;
+                        warn!(
+                            instance = %slot.instance_id,
+                            "plugin cleanup skipped because an in-process call is still running"
+                        );
                     }
                 }
             }
+            skipped
         })
-        .await
-        {
-            warn!("plugin cleanup task failed: {err}");
-        }
+        .await;
         #[cfg(feature = "plugin-system")]
         {
             self.wasm_services.clear_dynamic_registrations();
@@ -1258,6 +1267,13 @@ impl PluginManager {
                 capabilities.clear();
             }
         }
+        let skipped = result.map_err(|err| format!("plugin cleanup task failed: {err}"))?;
+        if skipped > 0 {
+            return Err(format!(
+                "plugin cleanup skipped {skipped}/{attempted} plugin(s) with in-flight calls"
+            ));
+        }
+        Ok(())
     }
 
     pub async fn register_cli_command(&self, command: CliCommand) -> Result<(), String> {

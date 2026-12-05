@@ -49,16 +49,20 @@ RUN find . -path ./target -prune -o -name '*.rs' -exec touch {} +
 
 RUN cargo build --locked --release --workspace && \
     cp target/release/phira-mp-plus-server /build/pmp-server && \
+    cp target/release/pmp-admin /build/pmp-admin && \
     # Strip debug symbols for smaller image
-    strip /build/pmp-server
+    strip /build/pmp-server /build/pmp-admin
 
 # ── Stage 2: Runtime ──────────────────────────────────────────────────────────
 FROM debian:bookworm-slim
 
+# pg_dump is required by `pmp-admin backup create` for the PostgreSQL logical
+# dump; without it the bundled admin tool fails closed.
 RUN apt-get update && apt-get install -y --no-install-recommends \
     ca-certificates \
     libc6 \
     curl \
+    postgresql-client \
     && rm -rf /var/lib/apt/lists/*
 
 # Fixed non-root identity: bind-mounted data keeps stable ownership across
@@ -69,6 +73,7 @@ RUN groupadd --system --gid 10001 pmp && \
     chown -R 10001:10001 /var/lib/pmp
 
 COPY --from=builder /build/pmp-server /usr/local/bin/phira-mp-plus-server
+COPY --from=builder /build/pmp-admin /usr/local/bin/pmp-admin
 
 # Volumes for persistent data.
 VOLUME ["/var/lib/pmp/data", "/var/lib/pmp/plugins", "/var/lib/pmp/log", "/etc/pmp"]
