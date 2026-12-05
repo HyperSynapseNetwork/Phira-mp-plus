@@ -72,7 +72,10 @@ impl PlusServerState {
         }
 
         // Notify the player session before closing; monitors/console just close.
-        if let Some((_, session)) = sessions.iter().find(|(_, session)| session.user.id == user_id) {
+        if let Some((_, session)) = sessions
+            .iter()
+            .find(|(_, session)| session.user.id == user_id)
+        {
             let language = session.user.lang.0.to_string();
             let message = crate::session_auth::ban_rejection_message(&language, reason);
             let _ = session
@@ -133,15 +136,36 @@ impl PlusServerState {
     }
 }
 
-/// 从房间踢出用户。
-pub(crate) async fn run_admin_kick_user(
+/// Registration/binding facts captured while holding `user_registration_gate`.
+/// The guard is deliberately not part of this struct: by the time a snapshot
+/// exists the gate is released, so slow room-actor/plugin/transport work
+/// cannot block authentication and reconnect finalization.
+struct AdminKickSnapshot {
+    user: Arc<crate::session::User>,
+    session: Option<Arc<crate::session::Session>>,
+    binding_generation: u64,
+}
+
+/// Whether the final kick phase may remove the user registration.
+///
+/// Pure decision helper: the registration is removable only while the same
+/// `User` entry is still present and no newer session has bound since the
+/// snapshot (a reconnect that won the race owns the registration now).
+pub fn admin_kick_may_remove_registration(
+    same_registration_entry: bool,
+    captured_binding_generation: u64,
+    current_binding_generation: u64,
+) -> bool {
+    same_registration_entry && captured_binding_generation == current_binding_generation
+}
+
+/// Phase 1: validate the target and capture its binding under the registration
+/// gate. The local guard is dropped when this function returns.
+async fn snapshot_admin_kick(
     state: &PlusServerState,
     target_id: i32,
-    reason: &str,
-) -> Result<Value, String> {
-    // Serialize against authentication/reconnect finalization so the old
-    // transport cannot race with a replacement and reinsert stale presence.
-    let registration_guard = state.user_registration_gate.lock().await;
+) -> Result<AdminKickSnapshot, String> {
+    let _registration_guard = state.user_registration_gate.lock().await;
     let user = state
         .users
         .read()
@@ -149,6 +173,83 @@ pub(crate) async fn run_admin_kick_user(
         .get(&target_id)
         .map(Arc::clone)
         .ok_or("user not found")?;
+    // Capture the generation and session under the binding lock so the
+    // finalize phase can detect a reconnect that binds while the room removal
+    // (phase 2) is in flight.
+    let (binding_generation, session) = {
+        let binding = user.binding.read().await;
+        (
+            binding.generation,
+            binding.session.as_ref().and_then(std::sync::Weak::upgrade),
+        )
+    };
+    Ok(AdminKickSnapshot {
+        user,
+        session,
+        binding_generation,
+    })
+}
+
+/// Phase 3: reacquire the registration gate and atomically re-check the
+/// binding generation before clearing the binding and removing the entry.
+/// Returns `true` when the registration was removed.
+async fn finalize_admin_kick_registration(
+    state: &PlusServerState,
+    snapshot: &AdminKickSnapshot,
+) -> bool {
+    let _registration_guard = state.user_registration_gate.lock().await;
+    let same_entry = state
+        .users
+        .read()
+        .await
+        .get(&snapshot.user.id)
+        .is_some_and(|current| Arc::ptr_eq(current, &snapshot.user));
+    let current_generation = snapshot.user.binding.read().await.generation;
+    if !admin_kick_may_remove_registration(
+        same_entry,
+        snapshot.binding_generation,
+        current_generation,
+    ) {
+        return false;
+    }
+    // The generation check inside the write lock is authoritative: a newer
+    // `set_session` bumps the generation and makes this clear a no-op.
+    if !snapshot
+        .user
+        .clear_session_if_generation_matches(snapshot.binding_generation)
+        .await
+    {
+        return false;
+    }
+    let mut users = state.users.write().await;
+    if users
+        .get(&snapshot.user.id)
+        .is_some_and(|current| Arc::ptr_eq(current, &snapshot.user))
+    {
+        users.remove(&snapshot.user.id);
+    }
+    drop(users);
+    if snapshot.user.id >= 0 {
+        state.note_user_offline().await;
+    }
+    true
+}
+
+/// 从房间踢出用户。
+pub(crate) async fn run_admin_kick_user(
+    state: &PlusServerState,
+    target_id: i32,
+    reason: &str,
+) -> Result<Value, String> {
+    // Lock boundary:
+    //   phase 1 (registration gate): validate + snapshot only;
+    //   phase 2 (no gate): room-actor removal and plugin callback;
+    //   phase 3 (registration gate): re-check binding/generation and unregister.
+    // The gate is never held across `remove_user().await` — doing so blocks
+    // every login/reconnect on the room-actor mailbox.
+    let snapshot = snapshot_admin_kick(state, target_id).await?;
+    let user = &snapshot.user;
+    let target_session = snapshot.session.clone();
 
     // Clone the room handle and drop the read guard before any await: holding
     // `user.room` read across `remove_user().await` can deadlock against the
@@ -176,37 +277,22 @@ pub(crate) async fn run_admin_kick_user(
         }
     }
 
-    let target_session = {
-        let mut sessions = state.sessions.write().await;
-        let session_id = sessions
-            .iter()
-            .find(|(_, session)| session.user.id == target_id)
-            .map(|(id, _)| *id);
-        session_id.and_then(|id| sessions.remove(&id))
-    };
-    // Capture the session id BEFORE clearing the user's session ref below, so
-    // the kick's offline/disconnect events can strictly target this session
-    // (strict session generation).
+    // Remove the exact session captured under the gate. Never rescan by
+    // `user.id`: a reconnect accepted during phase 2 may own a different
+    // session for the same user id.
+    if let Some(session) = target_session.as_deref() {
+        state.sessions.write().await.remove(&session.id);
+    }
     let disconnected_session_id = target_session
         .as_ref()
         .map(|s| s.id.to_string())
         .unwrap_or_default();
 
-    // Make the eventual transport-lost notification stale before closing.
-    user.clear_session().await;
-    let mut users = state.users.write().await;
-    if users
-        .get(&target_id)
-        .is_some_and(|current| Arc::ptr_eq(current, &user))
-    {
-        users.remove(&target_id);
-    }
-    drop(users);
-    drop(registration_guard);
-
-    if target_id >= 0 {
-        state.note_user_offline().await;
-    }
+    // A newer session that bound during phase 2 wins: the pure decision keeps
+    // its registration and binding untouched, only the old transport below is
+    // kicked. A newer *accepted but not yet bound* auth is rejected by
+    // `set_session_if_registered` because phase 3 removes the entry.
+    let registration_removed = finalize_admin_kick_registration(state, &snapshot).await;
 
     if let Some(session) = target_session {
         let mut args = fluent::FluentArgs::new();
@@ -222,9 +308,14 @@ pub(crate) async fn run_admin_kick_user(
     }
 
     info!(user = target_id, reason = %reason, "kicked from server by admin");
-    state
-        .publish_user_disconnected(target_id, user.name.clone())
-        .await;
+    // If a newer reconnect took over the registration, that session is still
+    // online; broadcasting UserDisconnected would make monitors show it
+    // offline even though its Authenticate(Ok) already announced it.
+    if registration_removed {
+        state
+            .publish_user_disconnected(target_id, user.name.clone())
+            .await;
+    }
     if let Err(e) = state
         .persistence_worker
         .enqueue(

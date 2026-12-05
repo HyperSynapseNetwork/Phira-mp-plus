@@ -150,6 +150,9 @@ struct AuthAcceptedState {
     /// 本次认证新建并插入 `server.users` 的用户（回滚时需用 `Arc::ptr_eq`
     /// 守卫移除）。
     newly_created: bool,
+    /// Acceptance generation captured under `user_registration_gate`. Rollback
+    /// may remove the registration only while no newer auth has been accepted.
+    accepted_generation: u64,
     /// reconnect 时被取代的旧 Session；其关闭推迟到新会话达到
     /// `AuthPhase::Active` 之后（两阶段交接），此前任何一步
     /// 失败旧连接仍完整可回滚。
@@ -188,6 +191,35 @@ fn should_rollback_auth(phase: AuthPhase, flush_ok: bool) -> bool {
 #[allow(dead_code)]
 fn should_restore_previous(clear_succeeded: bool, has_previous: bool) -> bool {
     clear_succeeded && has_previous
+}
+
+/// How the `User`'s current transport binding relates to the session that is
+/// being rolled back.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AuthBindingState {
+    /// The failed auth's own Session is still the bound transport.
+    OwnSession,
+    /// A different, live Session currently owns the binding (a newer C won).
+    NewerSession,
+    /// No live Session is bound (including a dead weak ref).
+    Unbound,
+}
+
+/// Whether an auth rollback may remove the `User` from `server.users`.
+///
+/// The removal must be authorized by the **same** acceptance generation that
+/// this auth captured under `user_registration_gate`. If a newer auth was
+/// accepted — even one that has not reached `set_session` yet — the generation
+/// differs and rollback must leave the registration for C. The binding check
+/// additionally refuses to remove a registration owned by a different live
+/// session.
+pub fn rollback_may_remove_registration(
+    captured_accepted_generation: u64,
+    latest_accepted_generation: u64,
+    binding: AuthBindingState,
+) -> bool {
+    captured_accepted_generation == latest_accepted_generation
+        && binding != AuthBindingState::NewerSession
 }
 
 /// 认证失败回滚。撤销绑定、移除新注册用户、关闭新传输并拒绝
@@ -273,49 +305,45 @@ async fn rollback_failed_auth(
             }
             (None, None) => {}
         }
-        // 本次认证新建的用户：仅当 server.users 仍指向该 User 时移除
-        //（Arc::ptr_eq 守卫，与既有代码一致）。
-        if newly_created {
-            // Registration removal and offline bookkeeping share the global
-            // registration gate with reconnect: a concurrent reconnect can
-            // never be mistaken for this failed auth and removed.
-            let registration_guard = if user.id >= 0 {
-                Some(server.user_registration_gate.lock().await)
-            } else {
-                None
-            };
-            // 仅当该 User 未被更新的认证接管时才移除注册——
-            // 判定绑定会话是否仍属于本次失败认证（或已无绑定）。
-            let ours = {
-                let binding = user.binding.read().await;
-                let current_session_id = binding
-                    .session
-                    .as_ref()
-                    .and_then(std::sync::Weak::upgrade)
-                    .map(|s| s.id);
-                drop(binding);
-                match bound_identity {
-                    Some((sid, _)) => {
-                        current_session_id.is_none() || current_session_id == Some(sid)
-                    }
-                    None => current_session_id.is_none(),
-                }
-            };
-            if ours {
-                let mut users = server.users.write().await;
-                if users
-                    .get(&user.id)
-                    .is_some_and(|current| Arc::ptr_eq(current, user))
+        // Registration cleanup shares the global gate with acceptance, admin
+        // kick and ban teardown. Removal is authorized only by the acceptance
+        // generation captured for this auth: if a concurrent C was accepted
+        // (even before its own `set_session`), the generation has moved on and
+        // this rollback must leave C's registration in place.
+        let captured_generation = this
+            .get()
+            .and_then(|session| session.accepted_generation.get().copied());
+        if user.id >= 0 {
+            if let Some(captured_generation) = captured_generation {
+                let registration_guard = server.user_registration_gate.lock().await;
+                let binding_state = user
+                    .auth_binding_state(this.get().map(|session| session.id))
+                    .await;
+                // A newly created registration is ours to remove. For a
+                // pre-existing registration, require that no live binding
+                // remains (a newer bound session must keep it) in addition to
+                // the generation check below.
+                let may_clean_registration =
+                    newly_created || binding_state == AuthBindingState::Unbound;
+                if may_clean_registration
+                    && rollback_may_remove_registration(
+                        captured_generation,
+                        user.latest_auth_admission(),
+                        binding_state,
+                    )
                 {
-                    users.remove(&user.id);
-                }
-                drop(users);
-                // Monitors (negative id) never affect the all-offline clock.
-                if user.id >= 0 {
+                    let mut users = server.users.write().await;
+                    if users
+                        .get(&user.id)
+                        .is_some_and(|current| Arc::ptr_eq(current, user))
+                    {
+                        users.remove(&user.id);
+                    }
+                    drop(users);
                     server.note_user_offline().await;
                 }
+                drop(registration_guard);
             }
-            drop(registration_guard);
         }
     }
     // WAL 事实已存在（durable）则补发断连 + 离线补偿，杜绝
@@ -367,9 +395,7 @@ async fn rollback_failed_auth(
         .get()
         .and_then(|session| session.previous_was_dangling.get().copied())
         .unwrap_or(false);
-    if let Some((user, previous_session_id)) =
-        rearm_dangle.filter(|_| previous_was_dangling)
-    {
+    if let Some((user, previous_session_id)) = rearm_dangle.filter(|_| previous_was_dangling) {
         user.rearm_dangle_grace(previous_session_id).await;
     }
     if let Some(session) = this.get() {
@@ -608,7 +634,9 @@ impl PendingGauge {
         trace
             .auth_barrier_pending_bytes
             .fetch_add(bytes as u64, Ordering::Relaxed);
-        Self { bytes: bytes as u64 }
+        Self {
+            bytes: bytes as u64,
+        }
     }
 }
 
@@ -1109,7 +1137,7 @@ impl SessionOutboundGate {
                 pending.events.clear();
                 pending.bytes = 0;
                 // fail-closed 后缓冲已清空，更新 gauge。
-                    return Err(anyhow!("outbound gate drain failed; fail-closed"));
+                return Err(anyhow!("outbound gate drain failed; fail-closed"));
             }
         }
         // 排空完成，缓冲为空；发送路径未逐条扣减 `bytes`，这里归零避免 gauge
@@ -1166,6 +1194,10 @@ pub struct Session {
     pub(crate) previous_binding: std::sync::OnceLock<(std::sync::Weak<Session>, u64)>,
     /// Whether this auth created the `User` record (timeout cleanup).
     pub(crate) newly_created: std::sync::OnceLock<bool>,
+    /// Acceptance generation captured under `user_registration_gate` when
+    /// this auth was admitted. Rollback may remove the user registration only
+    /// while no newer auth has been accepted.
+    pub(crate) accepted_generation: std::sync::OnceLock<u64>,
     /// Whether the replaced session was inside the dangle grace when this
     /// reconnect started. Failure paths re-arm the grace explicitly.
     pub(crate) previous_was_dangling: std::sync::OnceLock<bool>,
@@ -1554,6 +1586,12 @@ impl Session {
                                                     None => (None, None),
                                                 }
                                             };
+                                            // Admit this auth under the registration gate.
+                                            // Any newer acceptance bumps this generation so a
+                                            // failed rollback can never remove the newer C's
+                                            // registration.
+                                            let accepted_generation =
+                                                existing.begin_auth_admission();
                                             let _ = auth_tx.take().unwrap().send(
                                                 AuthenticationOutcome::Accepted(
                                                     existing.clone(),
@@ -1569,6 +1607,7 @@ impl Session {
                                                 accepted: Some(AuthAcceptedState {
                                                     user: existing,
                                                     newly_created: false,
+                                                    accepted_generation,
                                                     previous_session,
                                                     previous_generation,
                                                     previous_was_dangling,
@@ -1605,6 +1644,8 @@ impl Session {
                                                 Arc::clone(&server),
                                                 Some(token.to_string()),
                                             ));
+                                            let accepted_generation =
+                                                user.begin_auth_admission();
                                             let _ = auth_tx.take().unwrap().send(
                                                 AuthenticationOutcome::Accepted(
                                                     Arc::clone(&user),
@@ -1620,6 +1661,7 @@ impl Session {
                                                 accepted: Some(AuthAcceptedState {
                                                     user,
                                                     newly_created: true,
+                                                    accepted_generation,
                                                     previous_session: None,
                                                     previous_generation: None,
                                                     previous_was_dangling: false,
@@ -1645,6 +1687,7 @@ impl Session {
                                 let Some(AuthAcceptedState {
                                     user,
                                     newly_created,
+                                    accepted_generation,
                                     previous_session,
                                     previous_generation,
                                     previous_was_dangling,
@@ -1685,6 +1728,7 @@ impl Session {
                                 // binding or remove a newly created user.
                                 if let Some(session) = this.get() {
                                     let _ = session.newly_created.set(newly_created);
+                                    let _ = session.accepted_generation.set(accepted_generation);
                                     let _ = session
                                         .previous_was_dangling
                                         .set(previous_was_dangling);
@@ -1815,9 +1859,39 @@ impl Session {
                                 // User 的当前 Session（set_session + bound_generation）。
                                 // 被取代的旧 Session 不在此时关闭——推迟到新会话达到
                                 // AuthPhase::Active 之后（两阶段交接）。
-                                let gen = user
-                                    .set_session(Arc::downgrade(this.get().unwrap()))
-                                    .await;
+                                //
+                                // 绑定与注册表属于同一原子关系：若 kick/ban 已在本认证
+                                // accepted 之后移除了 `server.users` 条目，这里会返回
+                                // None，绝不把 Session 绑到一个已注销的 User 上。
+                                let Some(gen) = user
+                                    .set_session_if_registered(Arc::downgrade(this.get().unwrap()))
+                                    .await
+                                else {
+                                    warn!(
+                                        user = user.id,
+                                        "auth registration was removed before binding; rejecting"
+                                    );
+                                    // 注册条目已被 kick/ban 有意移除，绝不把旧绑定恢复
+                                    // 到一个未注册的 User 上；直接拒绝并关闭本次尝试。
+                                    if should_rollback_auth(auth_phase, false) {
+                                        rollback_failed_auth(
+                                            &server,
+                                            &send_tx,
+                                            &this,
+                                            Some(&user),
+                                            newly_created,
+                                            None,
+                                            None,
+                                            false,
+                                            true,
+                                            "authentication failed: registration superseded"
+                                                .to_string(),
+                                        )
+                                        .await;
+                                    }
+                                    panicked.store(true, Ordering::SeqCst);
+                                    return;
+                                };
                                 if let Some(session) = this.get() {
                                     let _ = session.bound_generation.set(gen);
                                 }
@@ -3230,6 +3304,7 @@ impl Session {
             bound_generation: std::sync::OnceLock::new(),
             previous_binding: std::sync::OnceLock::new(),
             newly_created: std::sync::OnceLock::new(),
+            accepted_generation: std::sync::OnceLock::new(),
             previous_was_dangling: std::sync::OnceLock::new(),
             gate,
             active: OnceLock::new(),

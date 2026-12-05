@@ -4,7 +4,7 @@ use crate::session::Session;
 use anyhow::{anyhow, Result};
 use fluent::FluentArgs;
 use phira_mp_common::{ServerCommand, UserInfo};
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Weak};
 use std::time::Duration;
 use tokio::sync::{Mutex, RwLock};
@@ -53,6 +53,13 @@ pub struct User {
     pub cmd_limiter: crate::rate_limiter::CommandRateLimiter,
     /// Touches/Judges frame + point budget (also survives reconnects).
     pub telemetry_limiter: crate::rate_limiter::TelemetryRateLimiter,
+    /// Monotonic admission generation, bumped under `user_registration_gate`
+    /// every time an authentication for this User is accepted — before the new
+    /// Session necessarily reaches `set_session`. A failed auth may remove the
+    /// `server.users` registration only while this still equals the generation
+    /// it captured at acceptance: any newer accepted auth (even one that has
+    /// not bound yet) wins, so B's rollback can never delete C's registration.
+    auth_accepted_generation: AtomicU64,
 }
 
 impl User {
@@ -82,6 +89,7 @@ impl User {
             joining_room: std::sync::Mutex::default(),
             cmd_limiter: crate::rate_limiter::CommandRateLimiter::new(),
             telemetry_limiter: crate::rate_limiter::TelemetryRateLimiter::new(),
+            auth_accepted_generation: AtomicU64::new(0),
         }
     }
 
@@ -136,6 +144,34 @@ impl User {
         binding.generation
     }
 
+    /// Bind `session` only while this `User` is still the entry registered in
+    /// `server.users`.
+    ///
+    /// Authentication acceptance (`AuthAcceptedState`) and registration
+    /// teardown (admin kick / ban) are serialized by
+    /// `user_registration_gate`, but `set_session` historically ran outside
+    /// it. A kick/ban that removed the registration could therefore be
+    /// followed by an already-accepted reconnect binding itself to the
+    /// now-unregistered `User` — a ghost that never appears in `server.users`.
+    /// Taking the gate here closes that window: once a kick/ban removes the
+    /// entry, the in-flight auth fails to bind and rolls back cleanly.
+    ///
+    /// Returns `None` without touching the binding when the registration is
+    /// gone or now belongs to a different `User` object (a post-kick login).
+    pub async fn set_session_if_registered(&self, session: Weak<Session>) -> Option<u64> {
+        let _registration_guard = self.server.user_registration_gate.lock().await;
+        let registered = {
+            let users = self.server.users.read().await;
+            users
+                .get(&self.id)
+                .is_some_and(|current| std::ptr::eq(Arc::as_ptr(current), self as *const User))
+        };
+        if !registered {
+            return None;
+        }
+        Some(self.set_session(session).await)
+    }
+
     /// Atomically clear the current transport (shutdown/kick). Bumps generation
     /// so any in-flight origin captured against the previous binding dies.
     pub async fn clear_session(&self) {
@@ -165,6 +201,51 @@ impl User {
         binding.session = None;
         *self.dangle_mark.lock().await = None;
         true
+    }
+
+    /// 只清除与给定 generation 完全匹配的当前绑定。管理踢人用它在一个
+    /// 原子写锁内完成「复检代际 + 清除」：若期间已有更新会话 `set_session`，
+    /// generation 已变化则不动作。
+    pub async fn clear_session_if_generation_matches(&self, generation: u64) -> bool {
+        let mut binding = self.binding.write().await;
+        if binding.generation != generation {
+            return false;
+        }
+        binding.generation += 1;
+        binding.session = None;
+        *self.dangle_mark.lock().await = None;
+        true
+    }
+
+    /// Record that an authentication for this User was accepted. Called under
+    /// `user_registration_gate`; the returned generation identifies this
+    /// acceptance for rollback/teardown decisions.
+    pub(crate) fn begin_auth_admission(&self) -> u64 {
+        self.auth_accepted_generation.fetch_add(1, Ordering::AcqRel) + 1
+    }
+
+    /// Latest accepted authentication generation for this User. A newer value
+    /// means a newer auth was admitted, even if it has not called
+    /// `set_session` yet.
+    pub(crate) fn latest_auth_admission(&self) -> u64 {
+        self.auth_accepted_generation.load(Ordering::Acquire)
+    }
+
+    /// Classify the current binding relative to `session_id` for rollback
+    /// decisions. A dead/absent weak ref is `Unbound`; a live different
+    /// session is `NewerSession`.
+    pub(crate) async fn auth_binding_state(
+        &self,
+        session_id: Option<Uuid>,
+    ) -> crate::session::AuthBindingState {
+        let binding = self.binding.read().await;
+        match binding.session.as_ref().and_then(Weak::upgrade) {
+            Some(session) if Some(session.id) == session_id => {
+                crate::session::AuthBindingState::OwnSession
+            }
+            Some(_) => crate::session::AuthBindingState::NewerSession,
+            None => crate::session::AuthBindingState::Unbound,
+        }
     }
 
     /// 恢复旧绑定到精确 (session, generation) 代际。仅用于
@@ -660,11 +741,7 @@ impl User {
 /// Expire a dangle grace marker: remove the user from the room and the
 /// registration map, then persist the final offline event. Shared by the
 /// initial disconnect grace and the failed-reconnect re-arm.
-async fn expire_dangle_grace(
-    user: Arc<User>,
-    disconnected_session_id: Uuid,
-    dangle_mark: Arc<()>,
-) {
+async fn expire_dangle_grace(user: Arc<User>, disconnected_session_id: Uuid, dangle_mark: Arc<()>) {
     let registration_guard = user.server.user_registration_gate.lock().await;
     let expired = {
         let mut current = user.dangle_mark.lock().await;
