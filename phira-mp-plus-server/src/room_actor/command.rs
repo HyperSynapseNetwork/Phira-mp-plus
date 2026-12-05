@@ -229,6 +229,11 @@ pub(crate) enum RoomActorCommand {
     SubmitResult {
         room_id: String,
         user_id: i32,
+        /// Round incarnation the caller observed when the result was produced.
+        /// The handler refuses the commit if the authoritative round moved
+        /// (A ended, B started) while the command waited in the mailbox.
+        /// `None` is reserved for non-session callers with no observed round.
+        round_id: Option<uuid::Uuid>,
         /// Real Phira record id from the Played{id} command.
         record_id: i32,
         score: i32,
@@ -251,6 +256,9 @@ pub(crate) enum RoomActorCommand {
     AbortRound {
         room_id: String,
         user_id: i32,
+        /// Round incarnation the caller observed. A mismatch (round A ended,
+        /// round B started) refuses the abort so the new round is untouched.
+        round_id: Option<uuid::Uuid>,
         /// Absolute actor deadline. The handler refuses to insert
         /// into `aborted` when the deadline has already passed.
         deadline: std::time::Instant,

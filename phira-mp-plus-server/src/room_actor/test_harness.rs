@@ -331,18 +331,42 @@ impl RoomLifecycle for MockRoomLifecycle {
 
 /// Test-facing command surface for the real room command handler.
 pub enum TestRoomCommand {
-    SetReady { user_id: i32 },
-    CancelReady { user_id: i32 },
+    SetReady {
+        user_id: i32,
+    },
+    CancelReady {
+        user_id: i32,
+    },
     EnterReadyPhase,
     StartRoom,
     CancelStart,
-    HostStart { user_id: i32 },
-    SetTournament { tournament: bool },
-    SendChat { user: i32, content: String },
-    KickUser { target_id: i32 },
-    RemoveUser { user_id: i32 },
-    SetHost { target_id: Option<i32> },
-    AbortRound { user_id: i32 },
+    HostStart {
+        user_id: i32,
+    },
+    SetTournament {
+        tournament: bool,
+    },
+    SendChat {
+        user: i32,
+        content: String,
+    },
+    KickUser {
+        target_id: i32,
+    },
+    RemoveUser {
+        user_id: i32,
+    },
+    SetHost {
+        target_id: Option<i32>,
+    },
+    SubmitResult {
+        user_id: i32,
+        round_id: Option<Uuid>,
+    },
+    AbortRound {
+        user_id: i32,
+        round_id: Option<Uuid>,
+    },
     CheckAllReady,
 }
 
@@ -595,9 +619,29 @@ impl RoomHarness {
                 target_id,
                 reply: reply_sender(),
             },
-            TestRoomCommand::AbortRound { user_id } => RoomActorCommand::AbortRound {
+            TestRoomCommand::SubmitResult { user_id, round_id } => RoomActorCommand::SubmitResult {
                 room_id,
                 user_id,
+                round_id,
+                record_id: 0,
+                score: 1_000_000,
+                accuracy: 1.0,
+                perfect: 1,
+                good: 0,
+                bad: 0,
+                miss: 0,
+                max_combo: 1,
+                full_combo: true,
+                std: 0.0,
+                std_score: 0.0,
+                deadline,
+                origin,
+                reply: reply_sender(),
+            },
+            TestRoomCommand::AbortRound { user_id, round_id } => RoomActorCommand::AbortRound {
+                room_id,
+                user_id,
+                round_id,
                 deadline,
                 origin,
                 reply: reply_sender(),

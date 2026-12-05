@@ -245,8 +245,9 @@ pub(crate) fn server_state_query_inner(
                 let rows = s
                     .db_manager
                     .query_events(since, limit, kind, room_id, user_id)
-                    .await;
-                let _ = tx.send(Ok(serde_json::json!(rows)));
+                    .await
+                    .map(|rows| serde_json::json!(rows));
+                let _ = tx.send(rows);
             });
             rx.recv_timeout(runtime_state_query_timeout())
                 .unwrap_or(Err("persist.events timeout".to_string()))
@@ -257,8 +258,12 @@ pub(crate) fn server_state_query_inner(
             let (tx, rx) = std::sync::mpsc::channel();
             let s = Arc::clone(state);
             spawn_on_runtime(async move {
-                let rows = s.db_manager.query_room_snapshots(since, limit).await;
-                let _ = tx.send(Ok(serde_json::json!(rows)));
+                let rows = s
+                    .db_manager
+                    .query_room_snapshots(since, limit)
+                    .await
+                    .map(|rows| serde_json::json!(rows));
+                let _ = tx.send(rows);
             });
             rx.recv_timeout(runtime_state_query_timeout())
                 .unwrap_or(Err("persist.rooms timeout".to_string()))
@@ -277,8 +282,9 @@ pub(crate) fn server_state_query_inner(
                 let rows = s
                     .db_manager
                     .query_touch_batches(since, limit, round, player)
-                    .await;
-                let _ = tx.send(Ok(serde_json::json!(rows)));
+                    .await
+                    .map(|rows| serde_json::json!(rows));
+                let _ = tx.send(rows);
             });
             rx.recv_timeout(runtime_state_query_timeout())
                 .unwrap_or(Err("persist.touches timeout".to_string()))
@@ -297,8 +303,9 @@ pub(crate) fn server_state_query_inner(
                 let rows = s
                     .db_manager
                     .query_judge_batches(since, limit, round, player)
-                    .await;
-                let _ = tx.send(Ok(serde_json::json!(rows)));
+                    .await
+                    .map(|rows| serde_json::json!(rows));
+                let _ = tx.send(rows);
             });
             rx.recv_timeout(runtime_state_query_timeout())
                 .unwrap_or(Err("persist.judges timeout".to_string()))

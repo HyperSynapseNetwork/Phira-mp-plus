@@ -5,8 +5,10 @@
 use crate::db::DbManager;
 use serde_json::Value;
 use sqlx::Row;
-use tracing::warn;
 
+/// Read-path queries return `Err` on database failure. Callers must surface the
+/// error instead of presenting a failed query as an empty history, which would
+/// silently hide data loss from HTTP/CLI/OpenUDS/plugin consumers.
 impl DbManager {
     pub async fn query_events(
         &self,
@@ -15,7 +17,7 @@ impl DbManager {
         kind: Option<String>,
         room_id: Option<String>,
         user_id: Option<i32>,
-    ) -> Vec<Value> {
+    ) -> std::result::Result<Vec<Value>, String> {
         let Self::Pg(pool) = self;
         let limit = limit.clamp(1, 500);
         let mut query_text = String::from(
@@ -50,14 +52,12 @@ impl DbManager {
         }
         query = query.bind(limit);
 
-        let rows = match query.fetch_all(pool).await {
-            Ok(rows) => rows,
-            Err(error) => {
-                warn!(%error, query = "events", "read query failed; returning no rows");
-                return Vec::new();
-            }
-        };
-        rows.iter()
+        let rows = query
+            .fetch_all(pool)
+            .await
+            .map_err(|error| format!("query events: {error}"))?;
+        Ok(rows
+            .iter()
             .map(|row| {
                 serde_json::json!({
                     "sequence": row.try_get::<i64, _>("sequence").unwrap_or_default(),
@@ -70,10 +70,14 @@ impl DbManager {
                     "created_at": row.try_get::<i64, _>("created_at").unwrap_or_default(),
                 })
             })
-            .collect()
+            .collect())
     }
 
-    pub async fn query_room_snapshots(&self, since_sequence: i64, limit: i64) -> Vec<Value> {
+    pub async fn query_room_snapshots(
+        &self,
+        since_sequence: i64,
+        limit: i64,
+    ) -> std::result::Result<Vec<Value>, String> {
         let Self::Pg(pool) = self;
         let limit = limit.clamp(1, 500);
         let rows = sqlx::query(
@@ -84,11 +88,9 @@ impl DbManager {
         .bind(limit)
         .fetch_all(pool)
         .await
-        .unwrap_or_else(|error| {
-            warn!(%error, query = "room_snapshots", "read query failed; returning no rows");
-            Vec::new()
-        });
-        rows.iter()
+        .map_err(|error| format!("query room snapshots: {error}"))?;
+        Ok(rows
+            .iter()
             .map(|row| {
                 serde_json::json!({
                     "sequence": row.try_get::<i64, _>("sequence").unwrap_or_default(),
@@ -101,7 +103,7 @@ impl DbManager {
                     "updated_at": row.try_get::<i64, _>("updated_at").unwrap_or_default(),
                 })
             })
-            .collect()
+            .collect())
     }
 
     /// Get the latest room snapshot payload for a given room_id from
@@ -141,7 +143,7 @@ impl DbManager {
         limit: i64,
         round_uuid: Option<String>,
         player_id: Option<i32>,
-    ) -> Vec<Value> {
+    ) -> std::result::Result<Vec<Value>, String> {
         let Self::Pg(pool) = self;
         let limit = limit.clamp(1, 500);
         let mut q = String::from(
@@ -174,14 +176,11 @@ impl DbManager {
             query = query.bind(pid);
         }
         query = query.bind(limit);
-        let rows = match query.fetch_all(pool).await {
-            Ok(rows) => rows,
-            Err(error) => {
-                warn!(%error, query = "touch_batches", "read query failed; returning no rows");
-                return Vec::new();
-            }
-        };
-        rows.iter().map(|row| {
+        let rows = query
+            .fetch_all(pool)
+            .await
+            .map_err(|error| format!("query touch batches: {error}"))?;
+        Ok(rows.iter().map(|row| {
             serde_json::json!({
                 "sequence": row.try_get::<i64, _>("sequence").unwrap_or_default(),
                 "round_uuid": row.try_get::<String, _>("round_uuid").unwrap_or_default(),
@@ -194,7 +193,7 @@ impl DbManager {
                     .unwrap_or(Value::Null),
                 "created_at": row.try_get::<i64, _>("created_at").unwrap_or_default(),
             })
-        }).collect()
+        }).collect())
     }
 
     pub async fn query_judge_batches(
@@ -203,7 +202,7 @@ impl DbManager {
         limit: i64,
         round_uuid: Option<String>,
         player_id: Option<i32>,
-    ) -> Vec<Value> {
+    ) -> std::result::Result<Vec<Value>, String> {
         let Self::Pg(pool) = self;
         let limit = limit.clamp(1, 500);
         let mut q = String::from(
@@ -236,14 +235,11 @@ impl DbManager {
             query = query.bind(pid);
         }
         query = query.bind(limit);
-        let rows = match query.fetch_all(pool).await {
-            Ok(rows) => rows,
-            Err(error) => {
-                warn!(%error, query = "judge_batches", "read query failed; returning no rows");
-                return Vec::new();
-            }
-        };
-        rows.iter().map(|row| {
+        let rows = query
+            .fetch_all(pool)
+            .await
+            .map_err(|error| format!("query judge batches: {error}"))?;
+        Ok(rows.iter().map(|row| {
             serde_json::json!({
                 "sequence": row.try_get::<i64, _>("sequence").unwrap_or_default(),
                 "round_uuid": row.try_get::<String, _>("round_uuid").unwrap_or_default(),
@@ -256,6 +252,6 @@ impl DbManager {
                     .unwrap_or(Value::Null),
                 "created_at": row.try_get::<i64, _>("created_at").unwrap_or_default(),
             })
-        }).collect()
+        }).collect())
     }
 }

@@ -663,12 +663,20 @@ pub async fn join_room(
         if need_abort {
             // Route the abort through the actor mailbox (best-effort; the abort
             // of a stale game must not block the join or outlive its deadline).
+            // Pin it to the round the session observed so a round change during
+            // the mailbox wait cannot abort the new round.
+            let round_id = user
+                .server
+                .room_commands
+                .room_snapshot(&room.id.to_string())
+                .and_then(|snapshot| snapshot.round_id);
             user.server
                 .room_commands
                 .abort_round(
                     &user.server,
                     &room.id.to_string(),
                     user.id,
+                    round_id,
                     Some(deadline),
                     origin.to_room_origin(),
                 )
@@ -1378,6 +1386,16 @@ pub async fn played(
     origin: &CommandOrigin,
 ) -> Result<()> {
     let room = current_room(&user).await?;
+    // Capture the round incarnation when the Played command is handled, before
+    // the remote record fetch. This is the round the finishing client actually
+    // played. If the room cycles to the next round while the fetch/mailbox
+    // waits, the actor rejects the stale result instead of inserting it into
+    // the new round.
+    let round_id = user
+        .server
+        .room_commands
+        .room_snapshot(&room.id.to_string())
+        .and_then(|snapshot| snapshot.round_id);
     // Use live_config endpoint first, falling back to config file.
     let endpoint = resolve_phira_api_endpoint_for_room(&user.server, Some(&room)).await;
     // The remote record fetch is bounded by the command's remaining
@@ -1412,13 +1430,16 @@ pub async fn played(
     if crate::official_client_compat::timing::deadline_expired(deadline) {
         bail!("played timed out");
     }
-    // Route state mutation through RoomActor mailbox.
+    // Route state mutation through RoomActor mailbox. The result is pinned to
+    // the incarnation captured above so a round change during the fetch or
+    // mailbox wait cannot leak it into the next round.
     user.server
         .room_commands
         .submit_result(
             &user.server,
             &room.id.to_string(),
             user.id,
+            round_id,
             res.id,
             res.score,
             res.accuracy,
@@ -1440,12 +1461,18 @@ pub async fn played(
 
 pub async fn abort(user: Arc<User>, deadline: Instant, origin: &CommandOrigin) -> Result<()> {
     let room = current_room(&user).await?;
+    let round_id = user
+        .server
+        .room_commands
+        .room_snapshot(&room.id.to_string())
+        .and_then(|snapshot| snapshot.round_id);
     user.server
         .room_commands
         .abort_round(
             &user.server,
             &room.id.to_string(),
             user.id,
+            round_id,
             Some(deadline),
             origin.to_room_origin(),
         )

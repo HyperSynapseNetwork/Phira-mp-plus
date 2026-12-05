@@ -255,6 +255,32 @@ fn refuse_stale_origin() -> RoomCommandResult {
     err("stale session origin; command refused")
 }
 
+/// Decide whether a result/abort targets a round that is no longer current.
+/// `None` means the caller had no observed round (non-session callers) and is
+/// not checked. `Some(expected)` must match exactly; a round that ended
+/// (`None`) or a different active round is stale.
+fn round_incarnation_refusal(
+    expected: Option<uuid::Uuid>,
+    current: Option<uuid::Uuid>,
+) -> Option<RoomCommandResult> {
+    match expected {
+        Some(expected) if current != Some(expected) => Some(refuse_stale_round(expected, current)),
+        _ => None,
+    }
+}
+
+/// Refuse a result/abort that belongs to a round that is no longer current.
+/// This is the last line of defence against a late packet from round A being
+/// applied to round B after the room cycled through a fast start/end.
+fn refuse_stale_round(expected: uuid::Uuid, current: Option<uuid::Uuid>) -> RoomCommandResult {
+    warn!(
+        %expected,
+        ?current,
+        "room command targets a stale round; refusing to mutate the current round"
+    );
+    err("stale round; command targets a round that is no longer active")
+}
+
 /// Helper: broadcast a state change via `on_state_change`.
 async fn broadcast_state_change(
     lc: &dyn RoomLifecycle,
@@ -1948,6 +1974,7 @@ impl RoomCommandHandler {
             RoomActorCommand::SubmitResult {
                 room_id,
                 user_id,
+                round_id,
                 record_id,
                 score,
                 accuracy,
@@ -1963,6 +1990,14 @@ impl RoomCommandHandler {
                 origin,
                 ..
             } => {
+                // A result from an ended round must never leak into the next
+                // round's results/aborted set. Check before the deadline
+                // branch below (which inserts the user into `aborted`) mutates
+                // anything.
+                let current_round = ctx.expect_actor_state().state.round.round_id;
+                if let Some(refusal) = round_incarnation_refusal(*round_id, current_round) {
+                    return refusal;
+                }
                 // Never insert a result after the absolute actor deadline.
                 if crate::official_client_compat::timing::deadline_expired(*deadline) {
                     // 迟到的成绩被拒绝（返回 deadline 错误给客户端），但绝不能因此
@@ -2102,11 +2137,16 @@ impl RoomCommandHandler {
             RoomActorCommand::AbortRound {
                 room_id,
                 user_id,
+                round_id,
                 deadline,
                 origin,
                 ..
             } => {
                 let as_ = ctx.expect_actor_state();
+                let current_round = as_.state.round.round_id;
+                if let Some(refusal) = round_incarnation_refusal(*round_id, current_round) {
+                    return refusal;
+                }
                 // Never insert an abort after the absolute actor deadline.
                 if crate::official_client_compat::timing::deadline_expired(*deadline) {
                     return deadline_refused(*deadline);
