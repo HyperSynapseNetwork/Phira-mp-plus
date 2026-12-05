@@ -594,13 +594,11 @@ async fn default_retention_cleans_events_and_telemetry_but_keeps_core_tables() {
     .execute(pool)
     .await
     .expect("seed core user");
-    sqlx::query(
-        "INSERT INTO playtime (user_id, total_secs, session_start) VALUES (9001, 10, $1)",
-    )
-    .bind(expired)
-    .execute(pool)
-    .await
-    .expect("seed core playtime");
+    sqlx::query("INSERT INTO playtime (user_id, total_secs, session_start) VALUES (9001, 10, $1)")
+        .bind(expired)
+        .execute(pool)
+        .await
+        .expect("seed core playtime");
     sqlx::query(
         "INSERT INTO mp_rounds
              (round_uuid, room_id, chart_id, chart_name, started_at, created_at, updated_at)
@@ -642,12 +640,15 @@ async fn default_retention_cleans_events_and_telemetry_but_keeps_core_tables() {
         .fetch_one(pool)
         .await
         .expect("count core user");
-    assert_eq!(core_user, 1, "core user data must survive default retention");
+    assert_eq!(
+        core_user, 1,
+        "core user data must survive default retention"
+    );
     let core_playtime: i64 =
         sqlx::query_scalar("SELECT count(*) FROM playtime WHERE user_id = 9001")
             .fetch_one(pool)
-        .await
-        .expect("count core playtime");
+            .await
+            .expect("count core playtime");
     assert_eq!(core_playtime, 1, "playtime must survive default retention");
     let core_round: i64 =
         sqlx::query_scalar("SELECT count(*) FROM mp_rounds WHERE round_uuid = $1")

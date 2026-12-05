@@ -1051,9 +1051,7 @@ fn run_pg_restore(database_url: &str, dump_path: &Path) -> Result<(), String> {
                      Nothing was restored. {MANUAL_ROLLBACK_HINT}"
                 )
             } else {
-                format!(
-                    "cannot run pg_restore: {e}. Nothing was restored. {MANUAL_ROLLBACK_HINT}"
-                )
+                format!("cannot run pg_restore: {e}. Nothing was restored. {MANUAL_ROLLBACK_HINT}")
             }
         })?;
 
@@ -1081,8 +1079,12 @@ fn replace_with_file(source: &Path, target: &Path) -> Result<(), String> {
             target.display()
         )
     })?;
-    fs::create_dir_all(parent)
-        .map_err(|e| format!("cannot create restore directory '{}': {e}", parent.display()))?;
+    fs::create_dir_all(parent).map_err(|e| {
+        format!(
+            "cannot create restore directory '{}': {e}",
+            parent.display()
+        )
+    })?;
     let file_name = target
         .file_name()
         .and_then(|name| name.to_str())
@@ -1092,7 +1094,10 @@ fn replace_with_file(source: &Path, target: &Path) -> Result<(), String> {
                 target.display()
             )
         })?;
-    let temp = parent.join(format!(".{file_name}.pmp-restore-{}.tmp", std::process::id()));
+    let temp = parent.join(format!(
+        ".{file_name}.pmp-restore-{}.tmp",
+        std::process::id()
+    ));
 
     if let Err(e) = fs::copy(source, &temp) {
         let _ = fs::remove_file(&temp);
@@ -1111,7 +1116,11 @@ fn replace_with_file(source: &Path, target: &Path) -> Result<(), String> {
     }
     if let Err(e) = fs::rename(&temp, target) {
         let _ = fs::remove_file(&temp);
-        return Err(format!("cannot move '{temp}' to '{}': {e}", target.display()));
+        return Err(format!(
+            "cannot move '{}' to '{}': {e}",
+            temp.display(),
+            target.display()
+        ));
     }
     Ok(())
 }

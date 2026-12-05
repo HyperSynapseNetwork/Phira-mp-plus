@@ -906,7 +906,10 @@ fn backup_restore_fails_closed_when_pg_restore_is_missing() {
     });
     assert_failure(&output, "pg_restore not found");
     assert_failure(&output, "pg_restore --clean --if-exists");
-    assert!(!config.exists(), "no file may be restored without pg_restore");
+    assert!(
+        !config.exists(),
+        "no file may be restored without pg_restore"
+    );
     assert!(!data.exists());
 }
 

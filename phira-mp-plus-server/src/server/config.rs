@@ -498,7 +498,10 @@ pub struct PlusConfig {
     /// persistence/touch_judge/round_data retention_days 与 table_row_caps。
     /// 未显式配置时使用 DEC-08 默认值：`mp_events` 与运行遥测表保留 30 天，
     /// 核心数据永久保留。
-    #[serde(default = "default_table_retention", deserialize_with = "deserialize_table_retention")]
+    #[serde(
+        default = "default_table_retention",
+        deserialize_with = "deserialize_table_retention"
+    )]
     pub table_retention: std::collections::HashMap<String, TableRetention>,
     #[serde(default)]
     pub admin_phira_ids: Vec<i32>,
