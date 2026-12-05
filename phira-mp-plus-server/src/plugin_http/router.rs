@@ -7,6 +7,10 @@ pub type HttpHandler =
 
 struct RouteEntry {
     pattern: String,
+    /// Plugin that owns this route; `None` for host-registered routes.
+    plugin: Option<String>,
+    /// HTTP method restriction; `None` matches every method.
+    method: Option<Method>,
     handler: HttpHandler,
 }
 
@@ -16,28 +20,71 @@ pub struct DynamicRouter {
 }
 
 impl DynamicRouter {
+    /// Register an unowned, method-agnostic route.
     pub fn add(&mut self, pattern: &str, handler: HttpHandler) -> String {
+        self.add_with_meta(pattern, None, None, handler)
+    }
+
+    /// Register a route with ownership and method metadata.
+    ///
+    /// A route slot is identified by `(pattern, method)`, so the same path can
+    /// serve different methods. Re-registering a slot replaces its handler and
+    /// transfers ownership to the latest registrant.
+    pub fn add_with_meta(
+        &mut self,
+        pattern: &str,
+        plugin: Option<&str>,
+        method: Option<Method>,
+        handler: HttpHandler,
+    ) -> String {
         let pattern = normalize_route_path(pattern);
         if let Some(entry) = self
             .entries
             .iter_mut()
-            .find(|entry| entry.pattern == pattern)
+            .find(|entry| entry.pattern == pattern && entry.method == method)
         {
             entry.handler = handler;
+            entry.plugin = plugin.map(str::to_string);
         } else {
             self.entries.push(RouteEntry {
                 pattern: pattern.clone(),
+                plugin: plugin.map(str::to_string),
+                method,
                 handler,
             });
         }
         pattern
     }
 
-    pub fn resolve(&self, _method: &Method, uri: &Uri) -> Option<(HttpHandler, Vec<String>)> {
-        self.entries.iter().find_map(|entry| {
-            match_route(&entry.pattern, uri.path())
-                .map(|params| (Arc::clone(&entry.handler), params))
-        })
+    /// Resolve a request. Method-qualified routes win over method-agnostic
+    /// routes registered for the same pattern; a method-agnostic route matches
+    /// every method.
+    pub fn resolve(&self, method: &Method, uri: &Uri) -> Option<(HttpHandler, Vec<String>)> {
+        let path = uri.path();
+        self.entries
+            .iter()
+            .filter(|entry| entry.method.as_ref() == Some(method))
+            .find_map(|entry| {
+                match_route(&entry.pattern, path)
+                    .map(|params| (Arc::clone(&entry.handler), params))
+            })
+            .or_else(|| {
+                self.entries
+                    .iter()
+                    .filter(|entry| entry.method.is_none())
+                    .find_map(|entry| {
+                        match_route(&entry.pattern, path)
+                            .map(|params| (Arc::clone(&entry.handler), params))
+                    })
+            })
+    }
+
+    /// Remove every route owned by `plugin` and return how many were removed.
+    pub fn remove_plugin(&mut self, plugin: &str) -> usize {
+        let before = self.entries.len();
+        self.entries
+            .retain(|entry| entry.plugin.as_deref() != Some(plugin));
+        before - self.entries.len()
     }
 }
 
@@ -102,10 +149,21 @@ fn percent_decode(value: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{match_route, percent_decode, DynamicRouter};
+    use super::{match_route, percent_decode, DynamicRouter, HttpHandler};
     use axum::http::{Method, Uri};
-    use serde_json::json;
+    use serde_json::{json, Value};
     use std::sync::Arc;
+
+    fn tagged_handler(tag: &'static str) -> HttpHandler {
+        Arc::new(move |_, _| Ok(json!({"tag": tag})))
+    }
+
+    fn resolve_tag(router: &DynamicRouter, method: Method, path: &str) -> Option<Value> {
+        let uri: Uri = path.parse().unwrap();
+        router
+            .resolve(&method, &uri)
+            .map(|(handler, params)| handler(None, params).unwrap())
+    }
 
     #[test]
     fn route_params_are_percent_decoded() {
@@ -147,5 +205,149 @@ mod tests {
         let uri: Uri = "/api/hello".parse().unwrap();
         let (handler, params) = router.resolve(&Method::GET, &uri).unwrap();
         assert_eq!(handler(None, params).unwrap(), json!({"handler": 2}));
+    }
+
+    #[test]
+    fn method_restricted_route_only_matches_its_method() {
+        let mut router = DynamicRouter::default();
+        router.add_with_meta(
+            "/api/hello",
+            Some("plugin-a"),
+            Some(Method::GET),
+            tagged_handler("get"),
+        );
+
+        assert_eq!(
+            resolve_tag(&router, Method::GET, "/api/hello"),
+            Some(json!({"tag": "get"}))
+        );
+        assert_eq!(resolve_tag(&router, Method::POST, "/api/hello"), None);
+        assert_eq!(resolve_tag(&router, Method::DELETE, "/api/hello"), None);
+    }
+
+    #[test]
+    fn same_path_can_serve_different_methods() {
+        let mut router = DynamicRouter::default();
+        router.add_with_meta(
+            "/api/hello",
+            Some("plugin-a"),
+            Some(Method::GET),
+            tagged_handler("get"),
+        );
+        router.add_with_meta(
+            "/api/hello",
+            Some("plugin-a"),
+            Some(Method::POST),
+            tagged_handler("post"),
+        );
+
+        assert_eq!(
+            resolve_tag(&router, Method::GET, "/api/hello"),
+            Some(json!({"tag": "get"}))
+        );
+        assert_eq!(
+            resolve_tag(&router, Method::POST, "/api/hello"),
+            Some(json!({"tag": "post"}))
+        );
+        assert_eq!(resolve_tag(&router, Method::PUT, "/api/hello"), None);
+    }
+
+    #[test]
+    fn method_agnostic_route_matches_every_method() {
+        let mut router = DynamicRouter::default();
+        router.add_with_meta("/api/any", Some("plugin-a"), None, tagged_handler("any"));
+
+        for method in [Method::GET, Method::POST, Method::DELETE] {
+            assert_eq!(
+                resolve_tag(&router, method, "/api/any"),
+                Some(json!({"tag": "any"}))
+            );
+        }
+    }
+
+    #[test]
+    fn method_specific_route_wins_over_agnostic_route() {
+        let mut router = DynamicRouter::default();
+        router.add_with_meta("/api/x", Some("plugin-a"), None, tagged_handler("any"));
+        router.add_with_meta(
+            "/api/x",
+            Some("plugin-a"),
+            Some(Method::GET),
+            tagged_handler("get"),
+        );
+
+        assert_eq!(
+            resolve_tag(&router, Method::GET, "/api/x"),
+            Some(json!({"tag": "get"}))
+        );
+        assert_eq!(
+            resolve_tag(&router, Method::POST, "/api/x"),
+            Some(json!({"tag": "any"}))
+        );
+    }
+
+    #[test]
+    fn remove_plugin_drops_only_its_routes() {
+        let mut router = DynamicRouter::default();
+        router.add_with_meta(
+            "/api/shared",
+            Some("plugin-a"),
+            Some(Method::GET),
+            tagged_handler("a-get"),
+        );
+        router.add_with_meta(
+            "/api/shared",
+            Some("plugin-a"),
+            Some(Method::POST),
+            tagged_handler("a-post"),
+        );
+        router.add_with_meta(
+            "/api/shared",
+            Some("plugin-b"),
+            Some(Method::GET),
+            tagged_handler("b-get"),
+        );
+        router.add("/host-route", tagged_handler("host"));
+
+        // plugin-b re-registered the GET slot, so it owns that route now;
+        // only plugin-a's POST slot is revoked.
+        assert_eq!(router.remove_plugin("plugin-a"), 1);
+
+        assert_eq!(
+            resolve_tag(&router, Method::GET, "/api/shared"),
+            Some(json!({"tag": "b-get"}))
+        );
+        assert_eq!(resolve_tag(&router, Method::POST, "/api/shared"), None);
+        // Host and other-plugin routes survive.
+        assert_eq!(
+            resolve_tag(&router, Method::DELETE, "/host-route"),
+            Some(json!({"tag": "host"}))
+        );
+        // Removing an unknown plugin is a no-op.
+        assert_eq!(router.remove_plugin("plugin-a"), 0);
+        assert_eq!(router.remove_plugin("missing"), 0);
+    }
+
+    #[test]
+    fn re_registering_the_same_slot_transfers_ownership() {
+        let mut router = DynamicRouter::default();
+        router.add_with_meta(
+            "/api/x",
+            Some("plugin-a"),
+            Some(Method::GET),
+            tagged_handler("first"),
+        );
+        router.add_with_meta(
+            "/api/x",
+            Some("plugin-b"),
+            Some(Method::GET),
+            tagged_handler("second"),
+        );
+
+        assert_eq!(router.remove_plugin("plugin-a"), 0);
+        assert_eq!(
+            resolve_tag(&router, Method::GET, "/api/x"),
+            Some(json!({"tag": "second"}))
+        );
     }
 }

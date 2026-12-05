@@ -1133,6 +1133,17 @@ impl PluginManager {
             }
         }
 
+        // Revoke HTTP routes and SSE streams owned by the plugin so an
+        // unloaded plugin cannot keep serving traffic through the dynamic
+        // router. Registrations are attributed to the plugin's real identity
+        // when they are accepted, so this only touches its own endpoints.
+        {
+            let handle = self.http_handle.read().await.clone();
+            if let Some(handle) = handle {
+                handle.unregister_plugin(&plugin_name);
+            }
+        }
+
         info!(plugin = %plugin_name, stable_id = %stable_id,
             "plugin removed from registry; files and data retained. Use purge_plugin_data to delete them."
         );
