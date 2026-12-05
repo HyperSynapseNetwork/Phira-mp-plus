@@ -326,22 +326,30 @@ fn data_artifact_paths(
 }
 
 /// A path present in server_config.yml is an explicit operator decision and
-/// must exist; fall back to the built-in default only when it is unset.
+/// must exist, unless it is exactly the built-in default (the shipped config
+/// contains `plugins_dir: plugins`, which must stay fresh-install friendly).
 fn config_artifact(configured: Option<&str>, default: &str) -> backup::ArtifactPath {
     match configured {
+        Some(path) if path == default => {
+            backup::ArtifactPath::default_layout(PathBuf::from(default))
+        }
         Some(path) => backup::ArtifactPath::required(PathBuf::from(path)),
         None => backup::ArtifactPath::default_layout(PathBuf::from(default)),
     }
 }
 
 fn plugins_artifact(options: &Options, config: &backup::ConfigPaths) -> backup::ArtifactPath {
-    if let Some(path) = options.plugins_dir.as_deref() {
-        return backup::ArtifactPath::required(PathBuf::from(path));
+    let configured = options
+        .plugins_dir
+        .as_deref()
+        .or(config.plugins_dir.as_deref());
+    match configured {
+        Some(path) if path == backup::DEFAULT_PLUGINS_DIR => {
+            backup::ArtifactPath::default_layout(PathBuf::from(path))
+        }
+        Some(path) => backup::ArtifactPath::required(PathBuf::from(path)),
+        None => backup::ArtifactPath::default_layout(PathBuf::from(backup::DEFAULT_PLUGINS_DIR)),
     }
-    if let Some(path) = config.plugins_dir.as_deref() {
-        return backup::ArtifactPath::required(PathBuf::from(path));
-    }
-    backup::ArtifactPath::default_layout(PathBuf::from(backup::DEFAULT_PLUGINS_DIR))
 }
 
 fn resolve_database_url(config: &backup::ConfigPaths) -> Result<String, String> {

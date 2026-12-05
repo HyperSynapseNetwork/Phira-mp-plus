@@ -282,6 +282,15 @@ fn backup_create_succeeds_when_default_data_and_plugins_are_absent() {
     let fixture = Fixture::new("fresh-install");
     fs::remove_dir_all(&fixture.data).unwrap();
     fs::remove_dir_all(&fixture.plugins).unwrap();
+    // The shipped config names the default plugins/extensions locations
+    // explicitly; those defaults must still be fresh-install friendly.
+    fs::write(
+        &fixture.config,
+        format!(
+            "port: 12346\ndatabase_url: \"{CONFIG_DSN}\"\nplugins_dir: plugins\nextensions_file: data/extensions.json\n"
+        ),
+    )
+    .unwrap();
 
     let output = run({
         let mut command = fixture.command(&fixture.fake_bin);
