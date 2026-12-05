@@ -52,6 +52,17 @@ jobs:
           fi
           echo "tag=v$FULL_VERSION" >> "$GITHUB_OUTPUT"
           echo "version=$FULL_VERSION" >> "$GITHUB_OUTPUT"
+      - name: Require a fresh version
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          TAG="v${{ steps.tag.outputs.version }}"
+          if gh release view "$TAG" --repo "${GITHUB_REPOSITORY}" >/dev/null 2>&1; then
+            echo "::error::release $TAG already exists; bump the server version before releasing"
+            exit 1
+          fi
 
   quality-gate:
     needs: version

@@ -14,7 +14,7 @@
 ## 版本规则
 
 - 版本号在改动它的 PR 中显式修改，CI 校验源码、`Cargo.lock` 与 `versioning.json` 一致；合并后不再自动 +1 patch。
-- 发布前先合并版本变更，再创建 `v<server>` tag 或手动触发 Release。
+- 发布：运行 **Bump Version**（默认 `patch`，需要时选 `minor`/`major`），它会提交版本、打 `v<server>` tag 并触发 Release。
 - `server`：MAJOR 用于破坏性变更，MINOR 用于新功能，PATCH 用于兼容修复。
 - `plugin_sdk` / `server_api` / `wit_abi` 各自独立递增，不跟随 `server`。
 - `wire_protocol` 与 `db_schema` 只在协议或迁移发生变化时更新。
