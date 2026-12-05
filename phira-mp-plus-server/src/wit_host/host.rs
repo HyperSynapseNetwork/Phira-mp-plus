@@ -211,6 +211,16 @@ pub fn wit_json_value_to_serde(
     }
 }
 
+/// Read an optional HTTP method argument while rejecting non-string values.
+#[cfg(feature = "wit-bindgen")]
+fn optional_method_arg(value: Option<&serde_json::Value>) -> Result<Option<String>, String> {
+    match value {
+        None | Some(serde_json::Value::Null) => Ok(None),
+        Some(serde_json::Value::String(method)) => Ok(Some(method.clone())),
+        Some(_) => Err("http.register_route method must be a string".to_string()),
+    }
+}
+
 /// Normalize API arguments for plugin-scoped methods.
 ///
 /// Both route registration methods accept a plugin name in their arguments. The
@@ -225,19 +235,33 @@ pub(crate) fn normalize_plugin_scoped_api_args(
 ) -> Result<Vec<serde_json::Value>, String> {
     match method {
         "http.register_route" => {
-            let path = match args.first() {
+            let (path, method) = match args.first() {
                 Some(serde_json::Value::Object(config)) => {
-                    config.get("path").and_then(serde_json::Value::as_str)
+                    let path = config
+                        .get("path")
+                        .and_then(serde_json::Value::as_str)
+                        .ok_or_else(|| "path required".to_string())?;
+                    let method = optional_method_arg(config.get("method"))?;
+                    (path.to_string(), method)
                 }
-                Some(value) => value.as_str(),
-                None => None,
-            }
-            .ok_or_else(|| "path required".to_string())?;
+                Some(value) => {
+                    let path = value
+                        .as_str()
+                        .ok_or_else(|| "path required".to_string())?;
+                    let method = optional_method_arg(args.get(2))?;
+                    (path.to_string(), method)
+                }
+                None => return Err("path required".to_string()),
+            };
 
-            Ok(vec![
-                serde_json::Value::String(path.to_string()),
+            let mut normalized = vec![
+                serde_json::Value::String(path),
                 serde_json::Value::String(plugin_name.to_string()),
-            ])
+            ];
+            if let Some(method) = method {
+                normalized.push(serde_json::Value::String(method));
+            }
+            Ok(normalized)
         }
         "sse.register_stream" => {
             let config = args
@@ -298,6 +322,49 @@ mod normalize_tests {
 
         assert_eq!(args[0], json!("/api/x"));
         assert_eq!(args[1], json!("real-plugin"));
+    }
+
+    #[test]
+    fn http_registration_preserves_the_requested_method() {
+        let args = normalize_plugin_scoped_api_args(
+            "http.register_route",
+            "real-plugin",
+            vec![json!({
+                "path": "/api/x",
+                "method": "post",
+                "plugin": "someone-else",
+            })],
+        )
+        .expect("http registration args should normalize");
+
+        assert_eq!(args[0], json!("/api/x"));
+        assert_eq!(args[1], json!("real-plugin"));
+        assert_eq!(args[2], json!("post"));
+    }
+
+    #[test]
+    fn http_registration_keeps_legacy_array_method() {
+        let args = normalize_plugin_scoped_api_args(
+            "http.register_route",
+            "real-plugin",
+            vec![json!("/api/y"), json!("someone-else"), json!("GET")],
+        )
+        .expect("legacy array registration should normalize");
+
+        assert_eq!(
+            args,
+            vec![json!("/api/y"), json!("real-plugin"), json!("GET")]
+        );
+    }
+
+    #[test]
+    fn http_registration_rejects_non_string_method() {
+        assert!(normalize_plugin_scoped_api_args(
+            "http.register_route",
+            "p",
+            vec![json!({"path": "/api/x", "method": 42})],
+        )
+        .is_err());
     }
 
     #[test]
