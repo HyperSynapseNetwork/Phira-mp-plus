@@ -328,3 +328,55 @@ mod tests {
         assert!(PersistenceEvent::Shutdown.dead_letter_payload().is_none());
     }
 }
+
+impl PersistenceEvent {
+    /// Events produced by the in-process benchmark must never reach WAL/PG.
+    pub fn is_benchmark_artifact(&self) -> bool {
+        fn bench_room(room: &str) -> bool {
+            room.starts_with(crate::benchmark::BENCHMARK_ROOM_PREFIX)
+        }
+        match self {
+            Self::UserRoomHistory { user_id, .. }
+            | Self::UserOffline { user_id, .. }
+            | Self::UserDisconnect { user_id, .. }
+            | Self::UserAuthenticated { user_id, .. } => *user_id < 0,
+            Self::RoomSnapshot { room_id, .. }
+            | Self::RoundResult { room_id, .. }
+            | Self::RoundCompleted { room_id, .. } => bench_room(room_id),
+            Self::ServerEvent { payload, .. } => payload
+                .get("room_id")
+                .and_then(Value::as_str)
+                .is_some_and(bench_room),
+            Self::BenchmarkReport { .. } => true,
+            _ => false,
+        }
+    }
+}
+
+#[cfg(test)]
+mod benchmark_artifact_tests {
+    use super::PersistenceEvent;
+
+    #[test]
+    fn negative_users_and_benchmark_rooms_are_isolated() {
+        let user = PersistenceEvent::UserOffline {
+            user_id: -3,
+            server_instance_id: String::new(),
+            session_id: String::new(),
+            occurred_at: 0,
+        };
+        assert!(user.is_benchmark_artifact());
+        let room = PersistenceEvent::RoomSnapshot {
+            room_id: format!("{}1", crate::benchmark::BENCHMARK_ROOM_PREFIX),
+            payload: std::sync::Arc::new(serde_json::json!({})),
+        };
+        assert!(room.is_benchmark_artifact());
+        let real = PersistenceEvent::UserOffline {
+            user_id: 3,
+            server_instance_id: String::new(),
+            session_id: String::new(),
+            occurred_at: 0,
+        };
+        assert!(!real.is_benchmark_artifact());
+    }
+}

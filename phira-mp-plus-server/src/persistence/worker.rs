@@ -969,6 +969,9 @@ impl PersistenceWorker {
     }
 
     pub async fn enqueue(&self, event: PersistenceEvent) -> Result<AdmissionOutcome, PersistenceEvent> {
+        if event.is_benchmark_artifact() {
+            return Ok(AdmissionOutcome::Queued);
+        }
         let kind = event.kind();
         let summary = event.summary();
         let _send_guard = self.send_gate.lock().await;

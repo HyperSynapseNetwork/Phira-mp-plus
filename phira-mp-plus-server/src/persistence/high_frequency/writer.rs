@@ -167,6 +167,9 @@ impl HighFrequencyWriter {
     /// Returns `Ok(EnqueueOutcome::MainQueue)`, `Ok(EnqueueOutcome::OverflowQueue)`,
     /// `Ok(EnqueueOutcome::Dropped)`, or `Err(String)` when closed.
     pub async fn enqueue(&self, mut item: HighFrequencyItem) -> Result<EnqueueOutcome, String> {
+        if item.user_id < 0 {
+            return Ok(EnqueueOutcome::MainQueue);
+        }
         // Linearization point with shutdown: hold the admission gate so
         // shutdown cannot interleave between our closed check and the actual
         // admission.  Either this item is fully admitted before shutdown
