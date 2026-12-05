@@ -123,8 +123,10 @@ async fn main() -> Result<()> {
     let (cmd_tx, cmd_rx) = optional_channel(cli_enabled);
     let (out_tx, out_rx) = optional_channel(cli_enabled);
     let (log_tx, log_rx) = optional_channel(cli_enabled);
-    let _log_guard =
-        phira_mp_plus_server::logging::init(&args.log_file, log_tx, config.sentry_dsn.clone())?;
+    // The Sentry consent prompt/read runs before logging is initialised, so
+    // the prompt is plain stderr output and cannot pollute JSON logs.
+    let sentry_dsn = sentry_startup_dsn(config.sentry_dsn.as_deref());
+    let _log_guard = phira_mp_plus_server::logging::init(&args.log_file, log_tx, sentry_dsn)?;
     config_load.report(&args.config);
 
     // 日志保留清理：启动时清一次，之后每天清一次（`log_retention_days`，默认 7 天；
@@ -179,7 +181,8 @@ async fn main() -> Result<()> {
     );
 
     // Sentry is initialised inside `logging::init` so its tracing layer is
-    // registered before the subscriber is built (SENTRY_DSN overrides config).
+    // registered before the subscriber is built. `sentry_startup_dsn` above
+    // has already applied the debug-build/DSN/consent/TTY gates.
 
     let server = match PlusServer::new(config).await {
         Ok(server) => server,
@@ -810,6 +813,89 @@ impl ConfigLoad {
         match self {
             Self::Loaded => info!(path, "configuration loaded"),
             Self::Missing => info!(path, "configuration file not found; using defaults"),
+        }
+    }
+}
+
+/// Resolve the Sentry DSN for this start.
+///
+/// Debug builds only: apply the DSN/consent/TTY gates, ask once when the
+/// operator is interactive and undecided, and return `Some(dsn)` only after
+/// explicit consent. Release builds compile the `None` stub below and never
+/// read the consent file or initialise Sentry.
+#[cfg(all(debug_assertions, feature = "sentry"))]
+fn sentry_startup_dsn(config_dsn: Option<&str>) -> Option<String> {
+    use phira_mp_plus_server::sentry_consent::{
+        consent_path, read_consent, resolve_dsn, startup_decision, write_consent, SentryConsent,
+        SentryStartupDecision,
+    };
+    use std::io::{self, IsTerminal};
+
+    let env_dsn = std::env::var("SENTRY_DSN").ok();
+    let dsn = resolve_dsn(config_dsn, env_dsn.as_deref())?;
+    let interactive_tty = io::stdin().is_terminal() && io::stdout().is_terminal();
+    // `RUST_LOG_FORMAT=json` is today's machine-readable mode; accepting a
+    // literal `--json` argument keeps this guard forward-compatible.
+    let json_mode = std::env::var("RUST_LOG_FORMAT")
+        .map(|value| value.trim().eq_ignore_ascii_case("json"))
+        .unwrap_or(false)
+        || std::env::args().any(|arg| arg == "--json");
+
+    if !interactive_tty || json_mode {
+        // Non-interactive/JSON starts never prompt, never read the consent
+        // file, and never initialise/report through Sentry.
+        return None;
+    }
+
+    let path = consent_path(Path::new("data"));
+    let mut consent = read_consent(&path);
+    if consent == SentryConsent::Undecided {
+        consent = prompt_for_sentry_consent();
+        if consent == SentryConsent::Undecided {
+            // EOF or no answer: stay undecided and send nothing.
+            return None;
+        }
+        if let Err(error) = write_consent(&path, consent) {
+            eprintln!("无法保存 Sentry 同意状态（{error}）；本次不上报错误信息。");
+            return None;
+        }
+    }
+
+    match startup_decision(true, true, consent, interactive_tty, json_mode) {
+        SentryStartupDecision::Enabled => Some(dsn),
+        // The undecided case was resolved above; fail closed on any unexpected
+        // state (for example another instance rewriting the file concurrently).
+        SentryStartupDecision::Prompt | SentryStartupDecision::Disabled => None,
+    }
+}
+
+#[cfg(not(all(debug_assertions, feature = "sentry")))]
+fn sentry_startup_dsn(_config_dsn: Option<&str>) -> Option<String> {
+    // Release builds (and debug builds without the `sentry` feature) must not
+    // read or write the consent file, prompt, or initialise Sentry.
+    None
+}
+
+/// Ask the operator once at startup. Only compiled into debug builds that
+/// include the `sentry` feature.
+#[cfg(all(debug_assertions, feature = "sentry"))]
+fn prompt_for_sentry_consent() -> phira_mp_plus_server::sentry_consent::SentryConsent {
+    use phira_mp_plus_server::sentry_consent::{SentryConsent, SENTRY_CONSENT_PROMPT};
+    use std::io::{self, Write};
+
+    eprintln!();
+    eprintln!("{SENTRY_CONSENT_PROMPT}");
+    loop {
+        eprint!("请回答 yes 或 no: ");
+        let _ = io::stderr().flush();
+        let mut answer = String::new();
+        match io::stdin().read_line(&mut answer) {
+            Ok(0) | Err(_) => return SentryConsent::Undecided,
+            Ok(_) => match answer.trim().to_ascii_lowercase().as_str() {
+                "yes" | "y" => return SentryConsent::Granted,
+                "no" | "n" => return SentryConsent::Denied,
+                _ => eprintln!("请输入 yes 或 no。"),
+            },
         }
     }
 }
