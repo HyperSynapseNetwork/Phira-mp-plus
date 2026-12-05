@@ -837,6 +837,14 @@ pub(super) async fn force_start_playing(
     if !matches!(state.lifecycle, InternalRoomState::WaitForReady { .. }) {
         return;
     }
+    // An empty player set makes the ready set vacuously complete. The normal
+    // all-ready path already refuses this; the countdown force-start must use
+    // the same rule so a monitor-only room can never open a round.
+    if lc.users().await.is_empty() {
+        debug!(room = %lc.room().id, "refusing force start: no players in room");
+        state.ready_countdown_started_at = None;
+        return;
+    }
     // 强制开赛推进 lifecycle，递增序号保证其广播的 ChangeState
     // 不会被认证 cutover 误删。
     let _seq = bump_room_seq(lc, &mut *state).await;
