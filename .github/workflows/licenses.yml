@@ -32,18 +32,17 @@ jobs:
       - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2
         with:
           tool: cargo-about
-      - name: Regenerate license bundles
+      - name: Regenerate third-party licenses
         run: |
-          cargo about generate about.hbs --output-file THIRDPARTY_LICENSES
-          cargo about generate notice.hbs --output-file NOTICE
+          cargo about generate notice.hbs --output-file THIRDPARTY_LICENSES
       - name: Commit if changed
         run: |
-          if git diff --quiet -- THIRDPARTY_LICENSES NOTICE; then
-            echo "license bundles are up to date"
+          if git diff --quiet -- THIRDPARTY_LICENSES; then
+            echo "third-party license list is up to date"
             exit 0
           fi
           git config user.name "github-actions"
           git config user.email "actions@github.com"
-          git add THIRDPARTY_LICENSES NOTICE
+          git add THIRDPARTY_LICENSES
           git commit -m "chore: regenerate third-party licenses [skip ci]"
           git push
