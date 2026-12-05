@@ -1,14 +1,15 @@
 //! Standalone admin tool for Phira-mp+ server operations.
 //!
-//! Provides backup and restore functionality that was previously embedded
-//! in the server runtime's interactive CLI. Keeping it in a separate binary
-//! removes backup code from the server hot path.
+//! Provides backup and restore planning that was previously embedded in the
+//! server runtime's interactive CLI. Keeping it in a separate binary removes
+//! backup code from the server hot path.
 //!
 //! Usage:
-//!   pmp-admin backup create [output_dir]
-//!   pmp-admin backup verify <path>
+//!   pmp-admin backup create [OUTPUT_DIR] [--config PATH] [--data-dir DIR] [--plugins-dir DIR]
+//!   pmp-admin backup verify <BACKUP_DIR>
+//!   pmp-admin restore --dry-run <BACKUP_DIR> [--config PATH] [--data-dir DIR] [--plugins-dir DIR]
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// Include the shared backup module from src/backup.rs.
 ///
@@ -18,90 +19,328 @@ use std::path::Path;
 #[path = "../backup.rs"]
 mod backup;
 
+const USAGE: &str = "\
+Usage:
+  pmp-admin backup create [OUTPUT_DIR] [--config PATH] [--data-dir DIR] [--plugins-dir DIR]
+  pmp-admin backup verify <BACKUP_DIR>
+  pmp-admin restore --dry-run <BACKUP_DIR> [--config PATH] [--data-dir DIR] [--plugins-dir DIR]
+
+Backup:
+  create copies the config, WAL, dead-letter journal, extension data, plugins
+  and a PostgreSQL logical dump into a timestamped directory and writes a
+  SHA-256 manifest. Every required artifact must exist or the backup fails.
+
+  verify checks every manifest entry, ensures no file is left unlisted, and
+  requires a non-empty postgres.dump.
+
+  restore currently supports --dry-run only: it lists the files that would be
+  restored and any existing targets that would be overwritten, without writing.
+
+Options:
+  --config PATH       server_config.yml to back up / default config detection
+  --data-dir DIR      directory containing WAL/DLQ/extensions (default: data)
+  --plugins-dir DIR   plugins directory (default: plugins)
+  --dry-run           restore only: print the plan without writing
+  -h, --help          show this help";
+
 fn main() {
-    let args: Vec<String> = std::env::args().collect();
-
-    if args.len() < 2 {
-        eprintln!("Usage:");
-        eprintln!("  pmp-admin backup create [output_dir]");
-        eprintln!("  pmp-admin backup verify <path>");
-        eprintln!();
-        eprintln!("Examples:");
-        eprintln!("  pmp-admin backup create");
-        eprintln!("  pmp-admin backup create /tmp/my-backups");
-        eprintln!("  pmp-admin backup verify /tmp/my-backups/pmp-backup-1715000000");
+    if let Err(error) = run(std::env::args().skip(1).collect()) {
+        eprintln!("Error: {error}");
         std::process::exit(1);
-    }
-
-    match args[1].as_str() {
-        "backup" => {
-            if args.len() < 3 {
-                eprintln!("Usage: pmp-admin backup create [output_dir]");
-                eprintln!("       pmp-admin backup verify <path>");
-                std::process::exit(1);
-            }
-            match args[2].as_str() {
-                "create" => {
-                    let output_dir = args.get(3).map(|s| s.as_str()).unwrap_or(".");
-                    let config_path = default_config_path();
-                    match backup::create_backup(&config_path, output_dir) {
-                        Ok(path) => {
-                            println!("Backup created: {path}");
-                        }
-                        Err(e) => {
-                            eprintln!("Backup failed: {e}");
-                            std::process::exit(1);
-                        }
-                    }
-                }
-                "verify" => {
-                    if args.len() < 4 {
-                        eprintln!("Usage: pmp-admin backup verify <path>");
-                        std::process::exit(1);
-                    }
-                    let path = &args[3];
-                    match backup::verify_backup(path) {
-                        Ok(report) => {
-                            println!(
-                                "Backup valid: {} files, {} bytes, {} manifest entries",
-                                report.file_count, report.total_size, report.manifest_entries,
-                            );
-                        }
-                        Err(e) => {
-                            eprintln!("Verification failed: {e}");
-                            std::process::exit(1);
-                        }
-                    }
-                }
-                other => {
-                    eprintln!("Unknown backup subcommand: {other}");
-                    eprintln!("Usage: pmp-admin backup create [output_dir]");
-                    eprintln!("       pmp-admin backup verify <path>");
-                    std::process::exit(1);
-                }
-            }
-        }
-        other => {
-            eprintln!("Unknown command: {other}");
-            eprintln!("Usage:");
-            eprintln!("  pmp-admin backup create [output_dir]");
-            eprintln!("  pmp-admin backup verify <path>");
-            std::process::exit(1);
-        }
     }
 }
 
-/// Find the server configuration file to include in backups.
-///
-/// Checks the default path used by the server; if not found, returns the
-/// path anyway so `create_backup` can report a clearer error.
-fn default_config_path() -> String {
-    let candidates = ["server_config.yml", "../server_config.yml"];
-    for c in &candidates {
-        if Path::new(c).exists() {
-            return c.to_string();
+fn run(args: Vec<String>) -> Result<(), String> {
+    let Some(command) = args.first() else {
+        eprintln!("{USAGE}");
+        return Err("missing command".to_string());
+    };
+    match command.as_str() {
+        "-h" | "--help" | "help" => {
+            println!("{USAGE}");
+            Ok(())
+        }
+        "backup" => run_backup(&args[1..]),
+        "restore" => run_restore(&args[1..]),
+        other => Err(format!("unknown command: {other}\n\n{USAGE}")),
+    }
+}
+
+#[derive(Debug, Default)]
+struct Options {
+    config: Option<String>,
+    data_dir: Option<String>,
+    plugins_dir: Option<String>,
+    dry_run: bool,
+    positionals: Vec<String>,
+}
+
+fn parse_options(args: &[String]) -> Result<Options, String> {
+    let mut options = Options::default();
+    let mut index = 0;
+    while index < args.len() {
+        match args[index].as_str() {
+            "--config" => {
+                options.config = Some(option_value(args, index, "--config")?);
+                index += 2;
+            }
+            "--data-dir" => {
+                options.data_dir = Some(option_value(args, index, "--data-dir")?);
+                index += 2;
+            }
+            "--plugins-dir" => {
+                options.plugins_dir = Some(option_value(args, index, "--plugins-dir")?);
+                index += 2;
+            }
+            "--dry-run" => {
+                options.dry_run = true;
+                index += 1;
+            }
+            "-h" | "--help" => {
+                println!("{USAGE}");
+                std::process::exit(0);
+            }
+            value if value.starts_with('-') => {
+                return Err(format!("unknown option: {value}\n\n{USAGE}"));
+            }
+            value => {
+                options.positionals.push(value.to_string());
+                index += 1;
+            }
         }
     }
-    // Return the most likely default; `create_backup` handles missing gracefully.
-    "server_config.yml".to_string()
+    Ok(options)
+}
+
+fn option_value(args: &[String], index: usize, option: &str) -> Result<String, String> {
+    args.get(index + 1)
+        .cloned()
+        .ok_or_else(|| format!("missing value for {option}"))
+}
+
+fn run_backup(args: &[String]) -> Result<(), String> {
+    let Some(subcommand) = args.first() else {
+        return Err(format!("missing backup subcommand\n\n{USAGE}"));
+    };
+    match subcommand.as_str() {
+        "create" => backup_create(&args[1..]),
+        "verify" => backup_verify(&args[1..]),
+        other => Err(format!("unknown backup subcommand: {other}\n\n{USAGE}")),
+    }
+}
+
+fn backup_create(args: &[String]) -> Result<(), String> {
+    let options = parse_options(args)?;
+    if options.positionals.len() > 1 {
+        return Err(format!("backup create accepts at most one output directory\n\n{USAGE}"));
+    }
+    let output_dir = options.positionals.first().cloned().unwrap_or_else(|| ".".to_string());
+
+    let config_path = resolve_config_path(options.config.as_deref())?;
+    let config = backup::read_config_file(&config_path)?;
+    let database_url = resolve_database_url(&config)?;
+
+    let (wal_path, dead_letter_path, extensions_path) = data_artifact_paths(&options, &config);
+    let plugins_dir = options
+        .plugins_dir
+        .map(PathBuf::from)
+        .or_else(|| config.plugins_dir.as_deref().map(PathBuf::from))
+        .unwrap_or_else(|| PathBuf::from(backup::DEFAULT_PLUGINS_DIR));
+
+    let report = backup::create_backup(&backup::BackupOptions {
+        config_path,
+        wal_path,
+        dead_letter_path,
+        extensions_path,
+        plugins_dir,
+        output_dir: PathBuf::from(output_dir),
+        database_url,
+    })?;
+
+    println!("Backup created: {}", report.backup_dir.display());
+    println!("  files: {} ({} bytes)", report.file_count, report.total_size);
+    println!("  database dump: {}", backup::POSTGRES_DUMP_FILE);
+    Ok(())
+}
+
+fn backup_verify(args: &[String]) -> Result<(), String> {
+    let options = parse_options(args)?;
+    if options.config.is_some()
+        || options.data_dir.is_some()
+        || options.plugins_dir.is_some()
+        || options.dry_run
+    {
+        return Err(format!("backup verify does not accept create/restore options\n\n{USAGE}"));
+    }
+    let [path] = options.positionals.as_slice() else {
+        return Err("usage: pmp-admin backup verify <BACKUP_DIR>".to_string());
+    };
+    let report = backup::verify_backup(path)?;
+    println!(
+        "Backup valid: {} files, {} bytes, {} manifest entries",
+        report.file_count, report.total_size, report.manifest_entries,
+    );
+    Ok(())
+}
+
+fn run_restore(args: &[String]) -> Result<(), String> {
+    let options = parse_options(args)?;
+    if !options.dry_run {
+        return Err("restore currently supports --dry-run only; no files were written".to_string());
+    }
+    let [path] = options.positionals.as_slice() else {
+        return Err(
+            "usage: pmp-admin restore --dry-run <BACKUP_DIR> [--config PATH] [--data-dir DIR] [--plugins-dir DIR]"
+                .to_string(),
+        );
+    };
+    let targets = backup::RestoreTargets {
+        config_path: PathBuf::from(
+            options
+                .config
+                .unwrap_or_else(|| backup::CONFIG_FILE.to_string()),
+        ),
+        data_dir: PathBuf::from(
+            options
+                .data_dir
+                .unwrap_or_else(|| backup::DATA_SUBDIR.to_string()),
+        ),
+        plugins_dir: PathBuf::from(
+            options
+                .plugins_dir
+                .unwrap_or_else(|| backup::PLUGINS_SUBDIR.to_string()),
+        ),
+    };
+    let plan = backup::plan_restore(path, &targets)?;
+    print_restore_plan(&plan);
+    Ok(())
+}
+
+fn print_restore_plan(plan: &backup::RestorePlan) {
+    println!("Restore plan (dry run) for {}", plan.backup_dir.display());
+    println!(
+        "  manifest: {} files verified, {} bytes",
+        plan.report.file_count, plan.report.total_size
+    );
+    for entry in &plan.entries {
+        match (entry.action, &entry.target) {
+            (backup::RestoreAction::Create, Some(target)) => {
+                println!("  [create] {} -> {}", entry.source, target.display());
+            }
+            (backup::RestoreAction::Overwrite, Some(target)) => {
+                println!("  [overwrite] {} -> {}", entry.source, target.display());
+            }
+            (backup::RestoreAction::Manual, _) => {
+                println!(
+                    "  [manual] {} -> restore with pg_restore against the configured database",
+                    entry.source
+                );
+            }
+            (backup::RestoreAction::Metadata, _) => {
+                println!("  [metadata] {} (informational, not restored)", entry.source);
+            }
+            (_, None) => {
+                println!("  [skip] {}", entry.source);
+            }
+        }
+    }
+    println!("  conflicts: {} existing target(s) would be overwritten", plan.conflicts.len());
+    println!("dry run: no files written");
+}
+
+fn resolve_config_path(explicit: Option<&str>) -> Result<PathBuf, String> {
+    if let Some(path) = explicit {
+        let path = PathBuf::from(path);
+        if !path.is_file() {
+            return Err(format!(
+                "config file not found: {} (pass an existing --config PATH)",
+                path.display()
+            ));
+        }
+        return Ok(path);
+    }
+    for candidate in ["server_config.yml", "../server_config.yml"] {
+        let path = Path::new(candidate);
+        if path.is_file() {
+            return Ok(path.to_path_buf());
+        }
+    }
+    Err(
+        "server config not found in the current directory or its parent; pass --config PATH"
+            .to_string(),
+    )
+}
+
+fn data_artifact_paths(
+    options: &Options,
+    config: &backup::ConfigPaths,
+) -> (PathBuf, PathBuf, PathBuf) {
+    if let Some(data_dir) = &options.data_dir {
+        let data_dir = PathBuf::from(data_dir);
+        return (
+            data_dir.join(backup::WAL_FILE_NAME),
+            data_dir.join(backup::DEAD_LETTER_FILE_NAME),
+            data_dir.join(backup::EXTENSIONS_FILE_NAME),
+        );
+    }
+    let wal = config
+        .wal_path
+        .as_deref()
+        .unwrap_or(backup::DEFAULT_WAL_PATH);
+    let dead_letter = config
+        .dead_letter_path
+        .as_deref()
+        .unwrap_or(backup::DEFAULT_DEAD_LETTER_PATH);
+    let extensions = config
+        .extensions_path
+        .as_deref()
+        .unwrap_or(backup::DEFAULT_EXTENSIONS_PATH);
+    (
+        PathBuf::from(wal),
+        PathBuf::from(dead_letter),
+        PathBuf::from(extensions),
+    )
+}
+
+fn resolve_database_url(config: &backup::ConfigPaths) -> Result<String, String> {
+    let candidate = database_url_from_env()?.or_else(|| {
+        config
+            .database_url
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(str::to_string)
+    });
+    let Some(database_url) = candidate else {
+        return Err(
+            "database URL is required for the PostgreSQL dump; set database_url in the config, PM_DATABASE_URL, or PM_DATABASE_URL_FILE"
+                .to_string(),
+        );
+    };
+    let database_url = database_url.trim();
+    if !database_url.starts_with("postgres://") && !database_url.starts_with("postgresql://") {
+        return Err("database URL must start with postgres:// or postgresql://".to_string());
+    }
+    Ok(database_url.to_string())
+}
+
+fn database_url_from_env() -> Result<Option<String>, String> {
+    if let Ok(value) = std::env::var("PM_DATABASE_URL") {
+        let value = value.trim();
+        if !value.is_empty() {
+            return Ok(Some(value.to_string()));
+        }
+    }
+    if let Ok(path) = std::env::var("PM_DATABASE_URL_FILE") {
+        let path = path.trim();
+        if !path.is_empty() {
+            let contents = std::fs::read_to_string(path)
+                .map_err(|e| format!("cannot read PM_DATABASE_URL_FILE '{path}': {e}"))?;
+            let contents = contents.trim();
+            if !contents.is_empty() {
+                return Ok(Some(contents.to_string()));
+            }
+        }
+    }
+    Ok(None)
 }

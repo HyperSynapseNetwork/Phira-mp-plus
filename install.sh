@@ -37,6 +37,7 @@ COMMAND=""
 VERSION=""
 BASE_URL=$DEFAULT_BASE_URL
 LOCAL_BINARY=""
+LOCAL_ADMIN=""
 PUBKEY=""
 JSON=0
 YES=0
@@ -61,6 +62,7 @@ TMP_DIR=""
 UPDATED=0
 INSTALLED_VERSION=""
 NO_FINAL_JSON=0
+STAGED_ADMIN=""
 
 # ── output ──────────────────────────────────────────────────────────────
 json_escape() {
@@ -150,6 +152,7 @@ usage() {
   --version vX.Y.Z        精确版本；默认取 GitHub 最新 Release。
   --base-url URL          Release 下载基址（默认官方 GitHub Releases）。
   --local-binary PATH     离线安装/升级（跳过下载）。
+  --local-admin PATH      离线安装 pmp-admin（省略时尝试 local-binary 同目录）。
   --pubkey PATH           SHA256SUMS.sig（minisign）公钥。
   --allow-unsigned        无签名且无 provenance 时仍接受仅 checksum（默认拒绝）。
 
@@ -187,7 +190,7 @@ usage() {
   --skip-db-check         跳过 PostgreSQL 连通探测（离线安装）。
   --allow-downgrade       允许 upgrade 安装更旧版本。
   --purge                 uninstall 时同时删除 data/config/backups。
-  --self-test             离线自检（CI 使用）。
+  --self-test             离线自检（CI 使用，含 pmp-admin 可执行断言）。
   -h, --help              显示本帮助。
 
 退出码: 0 成功, 2 用法, 3 环境, 4 下载/校验, 5 数据库, 6 配置,
@@ -246,6 +249,15 @@ asset_name() {
     x86_64) printf 'phira-mp-plus-server-linux-musl' ;;
     aarch64) printf 'phira-mp-plus-server-linux-arm64-musl' ;;
     *) fail 3 "no release asset for $arch" ;;
+  esac
+}
+
+admin_asset_name() {
+  arch=$1
+  case $arch in
+    x86_64) printf 'pmp-admin-linux-musl' ;;
+    aarch64) printf 'pmp-admin-linux-arm64-musl' ;;
+    *) fail 3 "no pmp-admin release asset for $arch" ;;
   esac
 }
 
@@ -485,14 +497,18 @@ verify_artifact() {
 download_release() {
   arch=$(detect_arch)
   asset=$(asset_name "$arch")
+  admin_asset=$(admin_asset_name "$arch")
   TMP_DIR=$(mktemp -d "${TMPDIR:-/tmp}/pmp-install.XXXXXX")
   trap 'cleanup_tmp' EXIT INT TERM HUP
-  say "downloading ${VERSION} (${asset})…"
+  say "downloading ${VERSION} (${asset} + ${admin_asset})…"
   fetch "${BASE_URL}/${VERSION}/${asset}" "${TMP_DIR}/server"
   fetch "${BASE_URL}/${VERSION}/SHA256SUMS" "${TMP_DIR}/SHA256SUMS"
   verify_artifact "${TMP_DIR}/server" "${TMP_DIR}/SHA256SUMS" "$asset"
-  chmod 0755 "${TMP_DIR}/server"
+  fetch "${BASE_URL}/${VERSION}/${admin_asset}" "${TMP_DIR}/pmp-admin"
+  verify_artifact "${TMP_DIR}/pmp-admin" "${TMP_DIR}/SHA256SUMS" "$admin_asset"
+  chmod 0755 "${TMP_DIR}/server" "${TMP_DIR}/pmp-admin"
   STAGED_BINARY="${TMP_DIR}/server"
+  STAGED_ADMIN="${TMP_DIR}/pmp-admin"
 }
 
 cleanup_tmp() {
@@ -622,6 +638,34 @@ install_binary() {
   chmod 0644 "${PREFIX}/VERSION"
 }
 
+install_admin_binary() {
+  [ -n "$STAGED_ADMIN" ] || return 0
+  staged="${PREFIX}/.pmp-admin.$$"
+  cp "$STAGED_ADMIN" "$staged" || fail 7 "cannot stage pmp-admin"
+  chmod 0755 "$staged" || { rm -f "$staged"; fail 7 "cannot chmod staged pmp-admin"; }
+  sync 2>/dev/null || true
+  if ! mv -f "$staged" "${PREFIX}/pmp-admin"; then
+    rm -f "$staged"
+    fail 7 "cannot install pmp-admin"
+  fi
+}
+
+stage_local_admin() {
+  if [ -n "$LOCAL_ADMIN" ]; then
+    [ -x "$LOCAL_ADMIN" ] || fail 4 "local pmp-admin binary is not executable: $LOCAL_ADMIN"
+    STAGED_ADMIN=$LOCAL_ADMIN
+    return 0
+  fi
+  if [ -n "$LOCAL_BINARY" ]; then
+    candidate="$(dirname "$LOCAL_BINARY")/pmp-admin"
+    if [ -x "$candidate" ]; then
+      STAGED_ADMIN=$candidate
+      return 0
+    fi
+  fi
+  warn "pmp-admin not provided (--local-admin PATH); keeping any existing admin tool"
+}
+
 write_service() {
   unit="/etc/systemd/system/${SERVICE_NAME}.service"
   tmp_unit=$(mktemp "${TMPDIR:-/tmp}/pmp-unit.XXXXXX") || fail 7 "mktemp for unit failed"
@@ -698,6 +742,7 @@ cmd_install() {
     [ -x "$LOCAL_BINARY" ] || fail 4 "local binary is not executable: $LOCAL_BINARY"
     STAGED_BINARY=$LOCAL_BINARY
     VERSION=${VERSION:-vlocal}
+    stage_local_admin
   else
     resolve_version
     # Download/verify before touching users or directories: a failed network
@@ -707,6 +752,7 @@ cmd_install() {
   ensure_user
   ensure_dirs
   install_binary "$STAGED_BINARY"
+  install_admin_binary
   write_config "${ETC_DIR}/server_config.yml"
   if [ "$NO_SERVICE" -eq 0 ] && [ "$INIT" = "systemd" ]; then
     write_service
@@ -745,6 +791,7 @@ cmd_upgrade() {
   if [ -n "$LOCAL_BINARY" ]; then
     [ -x "$LOCAL_BINARY" ] || fail 4 "local binary is not executable: $LOCAL_BINARY"
     STAGED_BINARY=$LOCAL_BINARY
+    stage_local_admin
   else
     download_release
   fi
@@ -767,6 +814,7 @@ cmd_upgrade() {
 
   stop_service
   install_binary "$STAGED_BINARY"
+  install_admin_binary
   write_config "${ETC_DIR}/server_config.yml"
   if ! start_service; then
     stop_service
@@ -841,8 +889,8 @@ cmd_uninstall() {
     rm -f "/etc/systemd/system/${SERVICE_NAME}.service"
     systemctl daemon-reload >/dev/null 2>&1 || true
   fi
-  rm -f "${PREFIX}/phira-mp-plus-server" "${PREFIX}/phira-mp-plus-server.bak" "${PREFIX}/VERSION" "${PREFIX}/VERSION.bak"
-  say "removed binary and service unit (data/config kept)"
+  rm -f "${PREFIX}/phira-mp-plus-server" "${PREFIX}/phira-mp-plus-server.bak" "${PREFIX}/pmp-admin" "${PREFIX}/VERSION" "${PREFIX}/VERSION.bak"
+  say "removed binaries and service unit (data/config kept)"
   if [ "$PURGE" -eq 1 ]; then
     rm -rf "$DATA_DIR" "$ETC_DIR" "$LOG_DIR" "$BACKUP_DIR"
     say "purged data, config, logs and backups"
@@ -855,6 +903,11 @@ cmd_doctor() {
     say "binary: $(cat "${PREFIX}/VERSION" 2>/dev/null || echo unknown) at ${PREFIX}"
   else
     warn "binary missing at ${PREFIX}"
+  fi
+  if [ -x "${PREFIX}/pmp-admin" ]; then
+    say "admin tool: ${PREFIX}/pmp-admin"
+  else
+    warn "admin tool missing at ${PREFIX}/pmp-admin (backup/restore unavailable)"
   fi
   if [ -r "${ETC_DIR}/server_config.yml" ]; then
     say "config: ${ETC_DIR}/server_config.yml"
@@ -893,6 +946,8 @@ self_test() {
 
   [ "$(asset_name x86_64)" = "phira-mp-plus-server-linux-musl" ] || fail 1 "asset x86_64"
   [ "$(asset_name aarch64)" = "phira-mp-plus-server-linux-arm64-musl" ] || fail 1 "asset aarch64"
+  [ "$(admin_asset_name x86_64)" = "pmp-admin-linux-musl" ] || fail 1 "admin asset x86_64"
+  [ "$(admin_asset_name aarch64)" = "pmp-admin-linux-arm64-musl" ] || fail 1 "admin asset aarch64"
 
   PORT=12346 HTTP_PORT=12347 HTTP_BIND=127.0.0.1
   DB_URL='postgres://u:p@127.0.0.1/db'
@@ -954,11 +1009,14 @@ self_test() {
   backups="$sandbox/backups"
   fake1="$tmp/fake-v1"
   fake2="$tmp/fake-v2"
+  fake_admin="$tmp/fake-admin"
   cp /bin/true "$fake1"
   cp /bin/true "$fake2"
+  cp /bin/true "$fake_admin"
   run_installer() {
     sh "$0" "$@" --prefix "$prefix" --etc-dir "$etc" --data-dir "$data" \
       --log-dir "$logs" --backup-dir "$backups" --user "$(id -un)" \
+      --local-admin "$fake_admin" \
       --no-service --skip-health --skip-db-check --non-interactive \
       --db-url 'postgres://u:p@127.0.0.1/db'
   }
@@ -973,6 +1031,8 @@ self_test() {
 
   run_installer install --local-binary "$fake1" --version v1.0.0 >/dev/null
   [ -x "$prefix/phira-mp-plus-server" ] || fail 1 "install did not place the binary"
+  [ -x "$prefix/pmp-admin" ] || fail 1 "install did not place pmp-admin"
+  "$prefix/pmp-admin" >/dev/null 2>&1 || fail 1 "installed pmp-admin is not executable"
   [ "$(cat "$prefix/VERSION")" = "1.0.0" ] || fail 1 "install version marker"
   [ -f "$etc/server_config.yml" ] || fail 1 "install did not write config"
 
@@ -994,6 +1054,7 @@ self_test() {
 
   run_installer uninstall >/dev/null
   [ ! -e "$prefix/phira-mp-plus-server" ] || fail 1 "uninstall kept the binary"
+  [ ! -e "$prefix/pmp-admin" ] || fail 1 "uninstall kept pmp-admin"
   [ -f "$etc/server_config.yml" ] || fail 1 "uninstall deleted config without --purge"
 
   run_installer uninstall --purge --yes >/dev/null
@@ -1005,7 +1066,7 @@ self_test() {
 # ── argument parsing ───────────────────────────────────────────────────
 while [ $# -gt 0 ]; do
   case $1 in
-    --version|--base-url|--local-binary|--pubkey|--prefix|--etc-dir|--data-dir|--log-dir|--backup-dir|--user|--service-name|--port|--http-port|--http-bind|--db-url|--db-url-file|--admin-ids|--monitors|--server-name|--log-retention|--shutdown-timeout)
+    --version|--base-url|--local-binary|--local-admin|--pubkey|--prefix|--etc-dir|--data-dir|--log-dir|--backup-dir|--user|--service-name|--port|--http-port|--http-bind|--db-url|--db-url-file|--admin-ids|--monitors|--server-name|--log-retention|--shutdown-timeout)
       [ $# -ge 2 ] || fail 2 "missing value for $1" ;;
   esac
   case $1 in
@@ -1014,6 +1075,7 @@ while [ $# -gt 0 ]; do
     --version) VERSION=$2; shift 2 ;;
     --base-url) BASE_URL=$2; shift 2 ;;
     --local-binary) LOCAL_BINARY=$2; shift 2 ;;
+    --local-admin) LOCAL_ADMIN=$2; shift 2 ;;
     --pubkey) PUBKEY=$2; shift 2 ;;
     --allow-unsigned) ALLOW_UNSIGNED=1; shift ;;
     --prefix) PREFIX=$2; shift 2 ;;

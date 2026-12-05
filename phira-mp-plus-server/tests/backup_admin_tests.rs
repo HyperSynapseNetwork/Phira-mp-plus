@@ -1,0 +1,492 @@
+#![cfg(unix)]
+//! End-to-end tests for the `pmp-admin` binary.
+//!
+//! `pg_dump` is provided by a fake shell script injected through `PATH`; no
+//! real PostgreSQL server or PostgreSQL client tools are required. The tests
+//! deliberately run the compiled binary so argument parsing, process exit
+//! codes and file-system effects are exercised together.
+
+use sha2::{Digest, Sha256};
+use std::fs;
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+const CONFIG_DSN: &str = "postgres://pmp:secret@127.0.0.1:5432/phira";
+const ENV_DSN: &str = "postgres://env:envsecret@127.0.0.1:5432/phira_env";
+
+const FAKE_PG_DUMP: &str = r#"#!/bin/sh
+set -eu
+if [ -n "${PMP_FAKE_PG_DUMP_LOG:-}" ]; then
+  printf '%s\n' "$@" > "$PMP_FAKE_PG_DUMP_LOG"
+fi
+mode=${PMP_FAKE_PG_DUMP_MODE:-ok}
+if [ "$mode" = "fail" ]; then
+  echo "fake pg_dump failure" >&2
+  exit 23
+fi
+out=""
+prev=""
+for arg in "$@"; do
+  if [ "$prev" = "--file" ]; then
+    out="$arg"
+  fi
+  prev="$arg"
+done
+if [ -z "$out" ]; then
+  echo "fake pg_dump: missing --file" >&2
+  exit 24
+fi
+if [ "$mode" = "empty" ]; then
+  : > "$out"
+else
+  printf 'fake custom-format dump' > "$out"
+fi
+"#;
+
+fn temp_dir(name: &str) -> PathBuf {
+    let unique = format!(
+        "pmp-admin-{name}-{}-{}-{}",
+        std::process::id(),
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos(),
+        TEMP_COUNTER.fetch_add(1, Ordering::Relaxed),
+    );
+    let path = std::env::temp_dir().join(unique);
+    fs::create_dir_all(&path).unwrap();
+    path
+}
+
+struct Fixture {
+    root: PathBuf,
+    config: PathBuf,
+    data: PathBuf,
+    plugins: PathBuf,
+    output: PathBuf,
+    fake_bin: PathBuf,
+    empty_bin: PathBuf,
+    args_log: PathBuf,
+}
+
+impl Fixture {
+    fn new(name: &str) -> Self {
+        let root = temp_dir(name);
+        let config = root.join("server_config.yml");
+        let data = root.join("data");
+        let plugins = root.join("plugins");
+        let output = root.join("backups");
+        let fake_bin = root.join("fake-bin");
+        let empty_bin = root.join("empty-bin");
+        let args_log = root.join("pg_dump_args.log");
+
+        fs::create_dir_all(&data).unwrap();
+        fs::create_dir_all(&plugins).unwrap();
+        fs::create_dir_all(&fake_bin).unwrap();
+        fs::create_dir_all(&empty_bin).unwrap();
+        fs::write(&config, format!("port: 12346\ndatabase_url: \"{CONFIG_DSN}\"\n")).unwrap();
+        fs::write(data.join("persistence-worker.wal.jsonl"), b"wal-data").unwrap();
+        fs::write(
+            data.join("persistence-dead-letter.jsonl"),
+            b"dead-letter-data",
+        )
+        .unwrap();
+        fs::write(data.join("extensions.json"), b"{\"plugin\":true}").unwrap();
+        fs::write(plugins.join("example.wasm"), b"\0asm").unwrap();
+
+        let pg_dump = fake_bin.join("pg_dump");
+        fs::write(&pg_dump, FAKE_PG_DUMP).unwrap();
+        let mut permissions = fs::metadata(&pg_dump).unwrap().permissions();
+        permissions.set_mode(0o755);
+        fs::set_permissions(&pg_dump, permissions).unwrap();
+
+        Self { root, config, data, plugins, output, fake_bin, empty_bin, args_log }
+    }
+
+    fn command(&self, path: &Path) -> Command {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_pmp-admin"));
+        command
+            .current_dir(&self.root)
+            .env("PATH", path)
+            .env("PMP_FAKE_PG_DUMP_LOG", &self.args_log)
+            .env_remove("PM_DATABASE_URL")
+            .env_remove("PM_DATABASE_URL_FILE");
+        command
+    }
+
+    fn backup_dir(&self) -> PathBuf {
+        let entries = fs::read_dir(&self.output)
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap();
+        assert_eq!(entries.len(), 1, "expected exactly one backup directory");
+        entries[0].path()
+    }
+}
+
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.root);
+    }
+}
+
+fn run(mut command: Command) -> Output {
+    command.output().unwrap()
+}
+
+fn assert_failure(output: &Output, needle: &str) {
+    assert!(
+        !output.status.success(),
+        "command unexpectedly succeeded: stdout={} stderr={}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr),
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains(needle), "stderr did not contain {needle:?}: {stderr}");
+}
+
+fn sha256_hex(data: &[u8]) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(data);
+    let digest = hasher.finalize();
+    digest.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+/// Create a minimal backup bundle with a correct manifest. `pg_dump` is not
+/// needed because the dump is provided as a file.
+fn handcrafted_backup(root: &Path, files: &[(&str, &[u8])]) -> PathBuf {
+    fs::create_dir_all(root).unwrap();
+    let mut manifest = String::new();
+    for (relative, contents) in files {
+        let path = root.join(relative);
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent).unwrap();
+        }
+        fs::write(&path, contents).unwrap();
+        manifest.push_str(&format!("{}  {relative}\n", sha256_hex(contents)));
+    }
+    fs::write(root.join("MANIFEST.sha256"), manifest).unwrap();
+    root.to_path_buf()
+}
+
+#[test]
+fn backup_create_succeeds_with_fake_pg_dump_and_verify_counts_files() {
+    let fixture = Fixture::new("success");
+    let output = run({
+        let mut command = fixture.command(&fixture.fake_bin);
+        command
+            .args(["backup", "create"])
+            .arg(&fixture.output)
+            .arg("--config")
+            .arg(&fixture.config)
+            .arg("--data-dir")
+            .arg(&fixture.data)
+            .arg("--plugins-dir")
+            .arg(&fixture.plugins);
+        command
+    });
+    assert!(output.status.success(), "stderr={}", String::from_utf8_lossy(&output.stderr));
+    assert!(String::from_utf8_lossy(&output.stdout).contains("Backup created:"));
+
+    let backup_dir = fixture.backup_dir();
+    for relative in [
+        "server_config.yml",
+        "data/persistence-worker.wal.jsonl",
+        "data/persistence-dead-letter.jsonl",
+        "data/extensions.json",
+        "plugins/example.wasm",
+        "postgres.dump",
+        "BACKUP.json",
+        "MANIFEST.sha256",
+    ] {
+        assert!(
+            backup_dir.join(relative).is_file(),
+            "missing backup file {relative}"
+        );
+    }
+    assert!(
+        fs::metadata(backup_dir.join("postgres.dump"))
+            .unwrap()
+            .len()
+            > 0,
+        "pg_dump output must not be empty"
+    );
+    let metadata = fs::read_to_string(backup_dir.join("BACKUP.json")).unwrap();
+    assert!(!metadata.contains("secret"), "metadata must not persist the database URL");
+
+    let args = fs::read_to_string(&fixture.args_log).unwrap();
+    assert!(args.contains("--format=custom"), "{args}");
+    assert!(args.contains("--no-owner"), "{args}");
+    assert!(args.contains(CONFIG_DSN), "{args}");
+
+    let verify = run({
+        let mut command = fixture.command(&fixture.fake_bin);
+        command
+            .args(["backup", "verify"])
+            .arg(backup_dir.as_os_str());
+        command
+    });
+    assert!(verify.status.success(), "stderr={}", String::from_utf8_lossy(&verify.stderr));
+    let stdout = String::from_utf8_lossy(&verify.stdout);
+    assert!(stdout.contains("Backup valid: 7 files"), "unexpected verify output: {stdout}");
+}
+
+#[test]
+fn backup_create_uses_environment_dsn_over_config() {
+    let fixture = Fixture::new("env-dsn");
+    let output = run({
+        let mut command = fixture.command(&fixture.fake_bin);
+        command
+            .env("PM_DATABASE_URL", ENV_DSN)
+            .args(["backup", "create"])
+            .arg(&fixture.output)
+            .arg("--config")
+            .arg(&fixture.config)
+            .arg("--data-dir")
+            .arg(&fixture.data)
+            .arg("--plugins-dir")
+            .arg(&fixture.plugins);
+        command
+    });
+    assert!(output.status.success(), "stderr={}", String::from_utf8_lossy(&output.stderr));
+    let args = fs::read_to_string(&fixture.args_log).unwrap();
+    assert!(args.contains(ENV_DSN), "{args}");
+    assert!(!args.contains(CONFIG_DSN), "{args}");
+}
+
+#[test]
+fn backup_create_fails_when_pg_dump_is_missing() {
+    let fixture = Fixture::new("missing-pg-dump");
+    let output = run({
+        let mut command = fixture.command(&fixture.empty_bin);
+        command
+            .args(["backup", "create"])
+            .arg(&fixture.output)
+            .arg("--config")
+            .arg(&fixture.config)
+            .arg("--data-dir")
+            .arg(&fixture.data)
+            .arg("--plugins-dir")
+            .arg(&fixture.plugins);
+        command
+    });
+    assert_failure(&output, "pg_dump not found");
+    let leftovers = fs::read_dir(&fixture.output)
+        .unwrap()
+        .collect::<Result<Vec<_>, _>>()
+        .unwrap();
+    assert!(leftovers.is_empty(), "failed backup must be cleaned up");
+}
+
+#[test]
+fn backup_create_fails_when_pg_dump_fails() {
+    let fixture = Fixture::new("failing-pg-dump");
+    let output = run({
+        let mut command = fixture.command(&fixture.fake_bin);
+        command
+            .env("PMP_FAKE_PG_DUMP_MODE", "fail")
+            .args(["backup", "create"])
+            .arg(&fixture.output)
+            .arg("--config")
+            .arg(&fixture.config)
+            .arg("--data-dir")
+            .arg(&fixture.data)
+            .arg("--plugins-dir")
+            .arg(&fixture.plugins);
+        command
+    });
+    assert_failure(&output, "pg_dump failed with exit code 23");
+    let leftovers = fs::read_dir(&fixture.output)
+        .unwrap()
+        .collect::<Result<Vec<_>, _>>()
+        .unwrap();
+    assert!(leftovers.is_empty(), "failed backup must be cleaned up");
+}
+
+#[test]
+fn backup_create_fails_when_pg_dump_writes_an_empty_dump() {
+    let fixture = Fixture::new("empty-pg-dump");
+    let output = run({
+        let mut command = fixture.command(&fixture.fake_bin);
+        command
+            .env("PMP_FAKE_PG_DUMP_MODE", "empty")
+            .args(["backup", "create"])
+            .arg(&fixture.output)
+            .arg("--config")
+            .arg(&fixture.config)
+            .arg("--data-dir")
+            .arg(&fixture.data)
+            .arg("--plugins-dir")
+            .arg(&fixture.plugins);
+        command
+    });
+    assert_failure(&output, "empty");
+}
+
+#[test]
+fn backup_create_fails_when_required_extensions_are_missing() {
+    let fixture = Fixture::new("missing-extensions");
+    fs::remove_file(fixture.data.join("extensions.json")).unwrap();
+    let output = run({
+        let mut command = fixture.command(&fixture.fake_bin);
+        command
+            .args(["backup", "create"])
+            .arg(&fixture.output)
+            .arg("--config")
+            .arg(&fixture.config)
+            .arg("--data-dir")
+            .arg(&fixture.data)
+            .arg("--plugins-dir")
+            .arg(&fixture.plugins);
+        command
+    });
+    assert_failure(&output, "extensions data");
+    let leftovers = fs::read_dir(&fixture.output)
+        .unwrap()
+        .collect::<Result<Vec<_>, _>>()
+        .unwrap();
+    assert!(leftovers.is_empty(), "failed backup must be cleaned up");
+}
+
+#[test]
+fn verify_reports_exact_file_count_for_three_files() {
+    let root = temp_dir("verify-three");
+    let backup = handcrafted_backup(
+        &root,
+        &[
+            ("server_config.yml", b"port: 12346"),
+            ("data/persistence-worker.wal.jsonl", b"wal-data"),
+            ("postgres.dump", b"dump-data"),
+        ],
+    );
+
+    let mut command = Command::new(env!("CARGO_BIN_EXE_pmp-admin"));
+    let output = command
+        .args(["backup", "verify"])
+        .arg(backup.as_os_str())
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "stderr={}", String::from_utf8_lossy(&output.stderr));
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        stdout.contains("Backup valid: 3 files"),
+        "expected an exact count of 3, got: {stdout}"
+    );
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn verify_fails_when_a_manifest_file_is_missing() {
+    let root = temp_dir("verify-missing-file");
+    let backup = handcrafted_backup(
+        &root,
+        &[
+            ("server_config.yml", b"port: 12346"),
+            ("data/persistence-worker.wal.jsonl", b"wal-data"),
+            ("postgres.dump", b"dump-data"),
+        ],
+    );
+    fs::remove_file(backup.join("data/persistence-worker.wal.jsonl")).unwrap();
+
+    let output = Command::new(env!("CARGO_BIN_EXE_pmp-admin"))
+        .args(["backup", "verify"])
+        .arg(backup.as_os_str())
+        .output()
+        .unwrap();
+    assert_failure(&output, "missing file in backup");
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn verify_fails_when_the_dump_is_empty() {
+    let root = temp_dir("verify-empty-dump");
+    let backup = handcrafted_backup(
+        &root,
+        &[
+            ("server_config.yml", b"port: 12346"),
+            ("data/persistence-worker.wal.jsonl", b"wal-data"),
+            ("postgres.dump", b""),
+        ],
+    );
+
+    let output = Command::new(env!("CARGO_BIN_EXE_pmp-admin"))
+        .args(["backup", "verify"])
+        .arg(backup.as_os_str())
+        .output()
+        .unwrap();
+    assert_failure(&output, "is empty");
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn restore_dry_run_lists_targets_without_writing() {
+    let root = temp_dir("restore-dry-run");
+    let backup = handcrafted_backup(
+        &root.join("backup"),
+        &[
+            ("server_config.yml", b"port: 12346"),
+            ("data/persistence-worker.wal.jsonl", b"wal-data"),
+            ("postgres.dump", b"dump-data"),
+        ],
+    );
+    let target_root = root.join("target");
+    fs::create_dir_all(&target_root).unwrap();
+    let target_config = target_root.join("server_config.yml");
+    fs::write(&target_config, b"existing-config").unwrap();
+
+    let output = Command::new(env!("CARGO_BIN_EXE_pmp-admin"))
+        .args(["restore", "--dry-run"])
+        .arg(backup.as_os_str())
+        .arg("--config")
+        .arg(&target_config)
+        .arg("--data-dir")
+        .arg(target_root.join("data"))
+        .arg("--plugins-dir")
+        .arg(target_root.join("plugins"))
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "stderr={}", String::from_utf8_lossy(&output.stderr));
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    for needle in [
+        "[overwrite]",
+        "[create]",
+        "[manual]",
+        "conflicts: 1 existing target(s)",
+        "dry run: no files written",
+    ] {
+        assert!(stdout.contains(needle), "missing {needle:?} in: {stdout}");
+    }
+    assert_eq!(fs::read(&target_config).unwrap(), b"existing-config");
+    assert!(!target_root.join("data").exists());
+    assert!(!target_root.join("plugins").exists());
+
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn restore_without_dry_run_refuses_to_write() {
+    let root = temp_dir("restore-refuse");
+    let backup = handcrafted_backup(
+        &root.join("backup"),
+        &[
+            ("server_config.yml", b"port: 12346"),
+            ("postgres.dump", b"dump-data"),
+        ],
+    );
+    let target_config = root.join("target-config.yml");
+    let output = Command::new(env!("CARGO_BIN_EXE_pmp-admin"))
+        .args(["restore"])
+        .arg(backup.as_os_str())
+        .arg("--config")
+        .arg(&target_config)
+        .output()
+        .unwrap();
+    assert_failure(&output, "--dry-run only");
+    assert!(!target_config.exists());
+    let _ = fs::remove_dir_all(&root);
+}

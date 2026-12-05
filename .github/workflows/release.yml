@@ -87,6 +87,8 @@ jobs:
             target: x86_64-unknown-linux-musl
             artifact-name: phira-mp-plus-server-linux-musl
             artifact-path: target/x86_64-unknown-linux-musl/release/phira-mp-plus-server
+            admin-artifact-name: pmp-admin-linux-musl
+            admin-artifact-path: target/x86_64-unknown-linux-musl/release/pmp-admin
             setup: sudo apt-get update && sudo apt-get install -y musl-tools
             env:
               CC_x86_64_unknown_linux_musl: musl-gcc
@@ -95,6 +97,8 @@ jobs:
             target: aarch64-unknown-linux-musl
             artifact-name: phira-mp-plus-server-linux-arm64-musl
             artifact-path: target/aarch64-unknown-linux-musl/release/phira-mp-plus-server
+            admin-artifact-name: pmp-admin-linux-arm64-musl
+            admin-artifact-path: target/aarch64-unknown-linux-musl/release/pmp-admin
             setup: sudo apt-get update && sudo apt-get install -y musl-tools
             env:
               CC_aarch64_unknown_linux_musl: musl-gcc
@@ -106,6 +110,8 @@ jobs:
             target: x86_64-pc-windows-msvc
             artifact-name: phira-mp-plus-server-windows-x86_64
             artifact-path: target/x86_64-pc-windows-msvc/release/phira-mp-plus-server.exe
+            admin-artifact-name: pmp-admin-windows-x86_64.exe
+            admin-artifact-path: target/x86_64-pc-windows-msvc/release/pmp-admin.exe
             setup: ""
             env: {}
     runs-on: ${{ matrix.os }}
@@ -128,12 +134,20 @@ jobs:
         run: ${{ matrix.setup }}
       - name: Build release binary
         run: cargo build --locked --release --all-features --target ${{ matrix.target }}
-      - run: cp ${{ matrix.artifact-path }} ${{ matrix.artifact-name }}
+      - name: Stage release assets
+        shell: bash
+        run: |
+          set -euo pipefail
+          cp "${{ matrix.artifact-path }}" "${{ matrix.artifact-name }}"
+          cp "${{ matrix.admin-artifact-path }}" "${{ matrix.admin-artifact-name }}"
       - name: Smoke test (linux x86_64)
         if: matrix.target == 'x86_64-unknown-linux-musl'
+        shell: bash
         run: |
-          chmod +x ${{ matrix.artifact-name }}
+          set -euo pipefail
+          chmod +x "${{ matrix.artifact-name }}" "${{ matrix.admin-artifact-name }}"
           ./${{ matrix.artifact-name }} --version
+          ./${{ matrix.admin-artifact-name }} --help >/dev/null
       - name: Verify linux-musl is statically linked
         if: endsWith(matrix.target, '-musl')
         run: |
@@ -147,11 +161,15 @@ jobs:
       - name: Generate provenance
         uses: actions/attest-build-provenance@ef244123eb79f2f7a7e75d99086184180e6d0018 # v1
         with:
-          subject-path: ${{ matrix.artifact-name }}
+          subject-path: |
+            ${{ matrix.artifact-name }}
+            ${{ matrix.admin-artifact-name }}
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: ${{ matrix.artifact-name }}
-          path: ${{ matrix.artifact-name }}
+          path: |
+            ${{ matrix.artifact-name }}
+            ${{ matrix.admin-artifact-name }}
           if-no-files-found: error
 
   package-sdk:
@@ -200,6 +218,9 @@ jobs:
             phira-mp-plus-server-linux-musl \
             phira-mp-plus-server-linux-arm64-musl \
             phira-mp-plus-server-windows-x86_64 \
+            pmp-admin-linux-musl \
+            pmp-admin-linux-arm64-musl \
+            pmp-admin-windows-x86_64.exe \
             phira-plugin-sdk.tar.gz \
             install.sh > SHA256SUMS
           # SBOMs are produced per workspace crate; ship and checksum them too.
@@ -207,17 +228,45 @@ jobs:
             [ -e "$sbom" ] && sha256sum "$sbom" >> SHA256SUMS
           done
           cat SHA256SUMS
+      - name: Compose release notes
+        env:
+          RELEASE_DESCRIPTION: ${{ github.event.inputs.description }}
+        run: |
+          set -euo pipefail
+          {
+            if [ -n "${RELEASE_DESCRIPTION:-}" ]; then
+              printf '%s\n\n' "$RELEASE_DESCRIPTION"
+            fi
+            cat <<'NOTES'
+          ## 发布资产
+
+          - `phira-mp-plus-server-linux-musl`：Linux x86_64 服务端（静态 musl）
+          - `phira-mp-plus-server-linux-arm64-musl`：Linux arm64 服务端（静态 musl）
+          - `phira-mp-plus-server-windows-x86_64`：Windows x86_64 服务端
+          - `pmp-admin-linux-musl`：Linux x86_64 备份/恢复管理工具（backup create/verify、restore --dry-run）
+          - `pmp-admin-linux-arm64-musl`：Linux arm64 备份/恢复管理工具
+          - `pmp-admin-windows-x86_64.exe`：Windows x86_64 备份/恢复管理工具
+          - `phira-plugin-sdk.tar.gz`：插件 SDK 与 WIT 定义
+          - `install.sh`：一键安装脚本
+          - `SHA256SUMS`：所有发布资产的 SHA-256 校验和
+          - `*.cdx.json`：CycloneDX SBOM（每个 workspace crate 一份）
+          NOTES
+          } > RELEASE_NOTES.md
+          cat RELEASE_NOTES.md
       - name: Release
         uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
         with:
           token: ${{ secrets.GITHUB_TOKEN }}
           tag_name: ${{ needs.version.outputs.tag }}
           name: v${{ needs.version.outputs.version }}
-          body: ${{ github.event.inputs.description }}
+          body_path: RELEASE_NOTES.md
           files: |
             phira-mp-plus-server-linux-musl
             phira-mp-plus-server-linux-arm64-musl
             phira-mp-plus-server-windows-x86_64
+            pmp-admin-linux-musl
+            pmp-admin-linux-arm64-musl
+            pmp-admin-windows-x86_64.exe
             phira-plugin-sdk.tar.gz
             install.sh
             SHA256SUMS
