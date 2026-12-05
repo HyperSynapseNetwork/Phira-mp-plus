@@ -49,9 +49,9 @@ impl ModeParams {
         } else {
             (value.as_str(), 1u64)
         };
-        let n: u64 = num.parse().map_err(|_| {
-            format!("invalid RAM size: {value}; use e.g. 4096m, 4g, or raw bytes")
-        })?;
+        let n: u64 = num
+            .parse()
+            .map_err(|_| format!("invalid RAM size: {value}; use e.g. 4096m, 4g, or raw bytes"))?;
         Ok(n.saturating_mul(mult))
     }
 
