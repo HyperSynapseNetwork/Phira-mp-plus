@@ -428,7 +428,10 @@ fn server_state_query_dispatch(
         "playtime.leaderboard" => {
             let (tx, rx) = std::sync::mpsc::channel();
             spawn_on_runtime(async move {
-                let db = crate::internal_hooks::DB.get().expect("DB not initialized");
+                let Some(db) = crate::internal_hooks::DB.get() else {
+                    let _ = tx.send(Err("database not initialized".to_string()));
+                    return;
+                };
                 let data = db.top_playtime(1000).await;
                 let total = data.len();
                 let _ = tx.send(Ok(serde_json::json!({
