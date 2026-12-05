@@ -6,7 +6,7 @@
 
 - 先搜索现有 [Issues](https://github.com/HyperSynapseNetwork/Phira-mp-plus/issues) 与文档，确认问题没有被报告或已有说明。
 - 使用 [Bug 反馈](https://github.com/HyperSynapseNetwork/Phira-mp-plus/issues/new?template=bug.yml) 模板，至少填写版本（`phira-mp-plus-server --version` 或 `GET /api/version`）、部署方式、复现步骤、期望结果与实际结果。
-- 附日志或配置时，先删除数据库密码、`auth_token`、Sentry DSN、玩家 IP 等敏感信息。
+- 附日志或配置时，先删除数据库密码、`auth_token`、玩家 IP 等敏感信息。
 - 安全漏洞不要公开提交，请按 [SECURITY.md](SECURITY.md) 的流程联系。
 
 ## 提出功能请求

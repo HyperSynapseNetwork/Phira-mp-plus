@@ -179,7 +179,7 @@
 - **运行时**：persistence_queue_capacity、WAL/DLQ 路径、persistent_rooms_required、startup_recovery_timeout(30s)
 - **保留**：`table_retention`（每表策略：`{max_rows?, days?, time_col?}`，仅限内置 PMP 表白名单；max_rows 超限清 80%、days 超期删；按时间/主键游标分批清理）——取代旧全局 retention_days
 - **断线**：heartbeat_timeout(30s)、auth_timeout(15s)、dangle_grace(10s)、playing_reconnect_grace(15s)
-- **其他**：monitors、admin_phira_ids、sentry_dsn、plugins_dir、cli_enabled、openuds、graceful_shutdown_timeout
+- **其他**：monitors、admin_phira_ids、plugins_dir、cli_enabled、openuds、graceful_shutdown_timeout
 - **覆盖顺序**：YAML < 环境变量（PM_DATABASE_URL）< CLI 参数
 
 ---
@@ -191,7 +191,6 @@
 - **`runtime` CLI**：一次输出全部诊断分区，其中 latency 分区包含响应延迟（命令收到→响应）与**握手延迟**（收到认证→AuthOK 发出）两个直方图
 - **EventBus / RoomCommandGateway / PersistenceWorker 统计**：队列/延迟/计数
 - **日志**：每小时滚动 + stdout + TUI + OpenUDS；JSON 结构化；脱敏（token/password）
-- **Sentry**：`sentry_dsn` + `sentry` feature（Release 默认关）
 - **supervisor actor**：后台任务健康检查；critical 任务退出 → degraded；有序关机
 
 ---
@@ -318,4 +317,4 @@
 | 持久化文件 | 无 | `data/`（WAL、快照、死信、回放） |
 | 插件 | 无 | `plugins/`（WASM） |
 | 端口 | 游戏端口 | 游戏 + HTTP 双端口 + OpenUDS |
-| 依赖 | 仅 Rust | PostgreSQL + 可选 Sentry |
+| 依赖 | 仅 Rust | PostgreSQL |

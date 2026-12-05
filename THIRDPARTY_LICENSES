@@ -45,7 +45,7 @@ Apache License 2.0
 ---
 Apache License 2.0
 
-  - phira-mp-plus-server v1.0.105
+  - phira-mp-plus-server v1.0.111
   - phira-mp-plus-server-api v0.1.0
   - phira-mp-common v0.1.0
   - phira-mp-macros v0.1.0
@@ -280,12 +280,6 @@ ISC License
 ---
 MIT License
 
-  - cfg_aliases v0.2.2
-
-
----
-MIT License
-
   - instability v0.3.14
 
 
@@ -339,7 +333,6 @@ MIT License
 ---
 MIT License
 
-  - backtrace v0.3.77
   - cc v1.12.0
   - cfg-if v1.0.5
   - filetime v0.2.30
@@ -391,7 +384,6 @@ MIT License
   - num-traits v0.2.19
   - regex-automata v0.4.19
   - regex-syntax v0.8.12
-  - regex v1.13.2
 
 
 ---
@@ -430,7 +422,6 @@ MIT License
 MIT License
 
   - object v0.37.3
-  - object v0.40.0
 
 
 ---
@@ -438,7 +429,6 @@ MIT License
 
   - cpp_demangle v0.4.5
   - gimli v0.32.3
-  - gimli v0.34.0
   - heck v0.5.0
   - unicode-bidi v0.3.18
   - unicode-normalization v0.1.26
@@ -531,14 +521,7 @@ MIT License
   - lock_api v0.4.14
   - parking_lot v0.12.5
   - parking_lot_core v0.9.12
-  - rustc_version v0.4.1
   - thread_local v1.1.10
-
-
----
-MIT License
-
-  - uname v0.1.1
 
 
 ---
@@ -557,7 +540,6 @@ MIT License
 MIT License
 
   - addr2line v0.25.1
-  - addr2line v0.27.1
 
 
 ---
@@ -966,12 +948,6 @@ MIT License
 ---
 MIT License
 
-  - ureq-proto v0.7.1
-
-
----
-MIT License
-
   - zerocopy-derive v0.8.66
   - zerocopy v0.8.66
 
@@ -995,12 +971,6 @@ MIT License
 MIT License
 
   - lru v0.12.5
-
-
----
-MIT License
-
-  - hostname v0.4.2
 
 
 ---
@@ -1056,12 +1026,6 @@ MIT License
 ---
 MIT License
 
-  - ureq v3.5.2
-
-
----
-MIT License
-
   - strum v0.26.3
   - strum_macros v0.26.4
 
@@ -1076,24 +1040,6 @@ MIT License
 MIT License
 
   - axum-core v0.5.6
-
-
----
-MIT License
-
-  - cfg_aliases v0.2.2
-
-
----
-MIT License
-
-  - sentry-backtrace v0.49.6
-  - sentry-contexts v0.49.6
-  - sentry-core v0.49.6
-  - sentry-panic v0.49.6
-  - sentry-tracing v0.49.6
-  - sentry-types v0.49.6
-  - sentry v0.49.6
 
 
 ---
@@ -1248,7 +1194,6 @@ MIT License
   - unic-langid v0.9.6
   - unicode-ident v1.0.27
   - unsafe-libyaml v0.2.11
-  - utf8-zero v0.8.1
   - wasm-encoder v0.263.0
   - wast v263.0.0
   - wat v1.263.0
@@ -1302,12 +1247,6 @@ MIT License
 ---
 MIT License
 
-  - nix v0.31.4
-
-
----
-MIT License
-
   - strsim v0.11.1
 
 
@@ -1333,12 +1272,6 @@ MIT License
 MIT License
 
   - winapi-util v0.1.11
-
-
----
-MIT License
-
-  - os_info v3.15.0
 
 
 ---

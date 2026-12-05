@@ -49,6 +49,8 @@ jobs:
         run: cargo check --locked --workspace --all-targets --all-features
       - name: Check (default features)
         run: cargo check --locked --workspace --all-targets
+      - name: Check (release)
+        run: cargo check --locked --workspace --release
       - name: Tests
         run: cargo test --locked --workspace --all-features
       - name: Clippy
@@ -199,7 +201,7 @@ jobs:
         name: Setup System
         run: ${{ matrix.setup }}
       - name: cargo build
-        run: cargo build --locked --release --features sentry --target ${{ matrix.target }}
+        run: cargo build --locked --release --target ${{ matrix.target }}
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: ${{ matrix.artifact }}

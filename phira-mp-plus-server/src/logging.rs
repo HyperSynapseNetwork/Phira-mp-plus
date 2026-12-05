@@ -636,73 +636,17 @@ fn bundle_day(
     Ok(())
 }
 
-/// Keeps the non-blocking file writer and (when enabled) the Sentry client
-/// alive for the process lifetime.
+/// Keeps the non-blocking file writer alive for the process lifetime.
 pub struct LogGuard {
     _worker: WorkerGuard,
-    #[cfg(feature = "sentry")]
-    _sentry: Option<sentry::ClientInitGuard>,
 }
 
-/// Sentry's tracing layer. The `layer()` helper is marked deprecated in
-/// newer sentry-tracing releases in favour of the split span/log layers, but
-/// the pinned 0.49 line only ships this entry point; keep the narrow allow
-/// instead of silently dropping the integration.
-#[cfg(all(feature = "sentry", debug_assertions))]
-#[allow(deprecated)]
-fn sentry_tracing_layer() -> sentry::integrations::tracing::SentryLayer<tracing_subscriber::Registry>
-{
-    sentry::integrations::tracing::layer()
-}
-
-pub fn init(
-    file_name: &str,
-    tui_tx: Option<mpsc::Sender<String>>,
-    sentry_dsn: Option<String>,
-) -> Result<LogGuard> {
+pub fn init(file_name: &str, tui_tx: Option<mpsc::Sender<String>>) -> Result<LogGuard> {
     let log_dir = Path::new("log");
     if log_dir.exists() && !log_dir.is_dir() {
         anyhow::bail!("'log' exists and is not a directory");
     }
     std::fs::create_dir_all(log_dir)?;
-
-    // Initialise Sentry BEFORE the subscriber so its tracing layer is part of
-    // the registry it will observe; the previous order installed logging first
-    // and the integration never saw the emitted events.
-    //
-    // Sentry is debug-build-only. The caller (`main`) has already applied the
-    // DSN/consent/TTY gate; release builds skip this block at compile time even
-    // when the `sentry` feature is enabled, so no network side effects exist.
-    #[cfg(all(feature = "sentry", debug_assertions))]
-    let (sentry_guard, sentry_layer) = match sentry_dsn {
-        Some(dsn) => {
-            let mut opts = sentry::ClientOptions::default();
-            // The six-axis `server` version is the authoritative release name.
-            opts.release = Some(std::borrow::Cow::Owned(
-                crate::version_info::server_version(),
-            ));
-            // Sentry only runs in debug builds, so this is always `debug`.
-            opts.environment = Some(std::borrow::Cow::Borrowed("debug"));
-            // Never ship user identifiers/IPs by default.
-            opts.send_default_pii = false;
-            let guard = sentry::init((dsn, opts));
-            (Some(guard), Some(sentry_tracing_layer()))
-        }
-        None => (None, None),
-    };
-    #[cfg(all(feature = "sentry", not(debug_assertions)))]
-    let (sentry_guard, sentry_layer): (
-        Option<sentry::ClientInitGuard>,
-        Option<sentry::integrations::tracing::SentryLayer<tracing_subscriber::Registry>>,
-    ) = {
-        let _ = sentry_dsn;
-        (None, None)
-    };
-    #[cfg(not(feature = "sentry"))]
-    let sentry_layer: Option<tracing_subscriber::layer::Identity> = {
-        let _ = sentry_dsn;
-        None
-    };
 
     let (file_writer, guard) =
         tracing_appender::non_blocking(tracing_appender::rolling::hourly(log_dir, file_name));
@@ -762,7 +706,6 @@ pub fn init(
             .with_ansi(false)
             .with_filter(openuds_filter);
         tracing_subscriber::registry()
-            .with(sentry_layer)
             .with(RateLimitLayer::new(RATE_LIMIT_BURST))
             .with(json_file_layer)
             .with(stdout_layer)
@@ -795,7 +738,6 @@ pub fn init(
             .with_ansi(false)
             .with_filter(openuds_filter);
         tracing_subscriber::registry()
-            .with(sentry_layer)
             .with(RateLimitLayer::new(RATE_LIMIT_BURST))
             .with(file_layer)
             .with(stdout_layer)
@@ -804,11 +746,7 @@ pub fn init(
             .init();
     }
 
-    Ok(LogGuard {
-        _worker: guard,
-        #[cfg(feature = "sentry")]
-        _sentry: sentry_guard,
-    })
+    Ok(LogGuard { _worker: guard })
 }
 
 #[cfg(test)]

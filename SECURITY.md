@@ -37,5 +37,3 @@ Out of scope:
 - Back up PostgreSQL and the `data/` directory before upgrades. Auto-update
   refuses to downgrade and refuses in-place replacement inside containers,
   systemd-managed or read-only deployments.
-- Sentry is opt-in (`SENTRY_DSN` or `sentry_dsn`) and defaults to not sending
-  PII.

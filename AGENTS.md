@@ -10,7 +10,7 @@ Phira 多人游戏服务端，Rust workspace；见 `README.md`、`Cargo.toml`。
 
 | 路径 | 内容 |
 |---|---|
-| `phira-mp-plus-server/` | 主服务 crate；`[features]` 含 `postgres`、`plugin-system`、`wit-bindgen`、`sentry` |
+| `phira-mp-plus-server/` | 主服务 crate；`[features]` 含 `postgres`、`plugin-system`、`wit-bindgen` |
 | `src/main.rs`、`src/bin/pmp-admin.rs` | 服务端入口；`pmp-admin` backup/restore 入口 |
 | `src/server/` | `state.rs`（`PlusServerState`/`ServerHandles`）、`config.rs`、`accept.rs`、`init.rs`、`rooms.rs`、`query.rs`、`events.rs`、`snapshot.rs`、`recovery.rs` |
 | `src/session*.rs` | 会话、认证、生命周期、命令分发、权限、房间命令（`session.rs` 等） |

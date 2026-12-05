@@ -67,8 +67,6 @@ pub mod room;
 pub mod room_actor;
 pub mod round_store;
 pub mod runtime_diagnostics;
-#[cfg(debug_assertions)]
-pub mod sentry_consent;
 pub mod server;
 pub mod server_instance;
 pub mod server_query;
