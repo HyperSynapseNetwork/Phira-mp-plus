@@ -150,13 +150,16 @@ connection_rate_window: 10
 
 # 每表保留策略（任意 PMP PostgreSQL 表）。time_col = 表的时间列（BIGINT 毫秒，必填）；
 # max_rows 超限清最旧行至 80%；days 超期删除。缺省该表不清理。
+# DEC-08 默认：事件流与运行遥测保留 30 天，核心数据永久保留；
+# 显式配置按表覆盖默认值（days: 0 表示该表不自动清理）。
 # 回放数据源 mp_round_player_data 保留需宽裕；遥测表可设小（只影响观测不影响回放）。
-# table_retention:
-#   mp_events: { max_rows: 200000, days: 7, time_col: created_at }
+table_retention:
+  mp_events: { days: 30, time_col: created_at }
+  mp_runtime_telemetry_batches: { days: 30, time_col: created_at }
+  mp_runtime_telemetry_items: { days: 30, time_col: created_at }
+# 其他表按需显式配置，例如：
 #   mp_room_snapshots: { max_rows: 50000, days: 7, time_col: created_at }
 #   mp_user_visits: { max_rows: 100000, days: 30, time_col: created_at }
-#   mp_runtime_telemetry_batches: { max_rows: 50000, days: 7, time_col: created_at }
-#   mp_runtime_telemetry_items: { max_rows: 100000, days: 7, time_col: created_at }
 #   mp_round_player_data: { days: 30, time_col: updated_at }
 #   mp_round_results: { days: 30, time_col: updated_at }
 #   mp_rounds: { days: 30, time_col: updated_at }

@@ -177,7 +177,7 @@
 - **Phira 上游**：phira_api_endpoint、HTTP 重试/退避/熔断
 - **WASM**：wasm_runtime（见插件节）
 - **运行时**：persistence_queue_capacity、WAL/DLQ 路径、persistent_rooms_required、startup_recovery_timeout(30s)
-- **保留**：`table_retention`（每表策略：`{max_rows?, days?, time_col?}`，仅限内置 PMP 表白名单；max_rows 超限清 80%、days 超期删；按时间/主键游标分批清理）——取代旧全局 retention_days
+- **保留**：`table_retention`（每表策略：`{max_rows?, days?, time_col?}`，仅限内置 PMP 表白名单；max_rows 超限清 80%、days 超期删；按时间/主键游标分批清理）。默认（DEC-08）事件流与运行遥测保留 30 天，核心数据永久保留；显式配置按表覆盖
 - **断线**：heartbeat_timeout(30s)、auth_timeout(15s)、dangle_grace(10s)、playing_reconnect_grace(15s)
 - **其他**：monitors、admin_phira_ids、plugins_dir、cli_enabled、openuds、graceful_shutdown_timeout
 - **覆盖顺序**：YAML < 环境变量（PM_DATABASE_URL）< CLI 参数

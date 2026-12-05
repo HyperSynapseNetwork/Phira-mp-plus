@@ -33,6 +33,7 @@
     "cli_enabled": { "type": "boolean", "default": true },
     "table_retention": {
       "type": "object",
+      "description": "Per-table retention. DEC-08 defaults: mp_events and runtime telemetry tables keep 30 days; core tables are never trimmed by default. Explicit entries override defaults per table; days: 0 disables a table's default policy.",
       "additionalProperties": {
         "type": "object",
         "properties": {
@@ -41,7 +42,11 @@
           "time_col": { "oneOf": [{ "type": "null" }, { "type": "string" }] }
         }
       },
-      "default": {}
+      "default": {
+        "mp_events": { "days": 30, "time_col": "created_at" },
+        "mp_runtime_telemetry_batches": { "days": 30, "time_col": "created_at" },
+        "mp_runtime_telemetry_items": { "days": 30, "time_col": "created_at" }
+      }
     },
     "phira_api_endpoint": { "type": "string", "default": "https://phira.5wyxi.com" },
     "admin_phira_ids": { "type": "array", "items": { "type": "integer" }, "default": [] },

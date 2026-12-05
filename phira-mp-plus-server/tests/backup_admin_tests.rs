@@ -18,6 +18,8 @@ static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 const CONFIG_DSN: &str = "postgres://pmp:secret@127.0.0.1:5432/phira";
 const ENV_DSN: &str = "postgres://env:envsecret@127.0.0.1:5432/phira_env";
+const CONFIG_WITH_DSN: &[u8] =
+    b"port: 12346\ndatabase_url: \"postgres://pmp:secret@127.0.0.1:5432/phira\"\n";
 
 const FAKE_PG_DUMP: &str = r#"#!/bin/sh
 set -eu
@@ -51,6 +53,21 @@ else
 fi
 "#;
 
+const FAKE_PG_RESTORE: &str = r#"#!/bin/sh
+set -eu
+if [ -n "${PMP_FAKE_PG_RESTORE_LOG:-}" ]; then
+  {
+    printf '%s\n' "$@"
+    printf 'PGDATABASE=%s\n' "${PGDATABASE:-}"
+  } > "$PMP_FAKE_PG_RESTORE_LOG"
+fi
+mode=${PMP_FAKE_PG_RESTORE_MODE:-ok}
+if [ "$mode" = "fail" ]; then
+  echo "fake pg_restore failure" >&2
+  exit 25
+fi
+"#;
+
 fn temp_dir(name: &str) -> PathBuf {
     let unique = format!(
         "pmp-admin-{name}-{}-{}-{}",
@@ -75,6 +92,7 @@ struct Fixture {
     fake_bin: PathBuf,
     empty_bin: PathBuf,
     args_log: PathBuf,
+    restore_log: PathBuf,
 }
 
 impl Fixture {
@@ -87,6 +105,7 @@ impl Fixture {
         let fake_bin = root.join("fake-bin");
         let empty_bin = root.join("empty-bin");
         let args_log = root.join("pg_dump_args.log");
+        let restore_log = root.join("pg_restore_args.log");
 
         fs::create_dir_all(&data).unwrap();
         fs::create_dir_all(&plugins).unwrap();
@@ -113,6 +132,12 @@ impl Fixture {
         permissions.set_mode(0o755);
         fs::set_permissions(&pg_dump, permissions).unwrap();
 
+        let pg_restore = fake_bin.join("pg_restore");
+        fs::write(&pg_restore, FAKE_PG_RESTORE).unwrap();
+        let mut permissions = fs::metadata(&pg_restore).unwrap().permissions();
+        permissions.set_mode(0o755);
+        fs::set_permissions(&pg_restore, permissions).unwrap();
+
         Self {
             root,
             config,
@@ -122,6 +147,7 @@ impl Fixture {
             fake_bin,
             empty_bin,
             args_log,
+            restore_log,
         }
     }
 
@@ -131,6 +157,9 @@ impl Fixture {
             .current_dir(&self.root)
             .env("PATH", path)
             .env("PMP_FAKE_PG_DUMP_LOG", &self.args_log)
+            .env("PMP_FAKE_PG_RESTORE_LOG", &self.restore_log)
+            .env_remove("PMP_FAKE_PG_DUMP_MODE")
+            .env_remove("PMP_FAKE_PG_RESTORE_MODE")
             .env_remove("PM_DATABASE_URL")
             .env_remove("PM_DATABASE_URL_FILE");
         command
@@ -621,7 +650,7 @@ fn restore_dry_run_lists_targets_without_writing() {
 }
 
 #[test]
-fn restore_without_dry_run_refuses_to_write() {
+fn restore_without_dry_run_requires_yes() {
     let root = temp_dir("restore-refuse");
     let backup = handcrafted_backup(
         &root.join("backup"),
@@ -638,7 +667,348 @@ fn restore_without_dry_run_refuses_to_write() {
         .arg(&target_config)
         .output()
         .unwrap();
-    assert_failure(&output, "--dry-run only");
+    assert_failure(&output, "--yes");
     assert!(!target_config.exists());
     let _ = fs::remove_dir_all(&root);
+}
+
+fn restore_targets(root: &Path) -> (PathBuf, PathBuf, PathBuf) {
+    let target = root.join("restore-target");
+    (
+        target.join("server_config.yml"),
+        target.join("data"),
+        target.join("plugins"),
+    )
+}
+
+fn handcrafted_restore_backup(root: &Path) -> PathBuf {
+    handcrafted_backup(
+        root,
+        &[
+            ("server_config.yml", CONFIG_WITH_DSN),
+            ("data/persistence-worker.wal.jsonl", b"wal-data"),
+            ("data/persistence-dead-letter.jsonl", b"dead-letter-data"),
+            ("data/extensions.json", b"{\"plugin\":true}"),
+            ("plugins/example.wasm", b"\0asm"),
+            ("postgres.dump", b"dump-data"),
+            ("BACKUP.json", b"{\"format_version\":1}"),
+        ],
+    )
+}
+
+#[test]
+fn backup_restore_round_trip_with_fake_pg_restore() {
+    let fixture = Fixture::new("restore-roundtrip");
+    let backup = handcrafted_restore_backup(&fixture.root.join("bundle"));
+    let (config, data, plugins) = restore_targets(&fixture.root);
+
+    let output = run({
+        let mut command = fixture.command(&fixture.fake_bin);
+        command
+            .args(["backup", "restore"])
+            .arg(&backup)
+            .arg("--yes")
+            .arg("--config")
+            .arg(&config)
+            .arg("--data-dir")
+            .arg(&data)
+            .arg("--plugins-dir")
+            .arg(&plugins);
+        command
+    });
+    assert!(
+        output.status.success(),
+        "stderr={}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        stdout.contains("Restore complete: 5 file(s) restored"),
+        "unexpected restore output: {stdout}"
+    );
+
+    assert_eq!(fs::read(&config).unwrap(), CONFIG_WITH_DSN);
+    assert_eq!(
+        fs::read(data.join("persistence-worker.wal.jsonl")).unwrap(),
+        b"wal-data"
+    );
+    assert_eq!(
+        fs::read(data.join("persistence-dead-letter.jsonl")).unwrap(),
+        b"dead-letter-data"
+    );
+    assert_eq!(
+        fs::read(data.join("extensions.json")).unwrap(),
+        b"{\"plugin\":true}"
+    );
+    assert_eq!(fs::read(plugins.join("example.wasm")).unwrap(), b"\0asm");
+
+    let log = fs::read_to_string(&fixture.restore_log).unwrap();
+    assert!(log.contains("--clean"), "{log}");
+    assert!(log.contains("--if-exists"), "{log}");
+    assert!(log.contains("--no-owner"), "{log}");
+    assert!(log.contains("postgres.dump"), "{log}");
+    assert!(
+        log.contains(&format!("PGDATABASE={CONFIG_DSN}")),
+        "DSN must be passed via PGDATABASE, not argv: {log}"
+    );
+    let argv_lines: Vec<&str> = log
+        .lines()
+        .take_while(|line| !line.starts_with("PGDATABASE="))
+        .collect();
+    assert!(
+        argv_lines.iter().all(|line| !line.contains("secret@")),
+        "DSN must not appear in pg_restore argv: {log}"
+    );
+}
+
+#[test]
+fn backup_restore_refuses_existing_targets_without_overwrite() {
+    let fixture = Fixture::new("restore-conflict");
+    let backup = handcrafted_restore_backup(&fixture.root.join("bundle"));
+    let (config, data, plugins) = restore_targets(&fixture.root);
+    fs::create_dir_all(config.parent().unwrap()).unwrap();
+    fs::write(&config, b"port: 12346\n").unwrap();
+
+    let output = run({
+        let mut command = fixture.command(&fixture.fake_bin);
+        command
+            .args(["backup", "restore"])
+            .arg(&backup)
+            .arg("--yes")
+            .arg("--config")
+            .arg(&config)
+            .arg("--data-dir")
+            .arg(&data)
+            .arg("--plugins-dir")
+            .arg(&plugins);
+        command
+    });
+    assert_failure(&output, "refusing to overwrite existing files");
+    assert_eq!(fs::read(&config).unwrap(), b"port: 12346\n");
+    assert!(!data.exists());
+    assert!(
+        !fixture.restore_log.exists(),
+        "pg_restore must not run when overwrite is refused"
+    );
+}
+
+#[test]
+fn backup_restore_overwrite_replaces_existing_targets() {
+    let fixture = Fixture::new("restore-overwrite");
+    let backup = handcrafted_restore_backup(&fixture.root.join("bundle"));
+    let (config, data, plugins) = restore_targets(&fixture.root);
+    fs::create_dir_all(config.parent().unwrap()).unwrap();
+    fs::write(&config, b"port: 9999\n").unwrap();
+
+    let output = run({
+        let mut command = fixture.command(&fixture.fake_bin);
+        command
+            .args(["backup", "restore"])
+            .arg(&backup)
+            .arg("--yes")
+            .arg("--overwrite")
+            .arg("--config")
+            .arg(&config)
+            .arg("--data-dir")
+            .arg(&data)
+            .arg("--plugins-dir")
+            .arg(&plugins);
+        command
+    });
+    assert!(
+        output.status.success(),
+        "stderr={}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(fs::read(&config).unwrap(), CONFIG_WITH_DSN);
+    assert_eq!(fs::read(plugins.join("example.wasm")).unwrap(), b"\0asm");
+}
+
+#[test]
+fn backup_restore_rejects_tampered_backup() {
+    let fixture = Fixture::new("restore-tampered");
+    let backup = handcrafted_restore_backup(&fixture.root.join("bundle"));
+    fs::write(
+        backup.join("data/persistence-worker.wal.jsonl"),
+        b"tampered",
+    )
+    .unwrap();
+    let (config, data, plugins) = restore_targets(&fixture.root);
+
+    let output = run({
+        let mut command = fixture.command(&fixture.fake_bin);
+        command
+            .args(["backup", "restore"])
+            .arg(&backup)
+            .arg("--yes")
+            .arg("--config")
+            .arg(&config)
+            .arg("--data-dir")
+            .arg(&data)
+            .arg("--plugins-dir")
+            .arg(&plugins);
+        command
+    });
+    assert_failure(&output, "checksum mismatch");
+    assert!(!config.exists());
+    assert!(!data.exists());
+    assert!(
+        !fixture.restore_log.exists(),
+        "pg_restore must not run for a tampered backup"
+    );
+}
+
+#[test]
+fn backup_restore_rejects_missing_backup_file() {
+    let fixture = Fixture::new("restore-missing-file");
+    let backup = handcrafted_restore_backup(&fixture.root.join("bundle"));
+    fs::remove_file(backup.join("data/persistence-dead-letter.jsonl")).unwrap();
+    let (config, data, plugins) = restore_targets(&fixture.root);
+
+    let output = run({
+        let mut command = fixture.command(&fixture.fake_bin);
+        command
+            .args(["backup", "restore"])
+            .arg(&backup)
+            .arg("--yes")
+            .arg("--config")
+            .arg(&config)
+            .arg("--data-dir")
+            .arg(&data)
+            .arg("--plugins-dir")
+            .arg(&plugins);
+        command
+    });
+    assert_failure(&output, "missing file in backup");
+    assert!(!config.exists());
+    assert!(!fixture.restore_log.exists());
+}
+
+#[test]
+fn backup_restore_fails_closed_when_pg_restore_is_missing() {
+    let fixture = Fixture::new("restore-missing-pg-restore");
+    let backup = handcrafted_restore_backup(&fixture.root.join("bundle"));
+    let (config, data, plugins) = restore_targets(&fixture.root);
+
+    let output = run({
+        let mut command = fixture.command(&fixture.empty_bin);
+        command
+            .args(["backup", "restore"])
+            .arg(&backup)
+            .arg("--yes")
+            .arg("--config")
+            .arg(&config)
+            .arg("--data-dir")
+            .arg(&data)
+            .arg("--plugins-dir")
+            .arg(&plugins);
+        command
+    });
+    assert_failure(&output, "pg_restore not found");
+    assert_failure(&output, "pg_restore --clean --if-exists");
+    assert!(!config.exists(), "no file may be restored without pg_restore");
+    assert!(!data.exists());
+}
+
+#[test]
+fn backup_restore_fails_closed_when_pg_restore_fails() {
+    let fixture = Fixture::new("restore-pg-restore-fails");
+    let backup = handcrafted_restore_backup(&fixture.root.join("bundle"));
+    let (config, data, plugins) = restore_targets(&fixture.root);
+
+    let output = run({
+        let mut command = fixture.command(&fixture.fake_bin);
+        command
+            .env("PMP_FAKE_PG_RESTORE_MODE", "fail")
+            .args(["backup", "restore"])
+            .arg(&backup)
+            .arg("--yes")
+            .arg("--config")
+            .arg(&config)
+            .arg("--data-dir")
+            .arg(&data)
+            .arg("--plugins-dir")
+            .arg(&plugins);
+        command
+    });
+    assert_failure(&output, "pg_restore failed with exit code 25");
+    assert_failure(&output, "pre-restore backup");
+    assert!(
+        !config.exists(),
+        "file restoration must be skipped after pg_restore fails"
+    );
+    assert!(!data.exists());
+}
+
+#[test]
+fn backup_create_fails_when_non_empty_data_dir_missing_wal() {
+    let fixture = Fixture::new("nonempty-missing-wal");
+    fs::remove_file(fixture.data.join("persistence-worker.wal.jsonl")).unwrap();
+
+    let output = run({
+        let mut command = fixture.command(&fixture.fake_bin);
+        command
+            .args(["backup", "create"])
+            .arg(&fixture.output)
+            .arg("--config")
+            .arg(&fixture.config)
+            .arg("--data-dir")
+            .arg(&fixture.data)
+            .arg("--plugins-dir")
+            .arg(&fixture.plugins);
+        command
+    });
+    assert_failure(&output, "--allow-empty");
+    assert_failure(&output, "not empty");
+    let leftovers = fs::read_dir(&fixture.output)
+        .unwrap()
+        .collect::<Result<Vec<_>, _>>()
+        .unwrap();
+    assert!(leftovers.is_empty(), "failed backup must be cleaned up");
+}
+
+#[test]
+fn backup_create_allow_empty_records_missing_wal_and_dlq_as_absent() {
+    let fixture = Fixture::new("allow-empty");
+    fs::remove_file(fixture.data.join("persistence-worker.wal.jsonl")).unwrap();
+    fs::remove_file(fixture.data.join("persistence-dead-letter.jsonl")).unwrap();
+
+    let output = run({
+        let mut command = fixture.command(&fixture.fake_bin);
+        command
+            .args(["backup", "create"])
+            .arg(&fixture.output)
+            .arg("--allow-empty")
+            .arg("--config")
+            .arg(&fixture.config)
+            .arg("--data-dir")
+            .arg(&fixture.data)
+            .arg("--plugins-dir")
+            .arg(&fixture.plugins);
+        command
+    });
+    assert!(
+        output.status.success(),
+        "stderr={}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let backup_dir = fixture.backup_dir();
+    let metadata: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(backup_dir.join("BACKUP.json")).unwrap()).unwrap();
+    assert_eq!(metadata["artifacts"]["wal"]["status"], "absent");
+    assert_eq!(metadata["artifacts"]["dead_letter"]["status"], "absent");
+    assert_eq!(metadata["artifacts"]["extensions"]["status"], "included");
+
+    let verify = run({
+        let mut command = fixture.command(&fixture.fake_bin);
+        command
+            .args(["backup", "verify"])
+            .arg(backup_dir.as_os_str());
+        command
+    });
+    assert!(
+        verify.status.success(),
+        "stderr={}",
+        String::from_utf8_lossy(&verify.stderr)
+    );
 }

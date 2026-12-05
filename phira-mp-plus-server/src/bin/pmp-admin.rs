@@ -5,9 +5,10 @@
 //! backup code from the server hot path.
 //!
 //! Usage:
-//!   pmp-admin backup create [OUTPUT_DIR] [--config PATH] [--data-dir DIR] [--plugins-dir DIR]
+//!   pmp-admin backup create [OUTPUT_DIR] [--config PATH] [--data-dir DIR] [--plugins-dir DIR] [--allow-empty]
 //!   pmp-admin backup verify <BACKUP_DIR>
-//!   pmp-admin restore --dry-run <BACKUP_DIR> [--config PATH] [--data-dir DIR] [--plugins-dir DIR]
+//!   pmp-admin backup restore <BACKUP_DIR> [--dry-run] [--yes] [--overwrite] [--config PATH] [--data-dir DIR] [--plugins-dir DIR]
+//!   pmp-admin restore <BACKUP_DIR> ...   (alias of `backup restore`)
 
 use std::path::{Path, PathBuf};
 
@@ -21,26 +22,37 @@ mod backup;
 
 const USAGE: &str = "\
 Usage:
-  pmp-admin backup create [OUTPUT_DIR] [--config PATH] [--data-dir DIR] [--plugins-dir DIR]
+  pmp-admin backup create [OUTPUT_DIR] [--config PATH] [--data-dir DIR] [--plugins-dir DIR] [--allow-empty]
   pmp-admin backup verify <BACKUP_DIR>
-  pmp-admin restore --dry-run <BACKUP_DIR> [--config PATH] [--data-dir DIR] [--plugins-dir DIR]
+  pmp-admin backup restore <BACKUP_DIR> [--dry-run] [--yes] [--overwrite] [--config PATH] [--data-dir DIR] [--plugins-dir DIR]
+  pmp-admin restore <BACKUP_DIR> ...   (alias of `backup restore`)
 
 Backup:
   create copies the config, WAL, dead-letter journal, extension data, plugins
   and a PostgreSQL logical dump into a timestamped directory and writes a
-  SHA-256 manifest. Every required artifact must exist or the backup fails.
+  SHA-256 manifest. Required artifacts must exist or the backup fails. A fresh
+  installation (data directory missing or empty) may record WAL/DLQ/extensions/
+  plugins as absent; an existing data directory missing WAL or DLQ fails unless
+  --allow-empty is passed.
 
   verify checks every manifest entry, ensures no file is left unlisted, and
   requires a non-empty postgres.dump.
 
-  restore currently supports --dry-run only: it lists the files that would be
-  restored and any existing targets that would be overwritten, without writing.
+  restore verifies the manifest/SHA-256 checksums, runs
+  `pg_restore --clean --if-exists` against the database, then restores config,
+  WAL, DLQ, extensions and plugins. A real restore requires --yes. Existing
+  target files are refused unless --overwrite is passed; create a safety
+  backup with `backup create` first.
 
 Options:
-  --config PATH       server_config.yml to back up / default config detection
+  --config PATH       server_config.yml to back up / restore target
   --data-dir DIR      directory containing WAL/DLQ/extensions (default: data)
   --plugins-dir DIR   plugins directory (default: plugins)
-  --dry-run           restore only: print the plan without writing
+  --allow-empty       backup create: record missing WAL/DLQ as absent even when
+                      the data directory is not empty
+  --dry-run           restore: print the plan without writing
+  --yes, -y           restore: confirm a real restore
+  --overwrite         restore: replace existing target files
   -h, --help          show this help";
 
 fn main() {
@@ -72,6 +84,9 @@ struct Options {
     data_dir: Option<String>,
     plugins_dir: Option<String>,
     dry_run: bool,
+    yes: bool,
+    overwrite: bool,
+    allow_empty: bool,
     positionals: Vec<String>,
 }
 
@@ -94,6 +109,18 @@ fn parse_options(args: &[String]) -> Result<Options, String> {
             }
             "--dry-run" => {
                 options.dry_run = true;
+                index += 1;
+            }
+            "--yes" | "-y" => {
+                options.yes = true;
+                index += 1;
+            }
+            "--overwrite" => {
+                options.overwrite = true;
+                index += 1;
+            }
+            "--allow-empty" => {
+                options.allow_empty = true;
                 index += 1;
             }
             "-h" | "--help" => {
@@ -125,6 +152,7 @@ fn run_backup(args: &[String]) -> Result<(), String> {
     match subcommand.as_str() {
         "create" => backup_create(&args[1..]),
         "verify" => backup_verify(&args[1..]),
+        "restore" => run_restore(&args[1..]),
         other => Err(format!("unknown backup subcommand: {other}\n\n{USAGE}")),
     }
 }
@@ -134,6 +162,11 @@ fn backup_create(args: &[String]) -> Result<(), String> {
     if options.positionals.len() > 1 {
         return Err(format!(
             "backup create accepts at most one output directory\n\n{USAGE}"
+        ));
+    }
+    if options.dry_run || options.yes || options.overwrite {
+        return Err(format!(
+            "backup create does not accept restore options (--dry-run/--yes/--overwrite)\n\n{USAGE}"
         ));
     }
     let output_dir = options
@@ -167,6 +200,7 @@ fn backup_create(args: &[String]) -> Result<(), String> {
         plugins,
         output_dir: PathBuf::from(output_dir),
         database_url,
+        allow_empty: options.allow_empty,
     })?;
 
     println!("Backup created: {}", report.backup_dir.display());
@@ -184,6 +218,9 @@ fn backup_verify(args: &[String]) -> Result<(), String> {
         || options.data_dir.is_some()
         || options.plugins_dir.is_some()
         || options.dry_run
+        || options.yes
+        || options.overwrite
+        || options.allow_empty
     {
         return Err(format!(
             "backup verify does not accept create/restore options\n\n{USAGE}"
@@ -202,34 +239,70 @@ fn backup_verify(args: &[String]) -> Result<(), String> {
 
 fn run_restore(args: &[String]) -> Result<(), String> {
     let options = parse_options(args)?;
-    if !options.dry_run {
-        return Err("restore currently supports --dry-run only; no files were written".to_string());
+    if options.allow_empty {
+        return Err("--allow-empty only applies to backup create".to_string());
     }
     let [path] = options.positionals.as_slice() else {
-        return Err(
-            "usage: pmp-admin restore --dry-run <BACKUP_DIR> [--config PATH] [--data-dir DIR] [--plugins-dir DIR]"
-                .to_string(),
-        );
+        return Err(format!(
+            "usage: pmp-admin backup restore <BACKUP_DIR> [--dry-run] [--yes] [--overwrite] \
+             [--config PATH] [--data-dir DIR] [--plugins-dir DIR]\n\n{USAGE}"
+        ));
     };
     let targets = backup::RestoreTargets {
         config_path: PathBuf::from(
             options
                 .config
+                .clone()
                 .unwrap_or_else(|| backup::CONFIG_FILE.to_string()),
         ),
         data_dir: PathBuf::from(
             options
                 .data_dir
+                .clone()
                 .unwrap_or_else(|| backup::DATA_SUBDIR.to_string()),
         ),
         plugins_dir: PathBuf::from(
             options
                 .plugins_dir
+                .clone()
                 .unwrap_or_else(|| backup::PLUGINS_SUBDIR.to_string()),
         ),
     };
-    let plan = backup::plan_restore(path, &targets)?;
-    print_restore_plan(&plan);
+
+    if options.dry_run {
+        let plan = backup::plan_restore(path, &targets)?;
+        print_restore_plan(&plan);
+        return Ok(());
+    }
+
+    if !options.yes {
+        return Err(format!(
+            "restore requires --yes to confirm; use --dry-run to inspect the plan first. \
+             No files were written.\n\n{USAGE}"
+        ));
+    }
+
+    let database_url = resolve_restore_database_url(&targets.config_path, Path::new(path))?;
+    let report = backup::restore_backup(
+        path,
+        &backup::RestoreOptions {
+            targets,
+            database_url,
+            overwrite: options.overwrite,
+        },
+    )?;
+    println!(
+        "Restore complete: {} file(s) restored, PostgreSQL dump applied",
+        report.files_restored
+    );
+    println!(
+        "  database restored: {}",
+        if report.database_restored {
+            "yes"
+        } else {
+            "no"
+        }
+    );
     Ok(())
 }
 
@@ -367,11 +440,42 @@ fn resolve_database_url(config: &backup::ConfigPaths) -> Result<String, String> 
                 .to_string(),
         );
     };
-    let database_url = database_url.trim();
-    if !database_url.starts_with("postgres://") && !database_url.starts_with("postgresql://") {
+    validate_database_url(&database_url)
+}
+
+/// Resolve the database to restore into: environment first, then the current
+/// target config (if it exists), then the config inside the backup bundle.
+fn resolve_restore_database_url(target_config: &Path, backup_dir: &Path) -> Result<String, String> {
+    if let Some(database_url) = database_url_from_env()? {
+        return validate_database_url(&database_url);
+    }
+    let backup_config = backup_dir.join(backup::CONFIG_FILE);
+    for candidate in [target_config, backup_config.as_path()] {
+        if !candidate.is_file() {
+            continue;
+        }
+        let config = backup::read_config_file(candidate)?;
+        if let Some(database_url) = config
+            .database_url
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+        {
+            return validate_database_url(database_url);
+        }
+    }
+    Err(
+        "database URL is required for pg_restore; set database_url in the target or backup config, PM_DATABASE_URL, or PM_DATABASE_URL_FILE"
+            .to_string(),
+    )
+}
+
+fn validate_database_url(value: &str) -> Result<String, String> {
+    let value = value.trim();
+    if !value.starts_with("postgres://") && !value.starts_with("postgresql://") {
         return Err("database URL must start with postgres:// or postgresql://".to_string());
     }
-    Ok(database_url.to_string())
+    Ok(value.to_string())
 }
 
 fn database_url_from_env() -> Result<Option<String>, String> {

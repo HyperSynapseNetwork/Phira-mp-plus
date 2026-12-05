@@ -13,7 +13,13 @@
 //!
 //! Explicitly configured file/directory paths must exist; only the built-in
 //! default layout (or the standard files inside an explicitly selected
-//! `--data-dir`) may be empty on a fresh installation.
+//! `--data-dir`) may be empty on a fresh installation. An existing data
+//! directory missing WAL or DLQ requires `--allow-empty` and is then recorded
+//! as `absent` in `BACKUP.json`.
+//!
+//! Restore verifies the manifest first, runs `pg_restore --clean --if-exists`,
+//! then copies the config/WAL/DLQ/extensions/plugins files. Existing target
+//! files are refused unless the caller explicitly allows an overwrite.
 //!
 //! This module is NOT part of the server runtime. It is only used by the
 //! standalone `pmp-admin` binary (`src/bin/pmp-admin.rs`).
@@ -95,6 +101,9 @@ pub struct BackupOptions {
     pub plugins: ArtifactPath,
     pub output_dir: PathBuf,
     pub database_url: String,
+    /// Explicit opt-in for an existing data directory that is missing the WAL
+    /// or dead-letter journal. Fresh installations are detected automatically.
+    pub allow_empty: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -190,14 +199,83 @@ pub fn create_backup(options: &BackupOptions) -> Result<BackupReport, String> {
 
 fn validate_backup_inputs(options: &BackupOptions) -> Result<(), String> {
     require_regular_file(&options.config_path, "config file")?;
-    file_present(&options.wal, "persistence WAL")?;
-    file_present(&options.dead_letter, "persistence dead-letter journal")?;
+    let wal_present = file_present(&options.wal, "persistence WAL")?;
+    let dead_letter_present =
+        file_present(&options.dead_letter, "persistence dead-letter journal")?;
     file_present(&options.extensions, "extensions data")?;
     directory_present(&options.plugins, "plugins directory")?;
     if options.database_url.trim().is_empty() {
         return Err("database URL is required for the PostgreSQL dump".to_string());
     }
+
+    // OPS-11-05: a fresh installation may legitimately have no WAL/DLQ yet,
+    // but a data directory that already contains files must not silently
+    // produce an incomplete backup. `--allow-empty` is the explicit opt-in.
+    let non_empty_parent = if !options.allow_empty && (!wal_present || !dead_letter_present) {
+        first_non_empty_parent(&options.wal.path, &options.dead_letter.path)?
+    } else {
+        None
+    };
+    if let Some(dir) = non_empty_parent {
+        return Err(format!(
+            "data directory '{}' is not empty but required persistence artifact(s) \
+             are missing (wal present: {wal_present}, dead-letter present: \
+             {dead_letter_present}); pass --allow-empty to record the missing \
+             artifact(s) as absent",
+            dir.display()
+        ));
+    }
     Ok(())
+}
+
+/// Return the first existing, non-empty parent directory of the WAL or
+/// dead-letter paths. Used to distinguish a fresh installation from an
+/// existing data directory with missing persistence files.
+fn first_non_empty_parent<'a>(
+    wal: &'a Path,
+    dead_letter: &'a Path,
+) -> Result<Option<&'a Path>, String> {
+    let mut seen = Vec::new();
+    for path in [wal, dead_letter] {
+        let Some(parent) = path.parent() else {
+            continue;
+        };
+        let parent = if parent.as_os_str().is_empty() {
+            Path::new(".")
+        } else {
+            parent
+        };
+        if seen.contains(&parent) {
+            continue;
+        }
+        seen.push(parent);
+        if directory_has_entries(parent)? {
+            return Ok(Some(parent));
+        }
+    }
+    Ok(None)
+}
+
+fn directory_has_entries(path: &Path) -> Result<bool, String> {
+    match fs::read_dir(path) {
+        Ok(mut entries) => match entries.next() {
+            Some(entry) => {
+                entry.map_err(|e| {
+                    format!(
+                        "cannot read data directory '{}' while checking backup completeness: {e}",
+                        path.display()
+                    )
+                })?;
+                Ok(true)
+            }
+            None => Ok(false),
+        },
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(format!(
+            "cannot read data directory '{}' while checking backup completeness: {e}",
+            path.display()
+        )),
+    }
 }
 
 fn require_regular_file(path: &Path, role: &str) -> Result<(), String> {
@@ -886,6 +964,158 @@ fn target_action(target: &Path) -> RestoreAction {
     }
 }
 
+/// Options for a real (non-dry-run) restore.
+#[derive(Debug, Clone)]
+pub struct RestoreOptions {
+    pub targets: RestoreTargets,
+    pub database_url: String,
+    /// Explicit opt-in to replace existing target files. Callers must back up
+    /// the current state first; the default is to refuse an overwrite.
+    pub overwrite: bool,
+}
+
+#[derive(Debug)]
+pub struct RestoreReport {
+    pub files_restored: usize,
+    pub database_restored: bool,
+}
+
+const MANUAL_ROLLBACK_HINT: &str = "restore the pre-restore backup's postgres.dump with \
+     `pg_restore --clean --if-exists --no-owner -d <database> <backup>/postgres.dump`, \
+     or restore an older complete bundle with `pmp-admin backup restore <dir> --yes --overwrite`";
+
+/// Restore a verified backup bundle.
+///
+/// The PostgreSQL dump is restored first (`pg_restore --clean --if-exists`);
+/// only after it succeeds are the config/WAL/DLQ/extensions/plugins files
+/// copied. A failure before file restoration leaves the file tree untouched so
+/// the operator can retry or roll back the database.
+pub fn restore_backup(path: &str, options: &RestoreOptions) -> Result<RestoreReport, String> {
+    if options.database_url.trim().is_empty() {
+        return Err("database URL is required for pg_restore".to_string());
+    }
+    let plan = plan_restore(path, &options.targets)?;
+    if !options.overwrite && !plan.conflicts.is_empty() {
+        let mut message = String::from(
+            "refusing to overwrite existing files; create a backup of the current state \
+             (`pmp-admin backup create ...`) and re-run with --overwrite. Existing targets:\n",
+        );
+        for conflict in &plan.conflicts {
+            message.push_str(&format!("  - {}\n", conflict.display()));
+        }
+        return Err(message);
+    }
+
+    run_pg_restore(
+        &options.database_url,
+        &plan.backup_dir.join(POSTGRES_DUMP_FILE),
+    )?;
+
+    let mut files_restored = 0usize;
+    for entry in &plan.entries {
+        let Some(target) = &entry.target else {
+            continue;
+        };
+        let source = plan.backup_dir.join(&entry.source);
+        replace_with_file(&source, target).map_err(|e| {
+            format!(
+                "{e}; the database restore already completed and {files_restored} file(s) \
+                 were restored. Fix the target path and re-run, or recover manually from '{}'. \
+                 {MANUAL_ROLLBACK_HINT}",
+                plan.backup_dir.display()
+            )
+        })?;
+        files_restored += 1;
+    }
+
+    Ok(RestoreReport {
+        files_restored,
+        database_restored: true,
+    })
+}
+
+fn run_pg_restore(database_url: &str, dump_path: &Path) -> Result<(), String> {
+    let output = Command::new("pg_restore")
+        .arg("--clean")
+        .arg("--if-exists")
+        .arg("--no-owner")
+        .arg("--no-password")
+        .arg(dump_path)
+        // Keep the DSN out of argv, matching backup create.
+        .env("PGDATABASE", database_url)
+        .output()
+        .map_err(|e| {
+            if e.kind() == std::io::ErrorKind::NotFound {
+                format!(
+                    "pg_restore not found in PATH; install the PostgreSQL client tools. \
+                     Nothing was restored. {MANUAL_ROLLBACK_HINT}"
+                )
+            } else {
+                format!(
+                    "cannot run pg_restore: {e}. Nothing was restored. {MANUAL_ROLLBACK_HINT}"
+                )
+            }
+        })?;
+
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let stderr = stderr.trim();
+        let detail = if stderr.is_empty() {
+            String::new()
+        } else {
+            format!(": {stderr}")
+        };
+        return Err(format!(
+            "pg_restore failed with {}{detail}; the database may be partially modified, \
+             file restoration was skipped. {MANUAL_ROLLBACK_HINT}",
+            describe_exit_status(&output.status)
+        ));
+    }
+    Ok(())
+}
+
+fn replace_with_file(source: &Path, target: &Path) -> Result<(), String> {
+    let parent = target.parent().ok_or_else(|| {
+        format!(
+            "restore target '{}' has no parent directory",
+            target.display()
+        )
+    })?;
+    fs::create_dir_all(parent)
+        .map_err(|e| format!("cannot create restore directory '{}': {e}", parent.display()))?;
+    let file_name = target
+        .file_name()
+        .and_then(|name| name.to_str())
+        .ok_or_else(|| {
+            format!(
+                "restore target '{}' has no usable file name",
+                target.display()
+            )
+        })?;
+    let temp = parent.join(format!(".{file_name}.pmp-restore-{}.tmp", std::process::id()));
+
+    if let Err(e) = fs::copy(source, &temp) {
+        let _ = fs::remove_file(&temp);
+        return Err(format!(
+            "cannot copy '{}' to '{}': {e}",
+            source.display(),
+            temp.display()
+        ));
+    }
+    #[cfg(windows)]
+    if target.exists() {
+        if let Err(e) = fs::remove_file(target) {
+            let _ = fs::remove_file(&temp);
+            return Err(format!("cannot replace '{}': {e}", target.display()));
+        }
+    }
+    if let Err(e) = fs::rename(&temp, target) {
+        let _ = fs::remove_file(&temp);
+        return Err(format!("cannot move '{temp}' to '{}': {e}", target.display()));
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1052,6 +1282,7 @@ mod tests {
             plugins: ArtifactPath::required(root.join("missing-plugins")),
             output_dir: root.join("backups"),
             database_url: "postgres://localhost/test".to_string(),
+            allow_empty: false,
         };
 
         let err = create_backup(&options).unwrap_err();
@@ -1079,6 +1310,7 @@ mod tests {
             plugins: ArtifactPath::default_layout(root.join("plugins")),
             output_dir: root.join("backups"),
             database_url: "postgres://localhost/pmp".to_string(),
+            allow_empty: false,
         };
 
         validate_backup_inputs(&options).unwrap();
@@ -1104,10 +1336,65 @@ mod tests {
             plugins: ArtifactPath::default_layout(root.join("plugins")),
             output_dir: root.join("backups"),
             database_url: "postgres://localhost/pmp".to_string(),
+            allow_empty: false,
         };
 
         let err = validate_backup_inputs(&options).unwrap_err();
         assert!(err.contains("persistence WAL"), "{err}");
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn validation_rejects_missing_wal_in_non_empty_data_dir() {
+        let root = temp_dir("nonempty-missing-wal");
+        let data = root.join("data");
+        fs::create_dir_all(&data).unwrap();
+        fs::write(data.join("extensions.json"), b"{}").unwrap();
+        fs::write(
+            root.join("server_config.yml"),
+            b"port: 12346\ndatabase_url: postgres://localhost/pmp\n",
+        )
+        .unwrap();
+        let options = BackupOptions {
+            config_path: root.join("server_config.yml"),
+            wal: ArtifactPath::default_layout(data.join(WAL_FILE_NAME)),
+            dead_letter: ArtifactPath::default_layout(data.join(DEAD_LETTER_FILE_NAME)),
+            extensions: ArtifactPath::default_layout(data.join(EXTENSIONS_FILE_NAME)),
+            plugins: ArtifactPath::default_layout(root.join("plugins")),
+            output_dir: root.join("backups"),
+            database_url: "postgres://localhost/pmp".to_string(),
+            allow_empty: false,
+        };
+
+        let err = validate_backup_inputs(&options).unwrap_err();
+        assert!(err.contains("--allow-empty"), "{err}");
+        assert!(err.contains("not empty"), "{err}");
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn validation_allow_empty_accepts_missing_wal_in_non_empty_data_dir() {
+        let root = temp_dir("nonempty-allow-empty");
+        let data = root.join("data");
+        fs::create_dir_all(&data).unwrap();
+        fs::write(data.join("extensions.json"), b"{}").unwrap();
+        fs::write(
+            root.join("server_config.yml"),
+            b"port: 12346\ndatabase_url: postgres://localhost/pmp\n",
+        )
+        .unwrap();
+        let options = BackupOptions {
+            config_path: root.join("server_config.yml"),
+            wal: ArtifactPath::default_layout(data.join(WAL_FILE_NAME)),
+            dead_letter: ArtifactPath::default_layout(data.join(DEAD_LETTER_FILE_NAME)),
+            extensions: ArtifactPath::default_layout(data.join(EXTENSIONS_FILE_NAME)),
+            plugins: ArtifactPath::default_layout(root.join("plugins")),
+            output_dir: root.join("backups"),
+            database_url: "postgres://localhost/pmp".to_string(),
+            allow_empty: true,
+        };
+
+        validate_backup_inputs(&options).unwrap();
         let _ = fs::remove_dir_all(&root);
     }
 }
