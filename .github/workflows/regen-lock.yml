@@ -1,7 +1,9 @@
 name: Regenerate Lock
 
 on:
-  workflow_dispatch:
+  push:
+    paths:
+      - .github/regen-lock-trigger
 
 permissions:
   contents: write
