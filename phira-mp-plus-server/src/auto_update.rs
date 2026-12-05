@@ -521,29 +521,60 @@ fn verify_file_sha256(path: &std::path::Path, expected: &str) -> Result<()> {
     Ok(())
 }
 
-/// 替换自身可执行文件。
+/// 替换自身可执行文件，并保留上一份二进制为 `<exe>.bak`。
 ///
-/// Linux 下运行中的二进制可被覆盖（unlink+rename）。优先原子 rename；
-/// 跨文件系统（EXDEV，如 data/ 为挂载卷而可执行文件在容器镜像层）时
-/// 回退为复制到目标目录后再次 rename，保证替换原子性。
+/// Linux 下运行中的二进制可通过 unlink+rename 替换。跨文件系统（EXDEV，
+/// 如 data/ 为挂载卷而可执行文件在镜像层）时，先在同一目录创建一个
+/// `create_new` 临时文件（拒绝跟随预置符号链接），写入、fsync 后再 rename。
 fn replace_executable(tmp_path: &str, target: &std::path::Path) -> Result<()> {
     #[cfg(unix)]
     {
+        use std::io::Write;
+        use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+
+        let backup = target.with_extension("bak");
+        match std::fs::copy(target, &backup) {
+            Ok(_) => {
+                let _ = std::fs::set_permissions(&backup, std::fs::Permissions::from_mode(0o755));
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => warn!(%error, "failed to back up the current executable"),
+        }
+
         match std::fs::rename(tmp_path, target) {
             Ok(()) => Ok(()),
             Err(e) if e.raw_os_error() == Some(libc::EXDEV) => {
                 let target_dir = target
                     .parent()
                     .ok_or_else(|| anyhow!("可执行文件目录不可用"))?;
-                let fallback = target_dir.join(format!(".pmp-update-{}", std::process::id()));
-                std::fs::copy(tmp_path, &fallback)
-                    .map_err(|e| anyhow!("复制更新文件失败（{}）: {e}", fallback.display()))?;
-                {
-                    use std::os::unix::fs::PermissionsExt;
+                let fallback = target_dir.join(format!(
+                    ".pmp-update-{}-{}",
+                    std::process::id(),
+                    std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .map(|d| d.as_nanos())
+                        .unwrap_or(0)
+                ));
+                let copy_result = (|| -> Result<()> {
+                    let mut source = std::fs::File::open(tmp_path)?;
+                    let mut destination = std::fs::OpenOptions::new()
+                        .write(true)
+                        .create_new(true)
+                        .mode(0o600)
+                        .open(&fallback)
+                        .map_err(|e| anyhow!("创建临时更新文件失败（{}）: {e}", fallback.display()))?;
+                    std::io::copy(&mut source, &mut destination)?;
+                    destination.flush()?;
+                    destination.sync_all()?;
+                    drop(destination);
                     std::fs::set_permissions(&fallback, std::fs::Permissions::from_mode(0o755))?;
+                    std::fs::rename(&fallback, target)
+                        .map_err(|e| anyhow!("替换可执行文件失败（{}）: {e}", target.display()))
+                })();
+                if copy_result.is_err() {
+                    let _ = std::fs::remove_file(&fallback);
                 }
-                std::fs::rename(&fallback, target)
-                    .map_err(|e| anyhow!("替换可执行文件失败（{}）: {e}", target.display()))
+                copy_result
             }
             Err(e) => Err(anyhow!("替换可执行文件失败（{}）: {e}", target.display())),
         }
@@ -914,6 +945,26 @@ mod tests {
         assert_eq!(super::content_range_start("bytes 128-255/256"), Some(128));
         assert_eq!(super::content_range_start("items 0-1/2"), None);
         assert_eq!(super::content_range_start("bytes -/1"), None);
+    }
+
+    #[test]
+    fn executable_replacement_keeps_a_backup() {
+        let dir = std::env::temp_dir().join(format!("pmp-update-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let target = dir.join("server");
+        let staged = dir.join("staged");
+        std::fs::write(&target, b"old").unwrap();
+        std::fs::write(&staged, b"new").unwrap();
+
+        super::replace_executable(staged.to_str().unwrap(), &target).unwrap();
+        assert_eq!(std::fs::read(&target).unwrap(), b"new");
+        assert_eq!(
+            std::fs::read(dir.join("server.bak")).unwrap(),
+            b"old",
+            "the previous executable must stay available for rollback"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
