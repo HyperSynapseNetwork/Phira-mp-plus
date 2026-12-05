@@ -1133,7 +1133,7 @@ Get registered command stats.
 
 ### 概述
 
-PMP 通过 Unix Domain Socket 暴露全部管理能力给外部工具（PPB、Web 后端、运维脚本等）。
+PMP 通过 Unix Domain Socket 向外部工具（PPB、Web 后端、运维脚本等）暴露大部分管理能力。
 
 **设计原则：**
 - PMP 不依赖任何消费者——没有连接时 PMP 正常运行
@@ -1203,6 +1203,8 @@ PMP 通过 Unix Domain Socket 暴露全部管理能力给外部工具（PPB、We
 ```
 
 ### 命令（外部工具 → PMP）
+
+以下为常用命令；完整集合以 `src/openuds/dispatch.rs` 为准。
 
 #### 房间管理
 
@@ -1318,19 +1320,21 @@ PMP 通过 Unix Domain Socket 暴露全部管理能力给外部工具（PPB、We
 
 ### 事件（PMP → 外部工具）
 
+以下为常用事件；完整集合以 `src/openuds/events.rs` 为准。
+
 | 事件 | 数据 | 说明 |
 |------|------|------|
-| `room.created` | `{room_id, uuid, data}` | 房间创建 |
-| `room.joined` | `{room_id, user_id, monitor}` | 玩家加入 |
-| `room.left` | `{room_id, user_id, reason}` | 玩家离开 |
-| `room.updated` | `{room_id, changes}` | 配置变化 |
-| `round.scored` | `{room_id, user_id, score, chart_id, ...}` | 玩家完成 |
-| `round.completed` | `{room_id, round_id, results}` | 轮次结束 |
-| `user.online` | `{user_id, name}` | 玩家上线 |
-| `user.offline` | `{user_id}` | 玩家离线 |
-| `server.heartbeat` | `{users, rooms, sessions, ...}` | 定期统计 |
-| `stream.touches` | `{user_id, frames, sequence, room, round, timestamp}` | 触控数据流（对局实时投递：玩家触控批次，`round` 为当前轮次 UUID 或 null） |
-| `stream.judges` | `{user_id, events, sequence, room, round, timestamp}` | 判定数据流（对局实时投递：玩家判定批次，`round` 为当前轮次 UUID 或 null） |
+| `room.created` | `{room_id, uuid}` | 房间创建 |
+| `room.joined` | `{room_id, user_id}` | 玩家加入 |
+| `room.left` | `{room_id, user_id}` | 玩家离开 |
+| `room.updated` | `{room_id, ...}` | 配置变化（locked/cycle/state/host_id/chart_id/ready 等） |
+| `round.started` | `{room_id, round_id}` | 轮次开始 |
+| `round.completed` | `{room_id, round_id}` | 轮次结束 |
+| `user.online` | `{user_id, name, ip}` | 玩家上线（IP 已掩码） |
+| `user.offline` | `{user_id, name}` | 玩家离线 |
+| `server.heartbeat` | `{users, rooms, sessions}` | 定期统计 |
+
+`subscribe_stream` 的高频数据不是事件帧，而是 `{"type":"stream","stream":"touches"|"judges"|"logs",...}`；touches/judges 帧另带 `sequence`、`room`、`round`、`timestamp`。
 
 ### 订阅模型
 
