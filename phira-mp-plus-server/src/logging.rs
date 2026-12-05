@@ -429,6 +429,22 @@ pub fn take_openuds_log_rx() -> Option<mpsc::Receiver<crate::history::LogHistory
     lock.lock().unwrap().take()
 }
 
+/// Result of one log retention pass.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct LogCleanupReport {
+    /// Files successfully archived or deleted.
+    pub handled: usize,
+    /// Archive or deletion operations that failed. Each failure is also logged
+    /// with the affected path and the underlying error.
+    pub failed: usize,
+}
+
+impl LogCleanupReport {
+    pub fn is_clean(&self) -> bool {
+        self.failed == 0
+    }
+}
+
 /// 每日日志归档 + 保留清理。按文件名前缀过滤，只处理本服务产出的轮转文件
 /// （`{file_name}.YYYY-MM-DD-HH` 与归档 `{file_name}.YYYY-MM-DD.tar.gz`）。
 ///
@@ -436,10 +452,14 @@ pub fn take_openuds_log_rx() -> Option<mpsc::Receiver<crate::history::LogHistory
 ///   删除原文（当天文件保持明文可读）；
 /// - 超过 `retention_days` 天的明文/归档文件 → 删除（0 = 不清理）。
 ///
-/// 返回处理过的文件数（归档 + 删除），供调用方记录。
-pub fn cleanup_old_logs(log_dir: &Path, file_name: &str, retention_days: u32) -> usize {
+/// 返回成功处理数与失败数，失败路径会单独 `warn!` 记录。
+pub fn cleanup_old_logs(
+    log_dir: &Path,
+    file_name: &str,
+    retention_days: u32,
+) -> LogCleanupReport {
     if retention_days == 0 {
-        return 0;
+        return LogCleanupReport::default();
     }
     let now_secs = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -448,21 +468,57 @@ pub fn cleanup_old_logs(log_dir: &Path, file_name: &str, retention_days: u32) ->
     let delete_cutoff = now_secs.saturating_sub(retention_days as i64 * 86_400);
     let today = chrono::Local::now().date_naive();
 
-    let Ok(entries) = std::fs::read_dir(log_dir) else {
-        return 0;
+    let entries = match std::fs::read_dir(log_dir) {
+        Ok(entries) => entries,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            return LogCleanupReport::default();
+        }
+        Err(err) => {
+            warn!(
+                path = %log_dir.display(),
+                %err,
+                "failed to read log directory for retention cleanup"
+            );
+            return LogCleanupReport {
+                handled: 0,
+                failed: 1,
+            };
+        }
     };
     let prefix = format!("{file_name}.");
     let mut by_day: HashMap<String, Vec<PathBuf>> = HashMap::new();
     let mut to_delete: Vec<PathBuf> = Vec::new();
+    let mut failed = 0usize;
 
-    for entry in entries.flatten() {
+    for entry in entries {
+        let entry = match entry {
+            Ok(entry) => entry,
+            Err(err) => {
+                warn!(
+                    path = %log_dir.display(),
+                    %err,
+                    "failed to read a log directory entry"
+                );
+                failed += 1;
+                continue;
+            }
+        };
         let path = entry.path();
         let name_str = entry.file_name().to_string_lossy().to_string();
         if !name_str.starts_with(&prefix) {
             continue;
         }
-        let Ok(meta) = entry.metadata() else {
-            continue;
+        let meta = match entry.metadata() {
+            Ok(meta) => meta,
+            Err(err) => {
+                warn!(
+                    path = %path.display(),
+                    %err,
+                    "failed to read log file metadata for retention cleanup"
+                );
+                failed += 1;
+                continue;
+            }
         };
         if !meta.is_file() {
             continue;
@@ -494,16 +550,33 @@ pub fn cleanup_old_logs(log_dir: &Path, file_name: &str, retention_days: u32) ->
 
     let mut handled = 0;
     for (day, files) in by_day {
-        if bundle_day(log_dir, file_name, &day, &files).is_ok() {
-            handled += 1;
+        match bundle_day(log_dir, file_name, &day, &files) {
+            Ok(()) => handled += 1,
+            Err(err) => {
+                failed += 1;
+                warn!(
+                    archive = %log_dir.join(format!("{file_name}.{day}.tar.gz")).display(),
+                    day = %day,
+                    %err,
+                    "failed to archive completed log day"
+                );
+            }
         }
     }
     for path in to_delete {
-        if std::fs::remove_file(path).is_ok() {
-            handled += 1;
+        match std::fs::remove_file(&path) {
+            Ok(()) => handled += 1,
+            Err(err) => {
+                failed += 1;
+                warn!(
+                    path = %path.display(),
+                    %err,
+                    "failed to delete expired log file"
+                );
+            }
         }
     }
-    handled
+    LogCleanupReport { handled, failed }
 }
 
 /// 把一天的轮转日志打包成 `{file_name}.{day}.tar.gz` 并删除原文。
@@ -531,7 +604,12 @@ fn bundle_day(
     let encoder = builder.into_inner()?;
     encoder.finish()?;
     for file in files {
-        let _ = std::fs::remove_file(file);
+        std::fs::remove_file(file).map_err(|err| {
+            std::io::Error::new(
+                err.kind(),
+                format!("remove archived log '{}': {err}", file.display()),
+            )
+        })?;
     }
     Ok(())
 }
@@ -788,5 +866,64 @@ mod redaction_tests {
         }
         let text = String::from_utf8(sink).unwrap();
         assert_eq!(text, "debug token=[REDACTED]\n");
+    }
+}
+
+#[cfg(test)]
+mod retention_tests {
+    use super::cleanup_old_logs;
+    use std::path::{Path, PathBuf};
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    fn temp_log_dir(tag: &str) -> PathBuf {
+        let unique = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|duration| duration.as_nanos())
+            .unwrap_or(0);
+        let dir = std::env::temp_dir().join(format!(
+            "pmp-log-retention-{tag}-{}-{unique}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).expect("create temporary log directory");
+        dir
+    }
+
+    fn cleanup(dir: &Path) {
+        std::fs::remove_dir_all(dir).expect("remove temporary log directory");
+    }
+
+    #[test]
+    fn completed_day_is_archived_and_counted() {
+        let dir = temp_log_dir("success");
+        let log_name = "pmp-test";
+        let source = dir.join(format!("{log_name}.2020-01-01-00"));
+        std::fs::write(&source, b"line\n").expect("write log fixture");
+
+        let report = cleanup_old_logs(&dir, log_name, 7);
+        assert_eq!(report.handled, 1);
+        assert_eq!(report.failed, 0);
+        assert!(report.is_clean());
+        assert!(dir.join(format!("{log_name}.2020-01-01.tar.gz")).is_file());
+        assert!(!source.exists());
+        cleanup(&dir);
+    }
+
+    #[test]
+    fn archive_failure_is_counted_and_reported() {
+        let dir = temp_log_dir("failure");
+        let log_name = "pmp-test";
+        let source = dir.join(format!("{log_name}.2020-01-01-00"));
+        std::fs::write(&source, b"line\n").expect("write log fixture");
+        // A directory at the archive path makes `File::create` fail
+        // deterministically, regardless of the test user's privileges.
+        std::fs::create_dir(dir.join(format!("{log_name}.2020-01-01.tar.gz")))
+            .expect("create blocking archive directory");
+
+        let report = cleanup_old_logs(&dir, log_name, 7);
+        assert_eq!(report.handled, 0);
+        assert_eq!(report.failed, 1);
+        assert!(!report.is_clean());
+        assert!(source.exists(), "source must survive a failed archive");
+        cleanup(&dir);
     }
 }
