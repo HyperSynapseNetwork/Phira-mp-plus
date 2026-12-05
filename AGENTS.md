@@ -1,0 +1,118 @@
+# AGENTS.md — Phira-mp+（PMP）代码导航
+
+本文件只列仓库中可核实的事实；细节以源码、Cargo 配置、workflow 与 `docs/` 为准。
+
+## 项目
+
+Phira 多人游戏服务端，Rust workspace；见 `README.md`、`Cargo.toml`。包含 TCP 游戏协议、每房间 Actor 状态机、PostgreSQL/WAL 持久化、WIT/WASM 插件、CLI/TUI 与 HTTP/OpenUDS 管理接口。
+
+## Crate 与目录
+
+| 路径 | 内容 |
+|---|---|
+| `phira-mp-plus-server/` | 主服务 crate；`[features]` 含 `postgres`、`plugin-system`、`wit-bindgen`、`sentry` |
+| `src/main.rs` | 进程入口、信号处理、优雅停机阶段 |
+| `src/server/` | `state.rs`（`PlusServerState`/`ServerHandles`）、`config.rs`、`accept.rs`、`init.rs`、`rooms.rs`、`query.rs`、`events.rs`、`snapshot.rs`、`recovery.rs` |
+| `src/session*.rs` | `session.rs`、`session_auth.rs`、`session_lifecycle.rs`、`session_dispatch.rs`、`session_permissions.rs`、`session_room.rs` |
+| `src/room.rs`、`src/room_actor/` | `Room` 广播总线；per-room mailbox、`RoomCommandGateway`、`RoomActorState`、`test_harness.rs` |
+| `src/persistence/` | `worker.rs`、`wal/`、`high_frequency/`、`queries.rs`、`events.rs`、`rounds.rs`、`users.rs` |
+| `src/db.rs`、`migrations/` | PostgreSQL 连接/迁移；迁移文件按时间戳命名 |
+| `src/plugin*.rs`、`src/plugin_http/`、`src/plugin_tcp/`、`src/openuds/` | 插件注册、HTTP/SSE/WS 与 TCP 扩展、Unix Socket 管理面 |
+| `src/wasm_host.rs`、`src/wit_host/`、`src/plugin_abi/` | wasmtime 组件加载、WIT host、ABI 版本判断 |
+| `src/cli/`、`src/benchmark/` | CLI/TUI 命令与 benchmark |
+| `tests/`、`tests/test-plugin/` | 集成/契约测试；WASM fixture crate |
+| `phira-mp/phira-mp-common/`、`phira-mp/phira-mp-macros/` | wire 协议、`BinaryData` 编解码、`PROTOCOL_VERSION`、`Stream`；`#[derive(BinaryData)]` proc macro |
+| `phira-mp-plus-server-api/` | 服务端与插件共享的 `PluginEvent`、API 类型 |
+| `phira-plugin-sdk/` | 插件侧 `wit_bindgen!` 宏 |
+| `wit/phira-plugin.wit` | 插件 ABI，world `phira-plugin-v3` |
+
+（`src/` 均指 `phira-mp-plus-server/src/`。）
+
+Crate 依赖：`phira-mp-common` → `phira-mp-macros`；`phira-mp-plus-server` → common、macros、server-api；`phira-mp-plus-server-api`、`phira-plugin-sdk` 独立于主服务；插件 guest 依赖 SDK 与 `wit-bindgen`。
+
+## 入口与状态 owner
+
+- **进程**：`src/main.rs` 的 `main`；配置在 `server/config.rs`，初始化在 `server/init.rs`。
+- **全局状态**：`server/state.rs` 的 `PlusServerState` 持有 `sessions`、`users`、`rooms`、`room_commands`、`persistence_worker`、`high_frequency_writer`、`plugin_manager`、`db_manager` 等；`handles()` 返回 `ServerHandles`。
+- **会话/用户**：`session.rs` 的 `Session`、`session_lifecycle.rs` 的 `User`；`user_registration_gate` 串行化同账号注册/替换；认证在 `session_auth.rs`，断线/封禁在 `server/disconnect.rs`、`ban.rs`。
+- **房间**：`room.rs` 的 `Room` 是广播总线；`room_actor/` 的 `RoomActorState` 由 per-room mailbox 持有。`room_actor/mod.rs` 注明已有房间的写变更经 `RoomCommandGateway`，并列出建房初始化等非 mailbox 路径。
+- **持久化**：`persistence/worker.rs` 的 `PersistenceWorker`；`persistence/wal/mod.rs` 负责 admission/ACK/compact/replay；`db.rs` 的 `DbManager` 执行连接与 `sqlx::migrate!`。
+- **插件**：`plugin.rs` 管理生命周期；`wasm_host.rs` 的 `WitPluginComponent` 加载 component；`wit_host/` 实现 host API；`plugin_http.rs` 管理 HTTP/SSE 注册与卸载。
+- **停机**：`main.rs` 用 `graceful_shutdown_timeout_secs` 形成共享 deadline，依次处理会话、插件、扩展持久化、高频写入与 `PersistenceWorker`；`server/config.rs` 将该值限制在 `1..=20`。
+
+## 文档索引
+
+`docs/development/architecture.md`、`docs/development/testing.md`、`docs/deployment.md`、`docs/api.md`、`docs/plugin-dev.md`、`docs/versioning.md`、`docs/cli.md`。
+
+## 命令（与 CI 一致）
+
+`.github/workflows/build.yml` 的 `check` job：
+
+```bash
+python3 scripts/sync-workspace-version.py --check
+python3 scripts/check-versioning.py --check
+rustup target add wasm32-unknown-unknown
+make -C phira-mp-plus-server/tests/test-plugin
+sh install.sh --self-test
+cargo fmt --all -- --check
+cargo check --locked --workspace --all-targets --all-features
+cargo check --locked --workspace --all-targets
+cargo test --locked --workspace --all-features
+cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
+```
+
+`db-tests` job：
+
+```bash
+PM_TEST_DATABASE_URL=postgres://pmp:pmp@localhost:5432/pmp_test \
+PM_REQUIRE_PG_TESTS=1 \
+cargo test --locked -p phira-mp-plus-server --all-features --test persistence_contracts
+```
+
+`check-windows` job：`cargo check --locked --workspace --all-targets --all-features --target x86_64-pc-windows-msvc`。
+
+## 测试入口
+
+`phira-mp-plus-server/tests/*.rs`（单跑：`cargo test --locked -p phira-mp-plus-server --all-features --test <target>`）：
+
+| target | 测试内容 |
+|---|---|
+| `admin_command_contracts` | 管理 `_` 命令解码与续行 |
+| `auth_concurrency_contracts` | 认证回滚、锁顺序、注册代次（扫描 `src/session.rs` 等源码的结构化断言） |
+| `backup_admin_tests` | `#![cfg(unix)]`；启动 `pmp-admin`，注入 fake `pg_dump` |
+| `command_surface_contracts` | 命令 audience、数量、帮助文本 |
+| `docs_contracts` | README/docs/server_config/config-schema 契约 |
+| `persistence_contracts` | PG JSONB/迁移/留存、WAL replay/marker |
+| `phira_http_contracts` | 扫描 Phira HTTP 客户端源码路径与禁用模式 |
+| `room_state_machine_tests` | 通过 `room_actor/test_harness.rs` 驱动真实 `RoomCommandHandler` |
+| `sse_tests` | `SseHub` 与 `PluginHttpServer` 的 SSE 广播/注册/卸载 |
+| `wasm_api_tests` | `#[cfg(feature = "wit-bindgen")]`；加载 `test-plugin.component.wasm` |
+| `wasm_lifecycle_tests` | 检查 fixture 存在；`abi-wit-v3` |
+| `wit_abi_contracts` | 校验 `wit/phira-plugin.wit`、`plugin_abi` 与文档一致性 |
+
+## WASM fixture
+
+`phira-mp-plus-server/tests/test-plugin/Makefile` 执行 `cargo build --target wasm32-unknown-unknown --release` 与 `wasm-tools component new`，输出 `phira-mp-plus-server/tests/test-plugin.component.wasm`；`wasm_api_tests` 从该路径读取。
+
+## PostgreSQL 测试
+
+`phira-mp-plus-server/tests/persistence_contracts.rs`：
+
+- `PM_TEST_DATABASE_URL`：测试库 URL。
+- `PM_REQUIRE_PG_TESTS`：设置后，缺少 URL 时 panic；未设置时相关用例直接返回。
+- 升级用例以 URL 前缀连接 `postgres` 库并创建临时数据库（`old_database_with_duplicate_user_visits_upgrades_cleanly`），结束时删除。
+
+## 环境与依赖
+
+- `rust-toolchain.toml`：channel `1.96.0`；组件 `rustfmt`、`clippy`、`rust-src`；CI 使用 `Cargo.lock` 与 `--locked`。
+- `db-tests` 使用 `postgres:16` service，数据库 `pmp_test`；`backup_admin_tests` 不需要真实 PostgreSQL。
+- WASM fixture 构建需要 wasm32 target 与 `wasm-tools`（Makefile 注释列出 `cargo install wasm-tools`）。`openuds/` 在 `lib.rs` 中为 `#[cfg(unix)]`。
+
+## 源码中的契约
+
+- **wire**：`phira-mp-common/src/lib.rs` 的 `PROTOCOL_VERSION: u8 = 1`；同文件定义 packet 编解码与 `HEARTBEAT_*` 常量。
+- **ABI**：`plugin_abi/mod.rs` 只声明 `abi-wit-v3`；`wit/phira-plugin.wit` 的 package/world 为 `phira:plugin` / `phira-plugin-v3`。
+- **WAL**：`persistence/wal/mod.rs` 模块注释记录 admission fsync、ACK、compact、fail-closed replay、torn-tail 例外、文件权限 `0o600`；`WAL_FORMAT_VERSION` 在同文件。
+- **迁移**：`docs/versioning.md` 记录 `db_schema` 取 `migrations/` 最新时间戳且只新增前向迁移；`db.rs` 调用 `sqlx::migrate!`。
+- **停机**：`server/config.rs` 的 `graceful_shutdown_timeout_secs` 范围 `1..=20`；`main.rs` 停机流程使用同一 deadline，任一阶段失败返回错误。
+- **健康检查**：`plugin_http.rs` 注册 `/health/live`、`/health/ready`；`readiness_issues` 检查 shutdown、supervisor、`PersistenceHealth` 与 WAL 状态。
