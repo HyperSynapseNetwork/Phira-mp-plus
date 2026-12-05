@@ -53,6 +53,12 @@ fn has_new_host(messages: &[Message], user_id: i32) -> bool {
         .any(|message| matches!(message, Message::NewHost { user } if *user == user_id))
 }
 
+fn has_chat(messages: &[Message], user_id: i32, content: &str) -> bool {
+    messages.iter().any(|message| {
+        matches!(message, Message::Chat { user, content: body } if *user == user_id && body == content)
+    })
+}
+
 #[tokio::test]
 async fn zero_players_with_monitor_never_enters_playing() {
     let mut harness = RoomHarness::new("t-zero-players", &[], &[(10, "monitor")]);
@@ -319,6 +325,44 @@ async fn force_start_with_all_players_unready_ends_round_immediately() {
         "the completed round must be published to monitors"
     );
     assert!(has_game_end(&harness.lifecycle().sent_messages()));
+}
+
+#[tokio::test]
+async fn chat_is_serialized_through_the_room_actor() {
+    let mut harness = RoomHarness::new("t-chat", &[(1, "p1")], &[(10, "monitor")]);
+
+    let sent = harness
+        .execute(TestRoomCommand::SendChat {
+            user: 0,
+            content: "hello room".to_string(),
+        })
+        .await;
+    assert!(sent.is_ok(), "system chat should be accepted");
+    assert!(
+        has_chat(&harness.lifecycle().sent_messages(), 0, "hello room"),
+        "chat must be broadcast through the actor lifecycle"
+    );
+
+    // A non-member sender is rejected before anything is broadcast.
+    let rejected = harness
+        .execute(TestRoomCommand::SendChat {
+            user: 99,
+            content: "nope".to_string(),
+        })
+        .await;
+    assert_eq!(
+        rejected.error_message().as_deref(),
+        Some("user not in room")
+    );
+    assert!(!has_chat(&harness.lifecycle().sent_messages(), 99, "nope"));
+
+    // Chat must not mutate authoritative membership or lifecycle.
+    assert_eq!(harness.actor.state.members.users, vec![1]);
+    assert_eq!(harness.actor.state.members.monitors, vec![10]);
+    assert!(matches!(
+        &harness.actor.state.lifecycle,
+        InternalRoomState::SelectChart
+    ));
 }
 
 #[tokio::test]

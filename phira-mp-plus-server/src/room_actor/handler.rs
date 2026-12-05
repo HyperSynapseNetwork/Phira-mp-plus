@@ -2471,6 +2471,26 @@ impl RoomCommandHandler {
                 })
             }
 
+            RoomActorCommand::SendChat { user, content, .. } => {
+                // Chat is a broadcast-only command: it does not mutate room
+                // state and therefore does not bump the room sequence. It is
+                // still serialized through the mailbox so it cannot overtake a
+                // concurrent member removal or room close.
+                let as_ = ctx.expect_actor_state();
+                if !as_.state.members.users.contains(user)
+                    && !as_.state.members.monitors.contains(user)
+                    && *user != 0
+                {
+                    return err("user not in room");
+                }
+                lc.send_msg(Message::Chat {
+                    user: *user,
+                    content: content.clone(),
+                })
+                .await;
+                ok(RoomCommandPayload::Empty)
+            }
+
             RoomActorCommand::SetDegraded {
                 room_id, degraded, ..
             } => {

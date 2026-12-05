@@ -229,4 +229,34 @@ impl RoomCommandGateway {
         )
         .into_untyped()
     }
+
+    // ── SendChat ────────────────────────────────────────────────────────────
+
+    /// 广播一条房间聊天消息。消息不改变房间状态，但与其它房间命令共用
+    /// 同一条 mailbox，避免与成员变更/关房产生顺序竞态。
+    pub async fn send_chat(
+        &self,
+        state: &PlusServerState,
+        room_id: &str,
+        user: i32,
+        content: String,
+    ) -> Result<Value, String> {
+        let started = Instant::now();
+        let rid = room_id.to_string();
+        let result = self
+            .room_mailbox(&rid, None, |reply| RoomActorCommand::SendChat {
+                user,
+                content,
+                reply,
+            })
+            .await;
+        self.finish_command(
+            state,
+            RoomCommandKind::SendChat.action(),
+            room_id,
+            started,
+            result,
+        )
+        .into_untyped()
+    }
 }

@@ -28,14 +28,16 @@
 //! All room mutations MUST route through `RoomCommandGateway` (per-room
 //! mailbox) rather than touching `state.rooms` / `room.*` directly.
 //!
-//! Known bypasses without a gateway equivalent (TODO):
-//! - `room.create_empty` in state query dispatch → `s.create_empty_room()`
-//!   directly; no `RoomActorCommand::CreateRoom` variant exists.
-//! - `send_room_chat` in state query dispatch → `room.send()` directly
-//!   (read-only message broadcast, but bypasses the mailbox).
-//! - `create_empty_room` / `force_move_user_to_room` / `assign_room_host_if_missing`
-//!   in PlusServer: direct Room manipulation; complex multi-step operations that
-//!   may need new command variants.
+//! Deliberate non-mailbox paths:
+//! - `room.create_empty` first builds the `Room` broadcast bus and inserts it
+//!   into the registry, then initializes it through the gateway
+//!   (`init_empty_room`). Creation is the bootstrap point before a mailbox
+//!   exists; it does not mutate an existing room's state.
+//! - Plugin `send_chat` targets users globally rather than a room, so it does
+//!   not belong to the per-room actor authority.
+//! - `force_move_user_to_room` / `assign_room_host_if_missing` only sequence
+//!   gateway commands (`remove_user`, `add_user`, `set_host`); they do not
+//!   edit actor state directly.
 
 #![allow(clippy::too_many_arguments, clippy::type_complexity)]
 

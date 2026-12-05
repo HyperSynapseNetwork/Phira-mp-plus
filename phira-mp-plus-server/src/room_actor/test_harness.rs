@@ -326,6 +326,7 @@ pub enum TestRoomCommand {
     CancelStart,
     HostStart { user_id: i32 },
     SetTournament { tournament: bool },
+    SendChat { user: i32, content: String },
     KickUser { target_id: i32 },
     RemoveUser { user_id: i32 },
     SetHost { target_id: Option<i32> },
@@ -535,6 +536,11 @@ impl RoomHarness {
             TestRoomCommand::SetTournament { tournament } => RoomActorCommand::SetTournament {
                 room_id,
                 tournament,
+                reply: reply_sender(),
+            },
+            TestRoomCommand::SendChat { user, content } => RoomActorCommand::SendChat {
+                user,
+                content,
                 reply: reply_sender(),
             },
             TestRoomCommand::KickUser { target_id } => RoomActorCommand::KickUser {
