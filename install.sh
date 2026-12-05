@@ -756,6 +756,12 @@ cmd_upgrade() {
   cp "${PREFIX}/VERSION" "${PREFIX}/VERSION.bak" 2>/dev/null || true
   cp "${PREFIX}/VERSION" "$snapshot/VERSION" 2>/dev/null || true
   cp "${ETC_DIR}/server_config.yml" "$snapshot/server_config.yml" 2>/dev/null || true
+  # Record the local WAL/DLQ layout so an operator can compare formats before
+  # restoring an older binary.
+  if command -v find >/dev/null 2>&1; then
+    find "$DATA_DIR" -maxdepth 3 -type f \( -name '*wal*' -o -name '*dlq*' -o -name '*.jsonl' \) \
+      -printf '%p %s\n' 2>/dev/null | sort >"$snapshot/wal_dlq_manifest" || true
+  fi
   printf '%s\n' "$schema_before" >"$snapshot/db_schema_version"
   say "backup written to $snapshot (db schema ${schema_before})"
 
@@ -978,6 +984,9 @@ self_test() {
 
   run_installer upgrade --local-binary "$fake2" --version v1.1.0 >/dev/null
   [ -x "$prefix/phira-mp-plus-server.bak" ] || fail 1 "upgrade did not keep .bak"
+  latest_snapshot=$(ls -1d "$backups"/* 2>/dev/null | sort | tail -n 1)
+  [ -r "$latest_snapshot/db_schema_version" ] || fail 1 "upgrade did not record schema"
+  [ -f "$latest_snapshot/wal_dlq_manifest" ] || fail 1 "upgrade did not record WAL/DLQ layout"
   [ "$(cat "$prefix/VERSION")" = "1.1.0" ] || fail 1 "upgrade version marker"
 
   run_installer rollback >/dev/null
