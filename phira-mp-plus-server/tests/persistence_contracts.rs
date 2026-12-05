@@ -314,7 +314,7 @@ async fn retention_trim_keeps_newest_rows_and_skips_unknown_tables() {
     .expect("insert null timestamps");
 
     let newest_user: i64 =
-        sqlx::query_scalar("SELECT max(user_id) FROM playtime WHERE session_start = 1000")
+        sqlx::query_scalar("SELECT max(user_id)::bigint FROM playtime WHERE session_start = 1000")
             .fetch_one(pool)
             .await
             .expect("read newest user id");
@@ -342,7 +342,7 @@ async fn retention_trim_keeps_newest_rows_and_skips_unknown_tables() {
             .await
             .expect("count null timestamps");
     assert_eq!(null_rows, 0, "NULL timestamps sort oldest and must be trimmed");
-    let oldest_kept: i64 = sqlx::query_scalar("SELECT min(user_id) FROM playtime")
+    let oldest_kept: i64 = sqlx::query_scalar("SELECT min(user_id)::bigint FROM playtime")
         .fetch_one(pool)
         .await
         .expect("read oldest retained user id");
@@ -350,7 +350,7 @@ async fn retention_trim_keeps_newest_rows_and_skips_unknown_tables() {
         oldest_kept, expected_oldest_kept,
         "tie-break by primary key must delete exactly the rows older than the kept prefix"
     );
-    let newest_kept: i64 = sqlx::query_scalar("SELECT max(user_id) FROM playtime")
+    let newest_kept: i64 = sqlx::query_scalar("SELECT max(user_id)::bigint FROM playtime")
         .fetch_one(pool)
         .await
         .expect("read newest retained user id");
