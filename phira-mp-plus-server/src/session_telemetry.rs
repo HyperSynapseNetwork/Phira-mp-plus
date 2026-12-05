@@ -189,11 +189,8 @@ pub(crate) async fn handle_touches(user: Arc<User>, room: Arc<Room>, frames: Arc
             frame
                 .points
                 .iter()
-                .map(|(finger, pos)| crate::plugin::TouchEventPoint {
-                    time: frame.time,
-                    finger: *finger,
-                    x: pos.x(),
-                    y: pos.y(),
+                .map(|(finger, pos)| {
+                    crate::plugin::TouchEventPoint::new(frame.time, *finger, pos.x(), pos.y())
                 })
         })
         .collect();
@@ -266,11 +263,13 @@ pub(crate) async fn handle_judges(user: Arc<User>, room: Arc<Room>, judges: Arc<
     );
     let judge_data: Vec<crate::plugin::JudgeEventItem> = judges
         .iter()
-        .map(|j| crate::plugin::JudgeEventItem {
-            time: j.time,
-            line_id: j.line_id,
-            note_id: j.note_id,
-            judgement: j.judgement.as_str().to_string(),
+        .map(|j| {
+            crate::plugin::JudgeEventItem::new(
+                j.time,
+                j.line_id,
+                j.note_id,
+                j.judgement.as_str().to_string(),
+            )
         })
         .collect();
 

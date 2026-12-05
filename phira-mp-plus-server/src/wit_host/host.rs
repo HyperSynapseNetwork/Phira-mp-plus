@@ -71,6 +71,28 @@ pub struct WitHostContext {
     pub api_forward: Option<Arc<dyn Fn(String, Vec<serde_json::Value>) -> Pin<Box<dyn Future<Output = Result<serde_json::Value, String>> + Send>> + Send + Sync>>,
 }
 
+impl WitHostContext {
+    /// Cancel every pending timer owned by `plugin`.
+    ///
+    /// Called when a plugin is unloaded or its Wasmtime instance is replaced,
+    /// so callbacks cannot fire into a plugin that no longer exists.
+    /// Returns the number of timers that were cancelled.
+    pub fn abort_plugin_timers(&self, plugin: &str) -> usize {
+        let mut registry = self
+            .timers
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let Some(timers) = registry.remove(plugin) else {
+            return 0;
+        };
+        let count = timers.len();
+        for (_, handle) in timers {
+            handle.abort();
+        }
+        count
+    }
+}
+
 /// A registered plugin handler.
 #[derive(Debug, Clone)]
 pub struct RegisteredHandler {
@@ -375,5 +397,112 @@ mod normalize_tests {
             vec![json!("not-an-object")],
         )
         .is_err());
+    }
+}
+
+#[cfg(all(test, feature = "wit-bindgen"))]
+mod timer_tests {
+    use super::*;
+    use crate::plugin_abi::wit_abi::phira::plugin::phira_timer::Host as TimerHost;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::Duration;
+
+    fn context(fired: Arc<AtomicUsize>) -> Arc<WitHostContext> {
+        let extensions = Arc::new(crate::extensions::ExtensionManager::new_in_memory());
+        Arc::new(WitHostContext {
+            state_query: api::ServerStateQuery::new(|_, _| Err("unused in timer test".into())),
+            extensions: Arc::clone(&extensions),
+            room_commands: Arc::new(crate::room_actor::RoomCommandGateway::new()),
+            ban_manager: Arc::new(crate::ban::BanManager::new(extensions)),
+            event_bus: Arc::new(crate::event_bus::EventBus::new(64)),
+            capabilities: Arc::new(crate::wasm_host_helpers::default_capabilities()),
+            node_key: Arc::new(crate::crypto::NodeKey::from_secret(b"timer-test")),
+            timers: Arc::new(Mutex::new(HashMap::new())),
+            send_chat: None,
+            timer_callback: Some(Arc::new(move |_plugin, _timer| {
+                fired.fetch_add(1, Ordering::SeqCst);
+            })),
+            http_timeout_secs: 5,
+            http_max_body: 1024,
+            http_allow_private_network: false,
+            tcp: None,
+            tcp_callback: None,
+            room_state_query: None,
+            api_handlers: Arc::new(Mutex::new(HashMap::new())),
+            services_handlers: None,
+            handler_owners: None,
+            api_forward: None,
+        })
+    }
+
+    fn set_timer(host: &mut WitPluginHost, delay_ms: u64, timer_id: &str) {
+        TimerHost::set_timer(host, delay_ms, timer_id.to_string()).expect("set_timer");
+    }
+
+    #[tokio::test]
+    async fn timer_fires_when_not_aborted() {
+        let fired = Arc::new(AtomicUsize::new(0));
+        let ctx = context(Arc::clone(&fired));
+        let mut host = WitPluginHost::new(ctx, "timer-plugin".into(), "timer-plugin@1".into());
+
+        set_timer(&mut host, 20, "quick");
+        tokio::time::sleep(Duration::from_millis(400)).await;
+
+        assert_eq!(
+            fired.load(Ordering::SeqCst),
+            1,
+            "positive control: an unaborted timer must still fire"
+        );
+    }
+
+    #[tokio::test]
+    async fn unload_aborts_pending_timers() {
+        let fired = Arc::new(AtomicUsize::new(0));
+        let ctx = context(Arc::clone(&fired));
+        let mut host = WitPluginHost::new(ctx.clone(), "timer-plugin".into(), "timer-plugin@1".into());
+
+        set_timer(&mut host, 50, "pending");
+        assert_eq!(
+            ctx.timers
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .get("timer-plugin")
+                .map(HashMap::len),
+            Some(1),
+            "timer must be registered before the unload"
+        );
+
+        assert_eq!(ctx.abort_plugin_timers("timer-plugin"), 1);
+        tokio::time::sleep(Duration::from_millis(250)).await;
+
+        assert_eq!(
+            fired.load(Ordering::SeqCst),
+            0,
+            "a timer cancelled during unload must not call back"
+        );
+    }
+
+    #[tokio::test]
+    async fn abort_only_targets_the_named_plugin() {
+        let fired = Arc::new(AtomicUsize::new(0));
+        let ctx = context(Arc::clone(&fired));
+        let mut host = WitPluginHost::new(ctx.clone(), "timer-plugin".into(), "timer-plugin@1".into());
+
+        set_timer(&mut host, 20, "other-plugin-timer");
+        // Simulate a registry entry owned by another plugin.
+        ctx.timers
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .insert("other-plugin".to_string(), HashMap::new());
+
+        assert_eq!(ctx.abort_plugin_timers("timer-plugin"), 1);
+        assert_eq!(ctx.abort_plugin_timers("other-plugin"), 0);
+        tokio::time::sleep(Duration::from_millis(250)).await;
+
+        assert_eq!(
+            fired.load(Ordering::SeqCst),
+            0,
+            "the cancelled timer must stay cancelled"
+        );
     }
 }

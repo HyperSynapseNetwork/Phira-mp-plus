@@ -1,4 +1,4 @@
-use crate::extensions::{ExtensionDataStore, ExtensionManager};
+use crate::extensions::{ExtensionDataStore, ExtensionManager, HOST_EXTENSION_OWNER};
 use serde::{Deserialize, Serialize};
 use sqlx::Row;
 use std::net::IpAddr;
@@ -163,19 +163,34 @@ impl BanManager {
     pub async fn register_fields(&self) {
         let _ = self
             .extensions
-            .register_user_field(BAN_STATUS_KEY, "", "mp", "封禁状态: banned 或空")
+            .register_user_field(
+                BAN_STATUS_KEY,
+                "",
+                HOST_EXTENSION_OWNER,
+                "封禁状态: banned 或空",
+            )
             .await;
         let _ = self
             .extensions
-            .register_user_field(BAN_REASON_KEY, "", "mp", "封禁原因")
+            .register_user_field(BAN_REASON_KEY, "", HOST_EXTENSION_OWNER, "封禁原因")
             .await;
         let _ = self
             .extensions
-            .register_room_field("blacklist", "[]", "mp", "房间黑名单用户ID列表 (JSON)")
+            .register_room_field(
+                "blacklist",
+                "[]",
+                HOST_EXTENSION_OWNER,
+                "房间黑名单用户ID列表 (JSON)",
+            )
             .await;
         let _ = self
             .extensions
-            .register_room_field("whitelist", "[]", "mp", "房间白名单用户ID列表 (JSON)")
+            .register_room_field(
+                "whitelist",
+                "[]",
+                HOST_EXTENSION_OWNER,
+                "房间白名单用户ID列表 (JSON)",
+            )
             .await;
         self.repair_reasons().await;
         info!("blacklist manager initialized");

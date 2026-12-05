@@ -131,6 +131,10 @@ pub trait PluginHost: Send {
     fn meta_mut(&mut self) -> &mut PluginMeta;
     fn init(&mut self) -> Result<(), String>;
     fn cleanup(&mut self);
+    /// Cancel every pending timer owned by this plugin instance.
+    ///
+    /// Hosts without timers may keep the default no-op.
+    fn abort_timers(&self) {}
     fn trigger_event(&mut self, event: &PluginEvent) -> Result<Vec<String>, String>;
     fn call_api(
         &mut self,
@@ -368,11 +372,18 @@ pub mod wasm {
         }
 
         fn cleanup(&mut self) {
+            self.abort_timers();
             if let Some(component) = self.component_instance.as_mut() {
                 component.call_cleanup();
             }
             self.component_instance = None;
             self.meta.state = PluginState::Disabled;
+        }
+
+        fn abort_timers(&self) {
+            if let Some(component) = self.component_instance.as_ref() {
+                component.abort_timers();
+            }
         }
 
         fn trigger_event(&mut self, event: &PluginEvent) -> Result<Vec<String>, String> {
@@ -405,6 +416,15 @@ pub mod wasm {
                 return component.call_api(method, args);
             }
             Err("plugin is not initialized".to_string())
+        }
+    }
+
+    impl Drop for WasmPlugin {
+        fn drop(&mut self) {
+            // Deferred-removal path: if `remove_plugin` could not take the host
+            // lock, timers are still cancelled when the last slot reference
+            // goes away.
+            self.abort_timers();
         }
     }
 }
@@ -774,12 +794,12 @@ impl PluginManager {
             )?;
             self.wasm_services
                 .set_capabilities(&instance_id, capabilities.into_iter().collect());
-            let info = PluginInfo {
-                name: stable_id.clone(),
-                version: "0.1.0".to_string(),
-                author: "unknown".to_string(),
-                description: format!("WASM plugin from {}", path.display()),
-            };
+            let info = PluginInfo::new(
+                stable_id.clone(),
+                "0.1.0",
+                "unknown",
+                format!("WASM plugin from {}", path.display()),
+            );
             let mut plugin: Box<dyn PluginHost> = Box::new(wasm::WasmPlugin::new(
                 path.to_str()
                     .ok_or_else(|| "plugin path is not UTF-8".to_string())?,
@@ -1076,6 +1096,8 @@ impl PluginManager {
                 Ok(mut plugin) => {
                     plugin.meta_mut().enabled = false;
                     plugin.meta_mut().state = PluginState::Disabled;
+                    // Stop delayed callbacks before the component is dropped.
+                    plugin.abort_timers();
                     plugin.cleanup();
                 }
                 Err(_) => {
@@ -1091,6 +1113,13 @@ impl PluginManager {
 
         #[cfg(feature = "plugin-system")]
         {
+            // Timers are keyed by the stable id (WASM file stem), which is the
+            // name the WIT host uses. Cancel them through the shared services
+            // registry so removal also works when the host lock is busy.
+            let aborted = self.wasm_services.abort_plugin_timers(&stable_id);
+            if aborted > 0 {
+                tracing::info!(plugin = %stable_id, timers = aborted, "cancelled plugin timers");
+            }
             self.wasm_services.remove_capabilities(&instance_id);
             let removed = self
                 .wasm_services

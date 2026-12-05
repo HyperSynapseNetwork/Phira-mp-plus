@@ -38,12 +38,6 @@ Apache License 2.0
 ---
 Apache License 2.0
 
-  - openssl v0.10.82
-
-
----
-Apache License 2.0
-
   - debugid v0.8.0
   - ring v0.17.14
 
@@ -345,8 +339,6 @@ MIT License
   - find-msvc-tools v0.1.16
   - id-arena v2.3.0
   - jobserver v0.1.35
-  - openssl-src v300.6.1+3.6.3
-  - openssl-sys v0.9.118
   - pkg-config v0.3.34
   - rustc-demangle v0.1.28
   - socket2 v0.6.5
@@ -584,20 +576,7 @@ MIT License
 ---
 MIT License
 
-  - vcpkg v0.2.15
-
-
----
-MIT License
-
   - stable_deref_trait v1.2.1
-
-
----
-MIT License
-
-  - foreign-types-shared v0.1.1
-  - foreign-types v0.3.2
 
 
 ---
@@ -854,12 +833,6 @@ MIT License
 MIT License
 
   - argon2 v0.5.3
-
-
----
-MIT License
-
-  - openssl-macros v0.1.1
 
 
 ---

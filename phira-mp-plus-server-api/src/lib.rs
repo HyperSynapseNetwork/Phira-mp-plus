@@ -12,7 +12,11 @@ use std::sync::Arc;
 // ── 事件 ──
 
 /// 插件事件
+///
+/// 该枚举会随宿主能力扩展而新增变体，因此标记为 `non_exhaustive`；
+/// 插件侧匹配事件时需保留通配分支。
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[non_exhaustive]
 pub enum PluginEvent {
     UserConnect {
         user_id: i32,
@@ -94,7 +98,9 @@ impl PluginEvent {
     }
 }
 
+/// 单个触摸事件点。
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct TouchEventPoint {
     pub time: f32,
     pub finger: i8,
@@ -102,7 +108,15 @@ pub struct TouchEventPoint {
     pub y: f32,
 }
 
+impl TouchEventPoint {
+    pub fn new(time: f32, finger: i8, x: f32, y: f32) -> Self {
+        Self { time, finger, x, y }
+    }
+}
+
+/// 单个判定事件。
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct JudgeEventItem {
     pub time: f32,
     pub line_id: u32,
@@ -110,14 +124,43 @@ pub struct JudgeEventItem {
     pub judgement: String,
 }
 
+impl JudgeEventItem {
+    pub fn new(time: f32, line_id: u32, note_id: u32, judgement: String) -> Self {
+        Self {
+            time,
+            line_id,
+            note_id,
+            judgement,
+        }
+    }
+}
+
 // ── 元数据 ──
 
+/// 插件元数据。
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct PluginInfo {
     pub name: String,
     pub version: String,
     pub author: String,
     pub description: String,
+}
+
+impl PluginInfo {
+    pub fn new(
+        name: impl Into<String>,
+        version: impl Into<String>,
+        author: impl Into<String>,
+        description: impl Into<String>,
+    ) -> Self {
+        Self {
+            name: name.into(),
+            version: version.into(),
+            author: author.into(),
+            description: description.into(),
+        }
+    }
 }
 
 // ── HTTP 路由注册 ──
@@ -162,6 +205,7 @@ pub trait HttpHandleInner: Send + Sync {
 
 /// HTTP 服务器句柄（插件通过它注册路由）
 #[derive(Clone)]
+#[non_exhaustive]
 pub struct HttpHandle {
     inner: Arc<dyn HttpHandleInner>,
 }
@@ -211,6 +255,7 @@ pub type PluginApiHandler =
 
 /// 服务端状态查询句柄（插件通过它读取房间/用户数据）
 #[derive(Clone)]
+#[non_exhaustive]
 pub struct ServerStateQuery {
     #[allow(clippy::type_complexity)]
     inner: Arc<dyn Fn(&str, &[Value]) -> Result<Value, String> + Send + Sync>,

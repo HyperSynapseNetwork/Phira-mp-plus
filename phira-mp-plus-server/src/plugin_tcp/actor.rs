@@ -6,7 +6,7 @@
 
 use crate::plugin_tcp::events::{tcp_connect, tcp_listen};
 use crate::plugin_tcp::{
-    CloseMap, ConnectionMap, HandleReadBytesMap, PluginEventChannel, PluginTcpCommand, PluginTcpInternal, PushOutcome,
+    lock, CloseMap, ConnectionMap, HandleReadBytesMap, PluginEventChannel, PluginTcpCommand, PluginTcpInternal, PushOutcome,
     ReadBufMap, SyncReply,
     MAX_CONNECTIONS_PER_PLUGIN, MAX_LISTENERS_PER_PLUGIN, MAX_PENDING_ACCEPTS_PER_LISTENER,
     MAX_PENDING_EVENTS_PER_PLUGIN,
@@ -25,16 +25,6 @@ const MAX_CONCURRENT_CALLBACKS: usize = 4;
 /// Maximum wall-clock time a single plugin event callback may run before it
 /// is abandoned.  Prevents a hung/hostile plugin from pinning a worker.
 const CALLBACK_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
-
-/// Lock a std mutex, recovering the guard when another thread panicked while
-/// holding it. These maps are bookkeeping/quota state: a poisoned lock must
-/// not cascade into a panic of the whole TCP actor (and lose every plugin's
-/// connections).
-fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
-    mutex
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-}
 
 struct Connection {
     remote_addr: String,

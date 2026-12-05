@@ -256,12 +256,7 @@ impl BenchmarkHarness {
     /// 给每个游玩房间发一批触控（CPU 负载）。
     async fn pump_touches(&mut self) {
         let touches: Vec<TouchEventPoint> = (0..TOUCHES_PER_ROOM_PER_TICK)
-            .map(|i| TouchEventPoint {
-                time: i as f32 * 0.016,
-                finger: 0,
-                x: 0.5,
-                y: 0.5,
-            })
+            .map(|i| TouchEventPoint::new(i as f32 * 0.016, 0, 0.5, 0.5))
             .collect();
         // 先收集目标（避免借住 &self.rooms 时再可变借 self 计数）。
         let targets: Vec<(String, i32)> = self
