@@ -1,0 +1,76 @@
+name: Bug 反馈
+description: 提交可复现的问题
+title: "[Bug] "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        感谢反馈。请先搜索现有 Issues，并确认使用的是最新版本。
+        安全漏洞请勿公开提交，请按 `SECURITY.md` 的流程联系。
+
+  - type: input
+    id: version
+    attributes:
+      label: 版本
+      description: 运行 `phira-mp-plus-server --version`，或访问 `GET /api/version`。
+      placeholder: 例如 1.0.111
+    validations:
+      required: true
+
+  - type: dropdown
+    id: deployment
+    attributes:
+      label: 部署方式
+      options:
+        - 官方二进制
+        - Docker / Docker Compose
+        - systemd
+        - 从源码构建
+        - 其他
+    validations:
+      required: true
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: 复现步骤
+      placeholder: |
+        1. ...
+        2. ...
+        3. ...
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected
+    attributes:
+      label: 期望结果
+    validations:
+      required: true
+
+  - type: textarea
+    id: actual
+    attributes:
+      label: 实际结果
+    validations:
+      required: true
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: 日志与配置
+      description: 粘贴相关日志或脱敏后的配置片段。请删除数据库密码、`auth_token`、Sentry DSN、玩家 IP 等敏感信息。
+      render: shell
+
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: 提交前确认
+      options:
+        - label: 我已搜索现有 Issues，确认该问题没有被报告。
+          required: true
+        - label: 我已尝试最新版本，或已说明无法升级的原因。
+          required: true
+        - label: 我已删除日志和配置中的密钥、token 与个人数据。
+          required: true
