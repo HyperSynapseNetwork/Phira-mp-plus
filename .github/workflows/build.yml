@@ -59,7 +59,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          cargo run --locked -q -p phira-mp-plus-server -- \
+          cargo run --locked -q -p phira-mp-plus-server --bin phira-mp-plus-server -- \
             benchmark run ramp --ram 8g --duration 1 --output json --headless \
             > /tmp/pmp-benchmark-smoke.json
           python3 - <<'PY'
