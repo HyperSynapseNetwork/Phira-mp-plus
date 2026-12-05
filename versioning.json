@@ -1,6 +1,6 @@
 {
   "manifest_version": 1,
-  "scheme": "six independent axes",
+  "scheme": "four SemVer axes + wire integer + timestamped schema",
   "axes": {
     "server": "1.0.107",
     "plugin_sdk": "1.0.57",
