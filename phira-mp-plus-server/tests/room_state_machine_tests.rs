@@ -631,7 +631,7 @@ async fn real_room_on_user_leave_keeps_monitor_only_rooms_alive_until_monitor_le
         "DEC-03: the monitor leaving the now-empty room triggers cleanup"
     );
 
-    let monitor_only_id: RoomId = "t-real-room-monitor-only"
+    let monitor_only_id: RoomId = "t-real-monitor"
         .to_string()
         .try_into()
         .expect("valid room id");
