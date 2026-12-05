@@ -127,7 +127,7 @@ jobs:
         name: Install system dependencies
         run: ${{ matrix.setup }}
       - name: Build release binary
-        run: cargo build --locked --release --target ${{ matrix.target }}
+        run: cargo build --locked --release --all-features --target ${{ matrix.target }}
       - run: cp ${{ matrix.artifact-path }} ${{ matrix.artifact-name }}
       - name: Smoke test (linux x86_64)
         if: matrix.target == 'x86_64-unknown-linux-musl'
@@ -145,7 +145,6 @@ jobs:
             exit 1
           fi
       - name: Generate provenance
-        if: matrix.os == 'ubuntu-latest'
         uses: actions/attest-build-provenance@ef244123eb79f2f7a7e75d99086184180e6d0018 # v1
         with:
           subject-path: ${{ matrix.artifact-name }}
@@ -188,9 +187,13 @@ jobs:
           merge-multiple: true
       - name: Generate SBOM (CycloneDX)
         run: |
-          cargo install cargo-cyclonedx --locked || echo "cargo-cyclonedx install failed"
-          cargo cyclonedx --output-format json 2>/dev/null || echo "SBOM generation skipped"
-          ls -la *.cdx.json 2>/dev/null && echo "SBOM generated" || echo "No SBOM file"
+          cargo install cargo-cyclonedx --locked
+          cargo cyclonedx --output-format json
+          if ! ls *.cdx.json >/dev/null 2>&1; then
+            echo "::error::SBOM generation produced no CycloneDX files"
+            exit 1
+          fi
+          ls -la *.cdx.json
       - name: Generate release checksums
         run: |
           sha256sum \
