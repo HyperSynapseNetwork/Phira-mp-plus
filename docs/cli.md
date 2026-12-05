@@ -664,6 +664,18 @@ benchmark run ramp --cpu 80 --ram 4g --duration 1h
 命令速率、错误数、模式参数、ramp 触顶到达点）。报告在 CLI/TUI 输出；沙箱
 压测本身不写生产 PostgreSQL。
 
+**无人值守 / CI 一次性入口：** 顶层 `benchmark` 子命令不启动服务器、不读取
+`server_config.yml`、不渲染 TUI，只把 BenchmarkReport JSON 写到 stdout：
+
+```
+phira-mp-plus-server benchmark run ramp --cpu 80 --ram 4g --duration 60 --output json --headless
+```
+
+`--headless` 显式声明无界面模式（一次性入口本身也不会渲染 TUI）；`--output`
+目前只接受 `json`。`ramp` 至少需要 `--cpu` 或 `--ram` 之一，否则参数校验会
+拒绝运行。Release 后由 `.github/workflows/benchmark.yml` 调用该入口并更新
+README 的性能参考区块；该区块是 CI 沙箱参考，不是容量承诺。
+
 > **容量结论边界**：这是沙箱进程内压测，覆盖虚拟会话/房间状态机、房间
 > mailbox、telemetry 与生命周期负载；不覆盖真实 TCP/WebSocket 并发、真实
 > 客户端行为、磁盘/网络 I/O。对外容量结论请以真实外压为准。

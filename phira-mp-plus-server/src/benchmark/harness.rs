@@ -20,6 +20,7 @@ use super::sandbox::{BenchmarkSandbox, SANDBOX_MAX_ROOMS, SANDBOX_MAX_SESSIONS};
 use crate::cli_status::CliStatus;
 use crate::l10n::Language;
 use crate::plugin::TouchEventPoint;
+use crate::server::config::PlusConfig;
 use crate::server::PlusServerState;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -96,7 +97,19 @@ impl BenchmarkHarness {
         params: ModeParams,
         status: Arc<CliStatus>,
     ) -> Result<Self, String> {
-        let sandbox = BenchmarkSandbox::from_production(server.as_ref())?;
+        Self::from_config(server.config.clone(), params, status)
+    }
+
+    /// 只使用给定配置创建独立沙箱，不启动服务器、不读取生产状态。
+    ///
+    /// 供 `phira-mp-plus-server benchmark ...` 一次性入口使用：配置只作为
+    /// 不可变快照，用户/房间/持久化句柄全部属于独立沙箱。
+    pub fn from_config(
+        config: PlusConfig,
+        params: ModeParams,
+        status: Arc<CliStatus>,
+    ) -> Result<Self, String> {
+        let sandbox = BenchmarkSandbox::from_config(config)?;
         Ok(Self {
             sandbox,
             params,

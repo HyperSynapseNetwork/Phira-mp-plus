@@ -17,24 +17,6 @@ impl CliHandler {
     }
 }
 
-/// 解析 RAM 上限：支持裸字节数 / `k` / `m` / `g` 后缀。
-fn parse_ram_bytes(value: &str) -> Result<u64, String> {
-    let value = value.trim().to_ascii_lowercase();
-    let (num, mult) = if let Some(v) = value.strip_suffix('g') {
-        (v, 1u64 << 30)
-    } else if let Some(v) = value.strip_suffix('m') {
-        (v, 1u64 << 20)
-    } else if let Some(v) = value.strip_suffix('k') {
-        (v, 1u64 << 10)
-    } else {
-        (value.as_str(), 1u64)
-    };
-    let n: u64 = num
-        .parse()
-        .map_err(|_| format!("invalid RAM size: {value}; use e.g. 4096m, 4g, or raw bytes"))?;
-    Ok(n.saturating_mul(mult))
-}
-
 impl CliHandler {
     /// `benchmark run <fixed|ramp> [options]` —— 进程内内部调用压测。
     pub(in crate::cli) async fn dispatch_benchmark_run_command(&self, args: &[&str]) {
@@ -120,7 +102,7 @@ impl CliHandler {
                         ));
                         return;
                     }
-                    match parse_ram_bytes(flags[i]) {
+                    match ModeParams::parse_ram_bytes(flags[i]) {
                         Ok(n) => params.max_ram_bytes = n,
                         Err(e) => {
                             self.out(format!("  {} {e}", c::red("✗")));

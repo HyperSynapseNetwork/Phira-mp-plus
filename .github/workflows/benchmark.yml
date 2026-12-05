@@ -1,0 +1,131 @@
+name: Benchmark
+
+on:
+  release:
+    types: [published]
+  # GitHub suppresses workflow runs caused by the repository GITHUB_TOKEN except
+  # workflow_dispatch/repository_dispatch. release.yml publishes with that token,
+  # so this fallback guarantees a benchmark after a successful Release run.
+  workflow_run:
+    workflows: ["Release"]
+    types: [completed]
+  workflow_dispatch:
+
+# The release event runs on the tag ref. Checkout main explicitly (the release
+# tag must be an ancestor of main, checked below) so the generated README block
+# lands on the branch this workflow pushes to.
+permissions:
+  contents: write
+
+concurrency:
+  group: benchmark-readme
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  benchmark:
+    if: >-
+      github.repository == 'HyperSynapseNetwork/Phira-mp-plus' &&
+      (github.event_name != 'workflow_run' ||
+       github.event.workflow_run.conclusion == 'success')
+    runs-on: ubuntu-latest
+    steps:
+      - name: Enforce main branch for manual dispatch
+        if: github.event_name == 'workflow_dispatch'
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "${GITHUB_REF}" != "refs/heads/main" ]]; then
+            echo "::error::benchmark workflow_dispatch must run from refs/heads/main (got ${GITHUB_REF})"
+            exit 1
+          fi
+
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: main
+          fetch-depth: 0
+
+      - name: Verify release commit is on main
+        if: github.event_name == 'release'
+        shell: bash
+        run: |
+          set -euo pipefail
+          git merge-base --is-ancestor "${GITHUB_SHA}" HEAD || {
+            echo "::error::release commit ${GITHUB_SHA} is not an ancestor of main"
+            exit 1
+          }
+
+      - uses: actions-rust-lang/setup-rust-toolchain@166cdcfd11aee3cb47222f9ddb555ce30ddb9659 # v1
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          key: benchmark-readme
+          cache-on-failure: true
+
+      - name: Build server
+        run: cargo build --locked --release -p phira-mp-plus-server
+
+      - name: Run sandbox benchmark
+        shell: bash
+        run: |
+          set -euo pipefail
+          ./target/release/phira-mp-plus-server \
+            benchmark run ramp \
+            --cpu 80 --ram 4g --duration 60 --output json --headless \
+            > benchmark.json
+          python3 - <<'PY'
+          import json
+
+          required = [
+              "peak_sessions",
+              "peak_playing_rooms",
+              "ram_avg_bytes",
+              "ram_peak_bytes",
+              "cpu_avg_pct",
+              "cpu_peak_pct",
+              "summary",
+              "environment",
+          ]
+          with open("benchmark.json", encoding="utf-8") as handle:
+              report = json.load(handle)
+          missing = [field for field in required if field not in report]
+          if missing:
+              raise SystemExit(f"benchmark JSON missing fields: {missing}")
+          summary = report["summary"]
+          for field in ("avg_commands_per_sec", "peak_commands_per_sec", "duration_secs"):
+              if field not in summary:
+                  raise SystemExit(f"benchmark summary missing field: {field}")
+          print(
+              "benchmark JSON ok: "
+              f"{report['peak_sessions']} sessions, "
+              f"{report['peak_playing_rooms']} rooms, "
+              f"{report['ram_peak_bytes']} B peak RSS"
+          )
+          PY
+
+      - name: Update README benchmark block
+        run: python3 scripts/update-readme-benchmark.py --input benchmark.json
+
+      - name: Commit benchmark results
+        shell: bash
+        run: |
+          set -euo pipefail
+          if git diff --quiet -- README.md; then
+            echo "README benchmark block unchanged"
+            exit 0
+          fi
+          git config user.name "github-actions"
+          git config user.email "actions@github.com"
+          git add README.md
+          git commit -m "chore: update benchmark results [skip ci]"
+          git pull --rebase origin main
+          git push origin HEAD:main
+
+      - name: Upload benchmark JSON
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: benchmark-json
+          path: benchmark.json
+          if-no-files-found: warn

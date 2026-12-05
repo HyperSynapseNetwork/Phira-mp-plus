@@ -4,9 +4,13 @@ static ALLOC: tikv_jemallocator::Jemalloc = tikv_jemallocator::Jemalloc;
 
 use anyhow::{anyhow, Result};
 use clap::Parser;
+use phira_mp_plus_server::benchmark::mode::{BenchmarkMode, ModeParams};
+use phira_mp_plus_server::benchmark::BenchmarkHarness;
 use phira_mp_plus_server::cli::CliHandler;
+use phira_mp_plus_server::cli_status::CliStatus;
 use phira_mp_plus_server::server::{PlusConfig, PlusConfigCli, PlusServer};
 use phira_mp_plus_server::terminal::{ConsoleMode, TerminalProfile};
+use std::io::IsTerminal;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -75,6 +79,68 @@ struct Args {
         help = "YAML configuration file"
     )]
     config: String,
+
+    #[command(subcommand)]
+    command: Option<Command>,
+}
+
+#[derive(clap::Subcommand, Debug)]
+enum Command {
+    /// Run the in-process sandbox benchmark without starting the server.
+    Benchmark {
+        #[command(subcommand)]
+        command: BenchmarkCommand,
+    },
+}
+
+#[derive(clap::Subcommand, Debug)]
+enum BenchmarkCommand {
+    Run(BenchmarkRunArgs),
+}
+
+#[derive(clap::Args, Debug)]
+struct BenchmarkRunArgs {
+    #[command(subcommand)]
+    mode: BenchmarkRunMode,
+}
+
+#[derive(clap::Args, Debug, Clone)]
+struct BenchmarkCommonArgs {
+    /// Duration in seconds (0 runs one tick).
+    #[arg(long, default_value_t = 60)]
+    duration: u64,
+
+    /// Output format. The one-shot entry point emits only JSON.
+    #[arg(long, default_value = "json", value_parser = ["json"])]
+    output: String,
+
+    /// Explicitly disable any UI; the one-shot entry point is always headless.
+    #[arg(long)]
+    headless: bool,
+}
+
+#[derive(clap::Subcommand, Debug)]
+enum BenchmarkRunMode {
+    Fixed {
+        #[command(flatten)]
+        common: BenchmarkCommonArgs,
+
+        /// Maximum simultaneously playing rooms.
+        #[arg(long = "playing-rooms", visible_alias = "rooms", default_value_t = 0)]
+        playing_rooms: u32,
+    },
+    Ramp {
+        #[command(flatten)]
+        common: BenchmarkCommonArgs,
+
+        /// CPU cap percentage (0-100).
+        #[arg(long, default_value_t = 0.0)]
+        cpu: f64,
+
+        /// RAM cap (e.g. 4096m, 4g, or raw bytes).
+        #[arg(long, value_parser = ModeParams::parse_ram_bytes)]
+        ram: Option<u64>,
+    },
 }
 
 /// 在 Linux 下提前配置 jemalloc 以更快地归还空闲内存给 OS。
@@ -99,6 +165,10 @@ async fn main() -> Result<()> {
     let terminal = TerminalProfile::detect();
     terminal.apply_environment();
     let args = Args::parse();
+
+    if let Some(command) = args.command {
+        return run_benchmark_command(command).await;
+    }
 
     let (mut base_config, config_load) = load_config(&args.config)?;
     base_config.config_path = args.config.clone();
@@ -780,6 +850,72 @@ impl ShutdownOutcome {
     }
 }
 
+async fn run_benchmark_command(command: Command) -> Result<()> {
+    let Command::Benchmark { command } = command;
+    let BenchmarkCommand::Run(run) = command;
+    let (params, common) = match run.mode {
+        BenchmarkRunMode::Fixed {
+            common,
+            playing_rooms,
+        } => (
+            ModeParams {
+                mode: BenchmarkMode::Fixed,
+                max_playing_rooms: playing_rooms,
+                max_cpu_pct: 0.0,
+                max_ram_bytes: 0,
+                duration: Some(Duration::from_secs(common.duration)),
+            },
+            common,
+        ),
+        BenchmarkRunMode::Ramp { common, cpu, ram } => (
+            ModeParams {
+                mode: BenchmarkMode::Ramp,
+                max_playing_rooms: 0,
+                max_cpu_pct: cpu,
+                max_ram_bytes: ram.unwrap_or(0),
+                duration: Some(Duration::from_secs(common.duration)),
+            },
+            common,
+        ),
+    };
+
+    params
+        .validate()
+        .map_err(|e| anyhow!("invalid benchmark parameters: {e}"))?;
+    if common.output != "json" {
+        return Err(anyhow!(
+            "the one-shot benchmark entry point only supports --output json"
+        ));
+    }
+    if !common.headless && std::io::stdout().is_terminal() {
+        eprintln!("benchmark: one-shot mode has no TUI; running headless. Use --headless in CI.");
+    }
+
+    // Use the built-in default configuration: the sandbox only needs a
+    // configuration snapshot, and reading server_config.yml would make CI
+    // results depend on the runner checkout. No server, DB, plugin or WAL is
+    // started by this path.
+    let mut config = PlusConfig::default();
+    config.normalize()?;
+    config.validate()?;
+    let status = Arc::new(CliStatus::new());
+    let mut harness = BenchmarkHarness::from_config(config, params, status)
+        .map_err(|e| anyhow!("benchmark sandbox init failed: {e}"))?;
+
+    let report = harness.run().await;
+    let json = report
+        .format_json()
+        .map_err(|e| anyhow!("benchmark JSON serialization failed: {e}"))?;
+    println!("{json}");
+    if report.errors_total > 0 {
+        eprintln!(
+            "benchmark completed with {} internal error(s); see benchmark.json for details",
+            report.errors_total
+        );
+    }
+    Ok(())
+}
+
 /// A clean exit requires all shutdown stages to succeed and no dropped or
 /// pending high-frequency rows, independent of whether the process is
 /// restarting.
@@ -973,6 +1109,62 @@ cli_enabled: true
     }
     let _ = std::fs::write(path, content);
     content.to_string()
+}
+
+#[cfg(test)]
+mod benchmark_headless_tests {
+    use super::{Args, BenchmarkCommand, BenchmarkRunMode, Command};
+    use clap::Parser;
+
+    #[test]
+    fn parses_the_ci_headless_benchmark_invocation() {
+        let parsed = Args::try_parse_from([
+            "phira-mp-plus-server",
+            "benchmark",
+            "run",
+            "ramp",
+            "--cpu",
+            "80",
+            "--ram",
+            "4g",
+            "--duration",
+            "60",
+            "--output",
+            "json",
+            "--headless",
+        ])
+        .expect("CI benchmark invocation must parse");
+
+        let Some(Command::Benchmark { command }) = parsed.command else {
+            panic!("benchmark subcommand missing");
+        };
+        let BenchmarkCommand::Run(run) = command;
+        match run.mode {
+            BenchmarkRunMode::Ramp { common, cpu, ram } => {
+                assert_eq!(common.duration, 60);
+                assert_eq!(common.output, "json");
+                assert!(common.headless);
+                assert_eq!(cpu, 80.0);
+                assert_eq!(ram, Some(4 * 1024 * 1024 * 1024));
+            }
+            other => panic!("expected ramp mode, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn rejects_non_json_output_for_the_one_shot_entry_point() {
+        assert!(Args::try_parse_from([
+            "phira-mp-plus-server",
+            "benchmark",
+            "run",
+            "fixed",
+            "--playing-rooms",
+            "2",
+            "--output",
+            "text",
+        ])
+        .is_err());
+    }
 }
 
 #[cfg(test)]

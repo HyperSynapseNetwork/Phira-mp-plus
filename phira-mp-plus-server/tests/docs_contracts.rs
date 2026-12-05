@@ -305,6 +305,24 @@ fn readme_capacity_marker(text: &str) -> Option<&'static str> {
     markers.into_iter().find(|marker| text.contains(marker))
 }
 
+/// The README benchmark block is auto-generated sandbox evidence, explicitly
+/// not a capacity commitment. Keep the anti-capacity guard outside that block:
+/// otherwise a legitimate benchmark reading such as "6,208" would fail CI.
+fn strip_readme_benchmark_block(text: &str) -> String {
+    const START: &str = "<!-- BENCHMARK:START -->";
+    const END: &str = "<!-- BENCHMARK:END -->";
+    let Some(start) = text.find(START) else {
+        return text.to_string();
+    };
+    let Some(end) = text[start..].find(END).map(|offset| start + offset) else {
+        return text.to_string();
+    };
+    let mut stripped = String::with_capacity(text.len());
+    stripped.push_str(&text[..start]);
+    stripped.push_str(&text[end + END.len()..]);
+    stripped
+}
+
 fn markdown_files(dir: &Path, out: &mut Vec<PathBuf>) {
     let entries = std::fs::read_dir(dir)
         .unwrap_or_else(|err| panic!("read docs dir {}: {err}", dir.display()));
@@ -359,7 +377,7 @@ fn removed_phrase_guard_rejects_probe() {
 
 #[test]
 fn readme_has_no_capacity_numbers() {
-    let content = read_readme();
+    let content = strip_readme_benchmark_block(&read_readme());
     if let Some(marker) = readme_capacity_marker(&content) {
         panic!("README must not contain capacity number '{marker}'");
     }
@@ -375,6 +393,29 @@ fn capacity_marker_guard_rejects_probe() {
     );
     assert_eq!(readme_capacity_marker("127 cmd/s"), Some("127 cmd/s"));
     assert_eq!(readme_capacity_marker("no capacity table"), None);
+}
+
+#[test]
+fn capacity_marker_guard_skips_the_generated_benchmark_block() {
+    let readme = "\
+# Example
+
+<!-- BENCHMARK:START -->
+| 峰值会话 | 6,208 |
+| 峰值游玩房间 | 1,478 |
+| 平均命令速率 | 127 cmd/s |
+<!-- BENCHMARK:END -->
+
+No capacity table outside the markers.
+";
+    let stripped = strip_readme_benchmark_block(readme);
+    assert_eq!(readme_capacity_marker(&stripped), None);
+    assert!(!stripped.contains("BENCHMARK:START"));
+    // Outside the managed block the old guard still rejects the same values.
+    assert_eq!(
+        readme_capacity_marker(&format!("{readme}\n峰值会话数 | 6,208")),
+        Some("6,208")
+    );
 }
 
 fn removed_console_entry(text: &str) -> Option<&'static str> {
