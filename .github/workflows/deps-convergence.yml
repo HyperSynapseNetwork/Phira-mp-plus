@@ -1,0 +1,58 @@
+name: Dependency Convergence (temporary)
+
+on:
+  push:
+    paths:
+      - .github/deps-convergence-trigger
+
+permissions:
+  contents: write
+
+jobs:
+  converge:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+      - uses: actions-rust-lang/setup-rust-toolchain@166cdcfd11aee3cb47222f9ddb555ce30ddb9659 # v1
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          key: deps-convergence
+          cache-on-failure: true
+      - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2
+        with:
+          tool: cargo-about
+      - name: Update semver-compatible dependencies
+        run: |
+          set -euo pipefail
+          cargo update
+          git diff --stat -- Cargo.lock
+      - name: Commit Cargo.lock
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions"
+          git config user.email "actions@github.com"
+          if git diff --quiet -- Cargo.lock; then
+            echo "Cargo.lock is already up to date"
+            exit 0
+          fi
+          git add Cargo.lock
+          git commit -m "chore(deps): refresh Cargo.lock [skip ci]"
+          git push
+      - name: Regenerate third-party licenses
+        run: cargo about generate notice.hbs --output-file THIRDPARTY_LICENSES
+      - name: Commit THIRDPARTY_LICENSES
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions"
+          git config user.email "actions@github.com"
+          if git diff --quiet -- THIRDPARTY_LICENSES; then
+            echo "THIRDPARTY_LICENSES is already up to date"
+            exit 0
+          fi
+          git add THIRDPARTY_LICENSES
+          git commit -m "chore(deps): regenerate THIRDPARTY_LICENSES [skip ci]"
+          git push
+      - name: Verify workspace compiles
+        run: cargo check --locked --workspace --all-targets --all-features
