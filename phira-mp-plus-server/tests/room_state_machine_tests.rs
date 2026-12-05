@@ -35,14 +35,22 @@ fn ready_message(messages: &[Message], user_id: i32) -> bool {
         .any(|message| matches!(message, Message::Ready { user } if *user == user_id))
 }
 
-fn has_message(messages: &[Message], expected: Message) -> bool {
-    messages.iter().any(|message| match (message, &expected) {
-        (Message::StartPlaying, Message::StartPlaying) => true,
-        (Message::GameEnd, Message::GameEnd) => true,
-        (Message::NewHost { user: a }, Message::NewHost { user: b }) => a == b,
-        (Message::CancelReady { user: a }, Message::CancelReady { user: b }) => a == b,
-        _ => false,
-    })
+fn has_start_playing(messages: &[Message]) -> bool {
+    messages
+        .iter()
+        .any(|message| matches!(message, Message::StartPlaying))
+}
+
+fn has_game_end(messages: &[Message]) -> bool {
+    messages
+        .iter()
+        .any(|message| matches!(message, Message::GameEnd))
+}
+
+fn has_new_host(messages: &[Message], user_id: i32) -> bool {
+    messages
+        .iter()
+        .any(|message| matches!(message, Message::NewHost { user } if *user == user_id))
 }
 
 #[tokio::test]
@@ -131,10 +139,7 @@ async fn monitor_ready_is_noop_and_player_ready_starts_normal_room() {
         "1 ready player in a normal room must transition to Playing"
     );
     assert!(
-        has_message(
-            &harness.lifecycle().sent_messages(),
-            Message::StartPlaying
-        ),
+        has_start_playing(&harness.lifecycle().sent_messages()),
         "start must broadcast StartPlaying"
     );
 }
@@ -217,9 +222,9 @@ async fn kicking_tournament_host_releases_control_to_system_host() {
     );
     assert_eq!(harness.actor.state.members.users, vec![2]);
     assert!(!harness.lifecycle().room_removed());
-    assert!(has_message(
+    assert!(has_new_host(
         &harness.lifecycle().sent_messages(),
-        Message::NewHost { user: -1 }
+        -1
     ));
 }
 
@@ -318,10 +323,7 @@ async fn force_start_with_all_players_unready_ends_round_immediately() {
             .any(|event| matches!(event, phira_mp_common::RoomEvent::StartRound { .. })),
         "the completed round must be published to monitors"
     );
-    assert!(has_message(
-        &harness.lifecycle().sent_messages(),
-        Message::GameEnd
-    ));
+    assert!(has_game_end(&harness.lifecycle().sent_messages()));
 }
 
 #[tokio::test]
