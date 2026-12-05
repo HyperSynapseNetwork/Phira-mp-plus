@@ -1190,7 +1190,9 @@ mod tests {
         health.pending_acks = 1025;
 
         let issues = readiness_issues(false, false, &health, Some(true));
-        assert!(issues.iter().any(|issue| issue.contains("worker is degraded")));
+        assert!(issues
+            .iter()
+            .any(|issue| issue.contains("worker is degraded")));
         assert!(issues
             .iter()
             .any(|issue| issue.contains("WAL is degraded (ack)")));
@@ -1252,27 +1254,33 @@ mod tests {
             let cache = ReadinessProbeCache::default();
             let calls = std::sync::atomic::AtomicUsize::new(0);
 
-            assert!(cache
-                .postgres_ready(Duration::from_secs(60), || async {
-                    calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                    true
-                })
-                .await);
-            assert!(cache
-                .postgres_ready(Duration::from_secs(60), || async {
-                    calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                    true
-                })
-                .await);
+            assert!(
+                cache
+                    .postgres_ready(Duration::from_secs(60), || async {
+                        calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                        true
+                    })
+                    .await
+            );
+            assert!(
+                cache
+                    .postgres_ready(Duration::from_secs(60), || async {
+                        calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                        true
+                    })
+                    .await
+            );
             assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
 
             // TTL 0 forces a fresh probe even though a result is cached.
-            assert!(cache
-                .postgres_ready(Duration::ZERO, || async {
-                    calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                    true
-                })
-                .await);
+            assert!(
+                cache
+                    .postgres_ready(Duration::ZERO, || async {
+                        calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                        true
+                    })
+                    .await
+            );
             assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 2);
         });
     }
@@ -1284,18 +1292,22 @@ mod tests {
             let cache = ReadinessProbeCache::default();
             let calls = std::sync::atomic::AtomicUsize::new(0);
 
-            assert!(!cache
-                .postgres_ready(Duration::from_secs(60), || async {
-                    calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                    false
-                })
-                .await);
-            assert!(!cache
-                .postgres_ready(Duration::from_secs(60), || async {
-                    calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                    false
-                })
-                .await);
+            assert!(
+                !cache
+                    .postgres_ready(Duration::from_secs(60), || async {
+                        calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                        false
+                    })
+                    .await
+            );
+            assert!(
+                !cache
+                    .postgres_ready(Duration::from_secs(60), || async {
+                        calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                        false
+                    })
+                    .await
+            );
             assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
         });
     }
