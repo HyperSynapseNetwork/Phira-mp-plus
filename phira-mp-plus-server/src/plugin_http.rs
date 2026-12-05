@@ -228,6 +228,7 @@ impl PluginHttpServer {
             .route("/health/live", get(health_live))
             .route("/health/ready", get(health_ready))
             .route("/metrics", get(metrics))
+            .route("/api/version", get(api_version))
             .route("/api/events", get(general_sse_handler))
             .route("/api/ws", get(websocket::handler))
             .route("/{*path}", any(dynamic_handler))
@@ -495,6 +496,15 @@ async fn health_ready(Extension(state): Extension<Arc<HttpAppState>>) -> Respons
 /// low-cardinality internals are not published by accident.
 fn is_loopback_bind(bind: &str) -> bool {
     matches!(bind.trim(), "127.0.0.1" | "::1" | "localhost" | "[::1]")
+}
+
+async fn api_version() -> Response {
+    (
+        StatusCode::OK,
+        [(header::CONTENT_TYPE, "application/json")],
+        crate::version_info::VERSIONING_JSON,
+    )
+        .into_response()
 }
 
 async fn metrics(Extension(state): Extension<Arc<HttpAppState>>) -> Response {

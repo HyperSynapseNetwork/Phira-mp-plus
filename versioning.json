@@ -1,0 +1,17 @@
+{
+  "manifest_version": 1,
+  "scheme": "six independent axes",
+  "axes": {
+    "server": "1.0.87",
+    "plugin_sdk": "1.0.57",
+    "server_api": "0.1.0",
+    "wit_abi": "0.3.0",
+    "wire_protocol": "1",
+    "db_schema": "20261129000004"
+  },
+  "notes": {
+    "wit_abi": "MAJOR.MINOR compatibility is tracked separately from the server release",
+    "wire_protocol": "v1 is frozen; a breaking change bumps the constant",
+    "db_schema": "timestamped forward-only migrations; never edited in place"
+  }
+}
