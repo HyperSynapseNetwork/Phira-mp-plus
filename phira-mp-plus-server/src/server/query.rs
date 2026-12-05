@@ -608,9 +608,7 @@ fn server_state_query_dispatch(
                                     // key so business payloads that happen
                                     // to carry a status-like number are not
                                     // converted into HTTP failures.
-                                    match val
-                                        .get("http_status")
-                                        .and_then(serde_json::Value::as_u64)
+                                    match val.get("http_status").and_then(serde_json::Value::as_u64)
                                     {
                                         Some(status)
                                             if (400..=599).contains(&status)
@@ -1202,14 +1200,9 @@ mod registration_dispatch_tests {
     fn successful_route_registration_reports_ok() {
         let (server, handle) = server_and_handle();
 
-        let value = register_http_route(
-            Some(&handle),
-            "plugin-a",
-            "/api/x",
-            Some("GET"),
-            handler(),
-        )
-        .unwrap();
+        let value =
+            register_http_route(Some(&handle), "plugin-a", "/api/x", Some("GET"), handler())
+                .unwrap();
 
         assert_eq!(value, json!({"ok": true, "path": "/api/x"}));
         assert_eq!(server.route_count(), 1);
@@ -1219,8 +1212,7 @@ mod registration_dispatch_tests {
     async fn rejected_sse_registration_is_returned_as_err() {
         let (server, handle) = server_and_handle();
 
-        let error = register_sse_stream(Some(&handle), "/api/events", "plugin-a", &[])
-            .unwrap_err();
+        let error = register_sse_stream(Some(&handle), "/api/events", "plugin-a", &[]).unwrap_err();
 
         assert!(error.contains("reserved"), "{error}");
         assert_eq!(server.sse_stream_count().await, 0);
@@ -1230,8 +1222,8 @@ mod registration_dispatch_tests {
     async fn successful_sse_registration_reports_ok() {
         let (server, handle) = server_and_handle();
 
-        let value = register_sse_stream(Some(&handle), "/api/rooms/listen", "plugin-a", &[])
-            .unwrap();
+        let value =
+            register_sse_stream(Some(&handle), "/api/rooms/listen", "plugin-a", &[]).unwrap();
 
         assert_eq!(value, json!({"ok": true, "path": "/api/rooms/listen"}));
         assert_eq!(server.sse_stream_count().await, 1);

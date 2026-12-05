@@ -176,12 +176,7 @@ pub type HttpHandler = Arc<
 pub trait HttpHandleInner: Send + Sync {
     fn register(&self, path: &str, handler: HttpHandler) -> Result<(), String>;
     /// Register a plugin-backed SSE stream.
-    fn register_sse(
-        &self,
-        path: &str,
-        plugin: &str,
-        event_types: &[String],
-    ) -> Result<(), String>;
+    fn register_sse(&self, path: &str, plugin: &str, event_types: &[String]) -> Result<(), String>;
 
     /// Register an HTTP route owned by `plugin`, optionally restricted to a
     /// single HTTP method. The host uses the ownership to revoke the route
