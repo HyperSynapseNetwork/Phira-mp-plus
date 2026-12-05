@@ -16,40 +16,24 @@ jobs:
         with:
           fetch-depth: 0
       - uses: actions-rust-lang/setup-rust-toolchain@166cdcfd11aee3cb47222f9ddb555ce30ddb9659 # v1
-      - name: Targeted update from previous minimal lock
+      - name: Baseline duplicate graph on origin/main
         run: |
           set -euo pipefail
-          git show origin/main:Cargo.lock > Cargo.lock
-          cargo update -p ratatui --precise 0.30.2
-          cargo update -p crossterm --precise 0.29.0
-          cargo update -p tower --precise 0.5.3
+          git worktree add --detach /tmp/base origin/main
+          cd /tmp/base
+          cargo tree --target all --duplicates > /tmp/base-tree.txt
           python3 - <<'PY'
           import collections
-          import tomllib
-          d = tomllib.load(open("Cargo.lock", "rb"))
-          names = collections.defaultdict(set)
-          for p in d["package"]:
-              names[p["name"]].add(p["version"])
-          dups = {n: v for n, v in names.items() if len(v) > 1}
-          print("targeted packages:", len(d["package"]), "dups:", len(dups),
-                "extra:", sum(len(v) - 1 for v in dups.values()),
-                "termwiz:", "termwiz" in names, "syn1:", any(p["name"] == "syn" and p["version"].startswith("1.") for p in d["package"]))
+          import re
+          groups = collections.defaultdict(set)
+          for line in open("/tmp/base-tree.txt", errors="ignore"):
+              line = re.sub(r"\x1b\[[0-9;]*m", "", line.rstrip("\n"))
+              m = re.match(r"^([A-Za-z0-9_-]+) v([0-9][^ ]*)(?: \(\*\)| \(proc-macro\))?$", line)
+              if m:
+                  groups[m.group(1)].add(m.group(2))
+          dups = {n: v for n, v in groups.items() if len(v) > 1}
+          print("BASELINE duplicate names:", len(dups),
+                "extra versions:", sum(len(v) - 1 for v in dups.values()))
+          for name in sorted(dups):
+              print(f"  {name}: {', '.join(sorted(dups[name]))}")
           PY
-          cp Cargo.lock /tmp/Cargo.lock.targeted
-      - name: Full update afterwards
-        run: |
-          set -euo pipefail
-          cargo update
-          python3 - <<'PY'
-          import collections
-          import tomllib
-          d = tomllib.load(open("Cargo.lock", "rb"))
-          names = collections.defaultdict(set)
-          for p in d["package"]:
-              names[p["name"]].add(p["version"])
-          dups = {n: v for n, v in names.items() if len(v) > 1}
-          print("full packages:", len(d["package"]), "dups:", len(dups),
-                "extra:", sum(len(v) - 1 for v in dups.values()),
-                "termwiz:", "termwiz" in names, "syn1:", any(p["name"] == "syn" and p["version"].startswith("1.") for p in d["package"]))
-          PY
-          git diff --stat -- Cargo.lock
