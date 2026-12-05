@@ -5,11 +5,58 @@ use serde::Serialize;
 use serde_json::json;
 use std::convert::Infallible;
 use std::pin::Pin;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
 use tokio::sync::broadcast;
 use tokio_stream::wrappers::errors::BroadcastStreamRecvError;
 use tokio_stream::wrappers::BroadcastStream;
 
 const CHANNEL_CAPACITY: usize = 512;
+
+/// Emit a lag report for the first skipped window and then periodically.
+/// A slow subscriber can lag repeatedly; logging every occurrence would flood
+/// the operator log without adding information.
+pub(super) const LAGGED_LOG_INTERVAL: u64 = 128;
+
+/// Samples repeated broadcast lag notices for rate-limited logging.
+pub(super) struct LaggedLog {
+    every: u64,
+    occurrences: AtomicU64,
+    skipped_total: AtomicU64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct LaggedLogReport {
+    pub occurrences: u64,
+    pub skipped: u64,
+    pub skipped_total: u64,
+}
+
+impl LaggedLog {
+    pub(super) fn new(every: u64) -> Self {
+        Self {
+            every: every.max(1),
+            occurrences: AtomicU64::new(0),
+            skipped_total: AtomicU64::new(0),
+        }
+    }
+
+    /// Record one lag notice.  Returns a report for the first occurrence and
+    /// every `every` occurrences thereafter; all others are absorbed.
+    pub(super) fn observe(&self, skipped: u64) -> Option<LaggedLogReport> {
+        let occurrences = self.occurrences.fetch_add(1, Ordering::Relaxed) + 1;
+        let skipped_total = self.skipped_total.fetch_add(skipped, Ordering::Relaxed) + skipped;
+        if occurrences == 1 || occurrences % self.every == 0 {
+            Some(LaggedLogReport {
+                occurrences,
+                skipped,
+                skipped_total,
+            })
+        } else {
+            None
+        }
+    }
+}
 
 pub type EventStream = Pin<Box<dyn Stream<Item = Result<Event, Infallible>> + Send>>;
 
@@ -76,12 +123,28 @@ pub fn general_stream(rx: broadcast::Receiver<SseEvent>) -> EventStream {
 }
 
 fn updates(rx: broadcast::Receiver<SseEvent>) -> impl Stream<Item = Result<Event, Infallible>> {
-    BroadcastStream::new(rx).filter_map(|message| async move {
-        match message {
-            Ok(event) => Some(Ok(event.into_axum())),
-            Err(BroadcastStreamRecvError::Lagged(skipped)) => Some(Ok(Event::default()
-                .event("stream_lagged")
-                .data(json!({"skipped": skipped}).to_string()))),
+    let lagged = Arc::new(LaggedLog::new(LAGGED_LOG_INTERVAL));
+    BroadcastStream::new(rx).filter_map(move |message| {
+        let lagged = Arc::clone(&lagged);
+        async move {
+            match message {
+                Ok(event) => Some(Ok(event.into_axum())),
+                Err(BroadcastStreamRecvError::Lagged(skipped)) => {
+                    if let Some(report) = lagged.observe(skipped) {
+                        tracing::debug!(
+                            occurrences = report.occurrences,
+                            skipped = report.skipped,
+                            skipped_total = report.skipped_total,
+                            "SSE client lagged behind event stream"
+                        );
+                    }
+                    // Keep telling the client that events were dropped; only
+                    // the operator log is rate-limited.
+                    Some(Ok(Event::default()
+                        .event("stream_lagged")
+                        .data(json!({"skipped": skipped}).to_string())))
+                }
+            }
         }
     })
 }
@@ -110,5 +173,38 @@ mod tests {
         });
 
         assert_eq!(general.recv().await.unwrap().event_type, "create_room");
+    }
+
+    #[test]
+    fn lagged_log_reports_first_and_periodic_only() {
+        let log = LaggedLog::new(3);
+
+        assert_eq!(
+            log.observe(2),
+            Some(LaggedLogReport {
+                occurrences: 1,
+                skipped: 2,
+                skipped_total: 2,
+            })
+        );
+        assert_eq!(log.observe(4), None);
+        assert_eq!(
+            log.observe(5),
+            Some(LaggedLogReport {
+                occurrences: 3,
+                skipped: 5,
+                skipped_total: 11,
+            })
+        );
+        assert_eq!(log.observe(1), None);
+        assert_eq!(log.observe(1), None);
+        assert_eq!(
+            log.observe(1),
+            Some(LaggedLogReport {
+                occurrences: 6,
+                skipped: 1,
+                skipped_total: 14,
+            })
+        );
     }
 }
