@@ -31,7 +31,8 @@ jobs:
           # which pulls in unused backends (e.g. ratatui-termwiz). Regenerate
           # from scratch so Cargo.lock only contains the default feature set.
           rm -f Cargo.lock
-          cargo metadata --format-version 1 > /dev/null
+          cargo generate-lockfile
+          python3 -c 'import tomllib; d=tomllib.load(open("Cargo.lock","rb")); print("packages:", len(d["package"])); print("termwiz:", any(p["name"]=="termwiz" for p in d["package"]))'
           git diff --stat -- Cargo.lock
       - name: Diagnose ratatui feature graph
         run: |
