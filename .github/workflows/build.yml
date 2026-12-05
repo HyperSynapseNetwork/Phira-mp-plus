@@ -49,6 +49,8 @@ jobs:
         run: cargo check --locked --workspace --all-targets --all-features
       - name: Check (default features)
         run: cargo check --locked --workspace --all-targets
+      - name: Check (release)
+        run: cargo check --locked --workspace --release
       - name: Tests
         run: cargo test --locked --workspace --all-features
       - name: Clippy
