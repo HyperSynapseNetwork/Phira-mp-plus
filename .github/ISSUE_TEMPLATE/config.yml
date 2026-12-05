@@ -1,0 +1,12 @@
+blank_issues_enabled: false
+
+contact_links:
+  - name: 文档
+    url: https://github.com/HyperSynapseNetwork/Phira-mp-plus/blob/main/README.md
+    about: 部署、配置、API、CLI 与插件开发文档索引。
+  - name: 讨论
+    url: https://github.com/HyperSynapseNetwork/Phira-mp-plus/discussions
+    about: 使用问题、部署经验与功能想法。
+  - name: 安全漏洞
+    url: https://github.com/HyperSynapseNetwork/Phira-mp-plus/blob/main/SECURITY.md
+    about: 请勿公开提交漏洞细节，按安全策略私下联系。
