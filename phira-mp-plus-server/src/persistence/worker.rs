@@ -88,6 +88,11 @@ pub struct PersistenceWorker {
     /// accepted events are never discarded merely because gameplay is quiet.
     suspended: AtomicBool,
     closed: AtomicBool,
+    /// When true the worker accepts and discards every event without touching
+    /// the WAL, dead-letter journal or PostgreSQL. Only isolated sandboxes
+    /// (see `benchmark::sandbox`) construct a worker in this mode; production
+    /// always wires a durable worker.
+    sink_disabled: AtomicBool,
     /// Set when WAL replay events have all been processed (not just parsed).
     /// Used by `is_healthy()`/`health()` so startup recovery and readiness wait
     /// for full replay processing.
@@ -900,6 +905,30 @@ async fn wal_recovery_scanner(
 }
 
 impl PersistenceWorker {
+    /// Build an inert worker that accepts and discards all events.
+    ///
+    /// No background task, WAL file, dead-letter journal or PostgreSQL pool is
+    /// touched. This exists solely for isolated sandboxes (benchmark) where a
+    /// `PlusServerState` requires a `PersistenceWorker` field but must not
+    /// persist anything. Production must use [`Self::spawn_with_journals`].
+    pub fn noop() -> Arc<Self> {
+        let (tx, _rx) = mpsc::channel(16);
+        Arc::new(Self {
+            tx,
+            send_gate: Arc::new(Mutex::new(())),
+            suspended: AtomicBool::new(false),
+            closed: AtomicBool::new(false),
+            sink_disabled: AtomicBool::new(true),
+            initial_replay_drained: Arc::new(AtomicBool::new(true)),
+            stats: Arc::new(RwLock::new(PersistenceStats::default())),
+            wal: Arc::new(PersistenceWal::new("")),
+            in_flight: Arc::new(Mutex::new(HashSet::new())),
+            pending_acks: Arc::new(AtomicUsize::new(0)),
+            degraded: Arc::new(AtomicBool::new(false)),
+            pending_acks_limit: 0,
+        })
+    }
+
     pub fn spawn(queue_capacity: usize) -> Arc<Self> {
         Self::spawn_with_journals(
             queue_capacity,
@@ -1032,6 +1061,7 @@ impl PersistenceWorker {
             in_flight,
             suspended: AtomicBool::new(false),
             closed: AtomicBool::new(false),
+            sink_disabled: AtomicBool::new(false),
             initial_replay_drained,
             pending_acks: pending_acks_count,
             degraded,
@@ -1058,7 +1088,7 @@ impl PersistenceWorker {
         &self,
         event: PersistenceEvent,
     ) -> Result<AdmissionOutcome, PersistenceEvent> {
-        if event.is_benchmark_artifact() {
+        if self.sink_disabled.load(Ordering::Acquire) || event.is_benchmark_artifact() {
             return Ok(AdmissionOutcome::Queued);
         }
         let kind = event.kind();
@@ -1138,6 +1168,9 @@ impl PersistenceWorker {
     /// worker waits for the periodic recovery scanner to re-enqueue and
     /// process them, or for the timeout to expire.
     pub async fn flush(&self, timeout: Duration) -> Result<(), String> {
+        if self.sink_disabled.load(Ordering::Acquire) {
+            return Ok(());
+        }
         let (reply, rx) = oneshot::channel();
         // A SINGLE absolute deadline covers send_gate acquisition + control
         // send + worker processing + reply; bounding only the reply
@@ -1185,6 +1218,9 @@ impl PersistenceWorker {
 
     /// Drain accepted events, flush telemetry, then stop the worker.
     pub async fn shutdown(&self, timeout: Duration) -> Result<(), String> {
+        if self.sink_disabled.load(Ordering::Acquire) {
+            return Ok(());
+        }
         let (reply, rx) = oneshot::channel();
         // A SINGLE absolute deadline covers send_gate acquisition + control
         // send + worker processing + reply, so a contended gate or
@@ -1304,6 +1340,7 @@ mod tests {
             send_gate: Arc::new(Mutex::new(())),
             suspended: AtomicBool::new(false),
             closed: AtomicBool::new(false),
+            sink_disabled: AtomicBool::new(false),
             initial_replay_drained: Arc::new(AtomicBool::new(true)),
             stats: Arc::new(RwLock::new(PersistenceStats::default())),
             wal: Arc::new(PersistenceWal::new("target/unused-readiness.wal.jsonl")),
@@ -1312,6 +1349,20 @@ mod tests {
             degraded: Arc::new(AtomicBool::new(false)),
             pending_acks_limit: pending_ack_readiness_limit(2048),
         }
+    }
+
+    /// 负对照：沙箱 worker 必须接受后丢弃，不写 WAL/死信/PostgreSQL，
+    /// 且 flush/shutdown 不依赖后台任务。
+    #[tokio::test]
+    async fn noop_worker_accepts_and_discards_without_io() {
+        let worker = PersistenceWorker::noop();
+        let event = PersistenceEvent::RoomSnapshot {
+            room_id: "__pmp_bench_sandbox".to_string(),
+            payload: Arc::new(serde_json::json!({"sandbox": true})),
+        };
+        assert!(worker.enqueue(event).await.is_ok());
+        assert!(worker.flush(Duration::from_millis(1)).await.is_ok());
+        assert!(worker.shutdown(Duration::from_millis(1)).await.is_ok());
     }
 
     #[test]

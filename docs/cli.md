@@ -627,9 +627,12 @@ help groups
 
 ### `benchmark run <fixed|ramp>`
 
-运行基准测试（**进程内纯内部调用版**）。直接调用服务器内部 API 生成负载，
-不跑 phira 线协议、不拉起独立子进程、**不依赖独立数据库**（复用当前实例，
-虚拟会话用负数 id、房间用 `bench-` 前缀，结束后全清理，不影响真实玩家）。
+运行基准测试（**进程内沙箱压测版**）。在独立的内存 `PlusServerState` 中调用
+服务器内部 API 生成负载：不跑 phira 线协议、不拉起独立子进程、不访问生产
+PostgreSQL/WAL。虚拟会话使用负数 id，房间使用 `__pmp_bench_` 前缀；沙箱拥有
+独立的 users/rooms 映射、房间 mailbox、配额、round store、EventBus/SSE、
+空插件管理器与 no-op 持久化，压测期间不修改生产用户/房间、不向生产插件派发
+事件，也不会消耗生产房间/会话配额。结束（含 `x` 取消/超时）后沙箱清空。
 
 运行期间 CLI 输入被锁定，输入框上方显示状态矩形（会话数/游玩房间/CPU/RAM/
 速率/进度条），按 `x` 键结束；结束（手动或正常完成）显示报告。
@@ -658,8 +661,12 @@ benchmark run ramp --cpu 80 --ram 4g --duration 1h
 ```
 
 **输出:** Benchmark 报告（时长、峰值/平均会话数与游玩房间数、CPU%、RSS、
-命令速率、错误数、模式参数、ramp 触顶到达点）。报告同时写入当前实例的
-`mp_runtime_benchmark_reports` 表。
+命令速率、错误数、模式参数、ramp 触顶到达点）。报告在 CLI/TUI 输出；沙箱
+压测本身不写生产 PostgreSQL。
+
+> **容量结论边界**：这是沙箱进程内压测，覆盖虚拟会话/房间状态机、房间
+> mailbox、telemetry 与生命周期负载；不覆盖真实 TCP/WebSocket 并发、真实
+> 客户端行为、磁盘/网络 I/O。对外容量结论请以真实外压为准。
 
 ---
 

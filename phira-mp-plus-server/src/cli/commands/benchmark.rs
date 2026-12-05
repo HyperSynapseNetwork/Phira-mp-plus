@@ -201,11 +201,21 @@ impl CliHandler {
             params_desc(&params)
         ));
 
-        let mut harness = crate::benchmark::harness::BenchmarkHarness::new(
+        let mut harness = match crate::benchmark::harness::BenchmarkHarness::new(
             Arc::clone(&self.state),
             params.clone(),
             Arc::clone(&status),
-        );
+        ) {
+            Ok(harness) => harness,
+            Err(e) => {
+                drop(guard);
+                self.out(format!(
+                    "  {} benchmark sandbox init failed: {e}",
+                    c::red("✗")
+                ));
+                return;
+            }
+        };
         let report = harness.run().await;
 
         drop(guard); // 恢复输入

@@ -107,7 +107,7 @@
 **扩展**：`extension list/get`
 **杂项**：`roomcreation on|off`、`welcome-config`、`player-count`
 > `roomcreation` / `update auto` / `connections` 是**运行时开关**（config reload 不重置，YAML 对应项仅启动时生效）——语义统一：运行时开关 = reload 免疫。
-**基准**：`benchmark run <fixed|ramp>`（进程内内部调用，复用当前实例、虚拟会话/房间隔离、结束全清理，不依赖独立数据库；详见 cli.md）
+**基准**：`benchmark run <fixed|ramp>`（进程内沙箱压测：独立内存 users/rooms/插件/事件总线/round store 与配额，生产用户、房间、PostgreSQL、插件零污染；详见 cli.md）
 **运行时**：`runtime`（一次打印 registry/phira/events/schema/persistence/latency 全部分区）
 **WAL/死信**：`wal inspect`、`dead-letter list/replay`
 
@@ -208,7 +208,7 @@
 ## 十三、性能 / 其它
 
 - **高频遥测**：Touch/Judge 独立通道批量写 PG；慢 monitor 有界 broadcast 不阻塞热路径
-- **基准测试**：进程内纯内部调用（两模式：fixed 维持会话/游玩房间上限、ramp 加压直到 CPU/RAM 触顶）；虚拟会话（负数 id）+ `bench-` 房间隔离、结束全清理；不依赖独立数据库；实时状态（TUI 状态矩形 + 进度条 + x 键结束）；报告指标（会话/房间/CPU/RSS/速率）
+- **基准测试**：进程内沙箱压测（两模式：fixed 维持会话/游玩房间上限、ramp 加压直到 CPU/RAM 触顶）；独立 `PlusServerState`（负数虚拟用户 + `__pmp_bench_` 房间、独立 mailbox/配额/round store/EventBus/SSE、空插件管理器、no-op 持久化），生产 `state.users` / `state.rooms` / PostgreSQL / 插件零污染，结束或取消后沙箱清空；实时状态（TUI 状态矩形 + 进度条 + x 键结束）；报告指标（会话/房间/CPU/RSS/速率）
 - **OpenUDS（Unix Domain Socket API）**：`/var/run/pmp-openuds.sock`；命令（room/player/server/broadcast/plugin/runtime）+ 事件流（user.online/offline、room.*、round.*、touches/judges/logs）；**仅 Unix 平台——Windows 版本不编译/不支持 UDS**
 - **备份/恢复**（pmp-admin）：backup create/verify（config + WAL + dead-letter + extensions + SHA-256 manifest）
 - **ServerStats / Web 快照**：房间/用户富快照（状态、ready/finished/aborted、当前轮、历史）
