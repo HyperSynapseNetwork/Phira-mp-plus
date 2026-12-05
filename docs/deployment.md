@@ -4,22 +4,31 @@
 
 ---
 
-## 一键安装（推荐）
+## 一键安装与生命周期（推荐）
 
 无需克隆仓库，直接使用发布页脚本：
 
 ```sh
-curl -fsSL https://github.com/HyperSynapseNetwork/Phira-mp-plus/releases/latest/download/install.sh \
-  -o install.sh
-sudo sh install.sh                 # 安装 + 配置 + systemd + 健康检查
-sudo sh install.sh doctor          # 体检
-sudo sh install.sh upgrade --version vX.Y.Z
-sudo sh install.sh rollback        # 升级失败/手动回滚
-sudo sh install.sh uninstall       # 默认保留 data/config
+curl -fsSL https://github.com/HyperSynapseNetwork/Phira-mp-plus/releases/latest/download/install.sh -o install.sh
+sudo sh install.sh
 ```
 
-选项、退出码、安装器验收对照与安全说明见
-[installer.md](installer.md)。以下章节描述手工/容器/发行版部署。
+| 命令 | 说明 |
+|---|---|
+| `install`（默认） | 安装二进制与 `pmp-admin`、生成配置/systemd、健康检查 |
+| `upgrade` | 校验新版本、备份并重启；健康失败自动回滚（不可逆迁移时退出 9） |
+| `rollback` | 恢复 `.bak` 二进制并重启 |
+| `uninstall` | 停止并移除服务；默认保留 data/config/log |
+| `doctor` | 检查环境、配置、服务与数据库 |
+| `version` | 打印已安装版本 |
+
+常用选项：`--version vX.Y.Z`、`--db-url` / `--db-url-file`、`--prefix`、`--data-dir`、`--log-dir`、`--backup-dir`、`--no-service`、`--print-config`、`--non-interactive --json`、`--dry-run`、`--local-admin PATH`；完整列表见 `./install.sh --help`。
+
+退出码：`0` 成功；`2` 用法；`3` 环境不支持；`4` 下载/校验失败；`5` 数据库；`6` 配置；`7` 服务；`8` 健康失败；`9` 不可逆迁移后拒绝自动回滚。仅支持 Linux x86_64/aarch64。
+
+升级前保存二进制 `.bak`、`VERSION.bak`、配置副本与 DB schema 快照；下载受限时可设置 `HTTPS_PROXY`，或用 `--version vX.Y.Z` / `--local-binary PATH` 跳过在线查询。
+
+以下章节描述手工/容器/发行版部署。
 
 ## 一、环境配置
 

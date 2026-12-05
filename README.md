@@ -69,30 +69,14 @@
 | [tracing](https://docs.rs/tracing/) | 日志与诊断 |
 | [serde_yaml](https://docs.rs/serde_yaml/) | YAML 配置解析 |
 
-## 一键安装与生命周期
-
-`./install.sh`（POSIX sh）覆盖安装、升级、回滚、卸载、诊断：
-安全下载（HTTPS + SHA256SUMS + 签名/attestation）、创建 `pmp` 低权账号与目录、
-生成唯一 `server_config.yml` 与 systemd unit、`/health/live`+`/health/ready`
-门禁、升级失败自动回滚（不可逆迁移时拒绝回滚），并支持
-`--non-interactive --json` 与 `--print-config` 预览。
-
-无需克隆仓库，直接下载发布页的安装脚本：
+## 一键安装
 
 ```sh
-curl -fsSL https://github.com/HyperSynapseNetwork/Phira-mp-plus/releases/latest/download/install.sh \
-  -o install.sh
-sudo sh install.sh                    # 交互式安装
-sudo sh install.sh install --version vX.Y.Z   # 固定版本（大陆网络推荐）
-sudo sh install.sh doctor             # 诊断
-sudo sh install.sh upgrade --version vX.Y.Z
-sudo sh install.sh rollback
-sudo sh install.sh uninstall
+curl -fsSL https://github.com/HyperSynapseNetwork/Phira-mp-plus/releases/latest/download/install.sh -o install.sh
+sudo sh install.sh
 ```
 
-从源码仓库运行时用 `sudo ./install.sh` 等价。
-
-完整选项与安装器验收对照见 [docs/installer.md](docs/installer.md)。
+升级、回滚、卸载与完整选项见[部署文档](docs/deployment.md)。
 
 ## 快速开始
 
