@@ -245,7 +245,6 @@ impl RoomCommandGateway {
         let rid = room_id.to_string();
         let result = self
             .room_mailbox(&rid, None, |reply| RoomActorCommand::SendChat {
-                room_id: rid.clone(),
                 user,
                 content,
                 reply,

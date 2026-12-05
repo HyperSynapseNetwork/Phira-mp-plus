@@ -323,7 +323,6 @@ pub(crate) enum RoomActorCommand {
     /// 向房间广播一条聊天消息。消息不修改房间状态，但通过 mailbox 串行化，
     /// 保证与成员变更、房间关闭等命令的顺序一致。
     SendChat {
-        room_id: String,
         user: i32,
         content: String,
         reply: oneshot::Sender<RoomCommandResult>,

@@ -2471,12 +2471,7 @@ impl RoomCommandHandler {
                 })
             }
 
-            RoomActorCommand::SendChat {
-                room_id: _,
-                user,
-                content,
-                ..
-            } => {
+            RoomActorCommand::SendChat { user, content, .. } => {
                 // Chat is a broadcast-only command: it does not mutate room
                 // state and therefore does not bump the room sequence. It is
                 // still serialized through the mailbox so it cannot overtake a

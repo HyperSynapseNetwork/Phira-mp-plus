@@ -539,7 +539,6 @@ impl RoomHarness {
                 reply: reply_sender(),
             },
             TestRoomCommand::SendChat { user, content } => RoomActorCommand::SendChat {
-                room_id,
                 user,
                 content,
                 reply: reply_sender(),
