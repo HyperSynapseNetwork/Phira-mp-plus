@@ -93,6 +93,55 @@ jobs:
       - name: Clippy
         run: cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
 
+  license-check:
+    needs: auto-patch
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ needs.auto-patch.outputs.build_ref }}
+          fetch-depth: 0
+      - uses: actions-rust-lang/setup-rust-toolchain@166cdcfd11aee3cb47222f9ddb555ce30ddb9659 # v1
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          key: license-check
+          cache-on-failure: true
+      - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2
+        with:
+          tool: cargo-about
+      - name: Verify committed license bundles
+        run: |
+          cargo about generate about.hbs --output-file /tmp/THIRDPARTY_LICENSES
+          cargo about generate notice.hbs --output-file /tmp/NOTICE
+          diff -u THIRDPARTY_LICENSES /tmp/THIRDPARTY_LICENSES
+          diff -u NOTICE /tmp/NOTICE
+
+  deploy-config:
+    needs: auto-patch
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ needs.auto-patch.outputs.build_ref }}
+      - name: Validate compose and deployment assets
+        run: |
+          python3 - <<'PY'
+          import pathlib, yaml
+          compose = yaml.safe_load(pathlib.Path("docker-compose.yml").read_text())
+          service = compose["services"]["phira-mp-plus"]
+          assert service.get("stop_grace_period") == "30s"
+          assert any("127.0.0.1:12347" in p for p in service["ports"])
+          assert pathlib.Path(".dockerignore").exists()
+          unit = pathlib.Path("deploy/systemd/phira-mp-plus.service").read_text()
+          assert "TimeoutStopSec=30" in unit
+          assert "MemoryDenyWriteExecute" not in unit
+          assert "/var/lib/pmp/log" in unit
+          PY
+
   # Windows 编译验证独立于 Linux build——失败不阻塞 build（Linux 产物照出）。
   check-windows:
     needs: auto-patch
