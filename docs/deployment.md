@@ -6,12 +6,16 @@
 
 ## 一键安装（推荐）
 
+无需克隆仓库，直接使用发布页脚本：
+
 ```sh
-sudo ./install.sh                 # 安装 + 配置 + systemd + 健康检查
-sudo ./install.sh doctor          # 体检
-sudo ./install.sh upgrade --version v1.2.4
-sudo ./install.sh rollback        # 升级失败/手动回滚
-sudo ./install.sh uninstall       # 默认保留 data/config
+curl -fsSL https://github.com/HyperSynapseNetwork/Phira-mp-plus/releases/latest/download/install.sh \
+  -o install.sh
+sudo sh install.sh                 # 安装 + 配置 + systemd + 健康检查
+sudo sh install.sh doctor          # 体检
+sudo sh install.sh upgrade --version v1.2.4
+sudo sh install.sh rollback        # 升级失败/手动回滚
+sudo sh install.sh uninstall       # 默认保留 data/config
 ```
 
 选项、退出码、安装器验收对照与安全说明见
@@ -547,19 +551,6 @@ PMP 启动时自动执行恢复流程：
 7. **DLQ 重放** — 先 rename active DLQ 文件再读取，避免与 Worker 并发写冲突。完成后删除 replaying 文件
 
 以上任一步骤失败时，服务进入 **not-ready** 状态（不接收客户端连接），必须人工干预。
-
-### 健康探针（live / ready）
-
-- `GET /health/live`：仅表示进程仍在运行。不查询 PostgreSQL、WAL 或持久化 worker，适合作为容器/进程的 liveness 探针。
-- `GET /health/ready`：依赖全部满足才返回 200，否则返回 503 并在 `issues` 中列出原因。检查项：
-  - supervisor 未降级；
-  - 未处于优雅停机；
-  - 持久化 worker 未降级，启动 WAL 重放已完成；
-  - WAL 无降级或致命状态（`ack`、`marker`、`compact`、`corruption` 等）；
-  - WAL ACK 重试积压不超过安全阈值（worker 队列容量的一半，最低 16、最高 1024）；
-  - PostgreSQL 可用（单次 `select 1` 超时 750ms）。
-
-PostgreSQL 探针结果缓存 1 秒，避免 Kubernetes/systemd 的高频探针持续占用连接池。缓存只作用于 `/health/ready`，业务查询不受影响；数据库状态变化通常在 1 秒（缓存 TTL）内反映到 readiness，单次探测最长等待 750ms。
 
 ### Playing 重连宽限
 
