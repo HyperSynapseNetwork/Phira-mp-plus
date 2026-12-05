@@ -311,7 +311,7 @@ PMP 插件状态机：`加载 → 验证 → 启用 → 运行 → 禁用 → �
 
 缺省仅授予 `default_capabilities` 的低权限集合（`state.read`、`send`、`ext`、`config`、`timer`、`room-state`）。HTTP、TCP、文件、加密、handler、插件调用、房间管理和管理员能力必须由 manifest 显式授予。**动态**能力请求（`request-capability`）默认拒绝。
 
-`max_concurrent_calls` 为预留字段，当前版本不生效；不要依赖它配置并发。
+插件 API/事件调用按插件实例串行执行，不支持配置并发上限；capabilities.json 中的 `max_concurrent_calls` 不会被读取，设置它没有任何效果。
 
 ### 构建与部署
 
