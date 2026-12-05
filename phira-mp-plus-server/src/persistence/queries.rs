@@ -5,6 +5,7 @@
 use crate::db::DbManager;
 use serde_json::Value;
 use sqlx::Row;
+use tracing::warn;
 
 impl DbManager {
     pub async fn query_events(
@@ -49,7 +50,13 @@ impl DbManager {
         }
         query = query.bind(limit);
 
-        let rows = query.fetch_all(pool).await.unwrap_or_default();
+        let rows = match query.fetch_all(pool).await {
+            Ok(rows) => rows,
+            Err(error) => {
+                warn!(%error, query = "events", "read query failed; returning no rows");
+                return Vec::new();
+            }
+        };
         rows.iter()
             .map(|row| {
                 serde_json::json!({
@@ -77,7 +84,10 @@ impl DbManager {
         .bind(limit)
         .fetch_all(pool)
         .await
-        .unwrap_or_default();
+        .unwrap_or_else(|error| {
+            warn!(%error, query = "room_snapshots", "read query failed; returning no rows");
+            Vec::new()
+        });
         rows.iter()
             .map(|row| {
                 serde_json::json!({
@@ -164,7 +174,13 @@ impl DbManager {
             query = query.bind(pid);
         }
         query = query.bind(limit);
-        let rows = query.fetch_all(pool).await.unwrap_or_default();
+        let rows = match query.fetch_all(pool).await {
+            Ok(rows) => rows,
+            Err(error) => {
+                warn!(%error, query = "touch_batches", "read query failed; returning no rows");
+                return Vec::new();
+            }
+        };
         rows.iter().map(|row| {
             serde_json::json!({
                 "sequence": row.try_get::<i64, _>("sequence").unwrap_or_default(),
@@ -220,7 +236,13 @@ impl DbManager {
             query = query.bind(pid);
         }
         query = query.bind(limit);
-        let rows = query.fetch_all(pool).await.unwrap_or_default();
+        let rows = match query.fetch_all(pool).await {
+            Ok(rows) => rows,
+            Err(error) => {
+                warn!(%error, query = "judge_batches", "read query failed; returning no rows");
+                return Vec::new();
+            }
+        };
         rows.iter().map(|row| {
             serde_json::json!({
                 "sequence": row.try_get::<i64, _>("sequence").unwrap_or_default(),
