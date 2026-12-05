@@ -1,0 +1,52 @@
+name: Dependency Diagnose (temporary)
+
+on:
+  push:
+    paths:
+      - .github/deps-diagnose-trigger
+
+permissions:
+  contents: read
+
+jobs:
+  diagnose:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+      - uses: actions-rust-lang/setup-rust-toolchain@166cdcfd11aee3cb47222f9ddb555ce30ddb9659 # v1
+      - name: Resolve from the previous minimal lock
+        run: |
+          set -euo pipefail
+          git show origin/main:Cargo.lock > Cargo.lock
+          cargo metadata --format-version 1 > /tmp/metadata.json
+          python3 - <<'PY'
+          import tomllib
+          d = tomllib.load(open("Cargo.lock", "rb"))
+          names = [p["name"] for p in d["package"]]
+          print("metadata packages:", len(d["package"]))
+          print("metadata termwiz:", "termwiz" in names)
+          PY
+          cp Cargo.lock /tmp/Cargo.lock.metadata
+      - name: Run cargo update afterwards
+        run: |
+          set -euo pipefail
+          cargo update
+          python3 - <<'PY'
+          import tomllib
+          d = tomllib.load(open("Cargo.lock", "rb"))
+          names = [p["name"] for p in d["package"]]
+          print("update packages:", len(d["package"]))
+          print("update termwiz:", "termwiz" in names)
+          PY
+          git diff --stat -- Cargo.lock
+      - name: Compare lock files
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import tomllib
+          for label, path in [("metadata", "/tmp/Cargo.lock.metadata"), ("update", "Cargo.lock")]:
+              d = tomllib.load(open(path, "rb"))
+              print(label, len(d["package"]))
+          PY
