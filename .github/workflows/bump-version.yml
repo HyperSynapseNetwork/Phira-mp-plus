@@ -115,3 +115,12 @@ jobs:
             git tag -a "$TAG" -m "Version $TAG"
           fi
           git push --follow-tags
+
+      - name: Trigger Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          NOTES: ${{ github.event.inputs.notes }}
+        run: |
+          set -euo pipefail
+          # Tag pushes made with GITHUB_TOKEN do not trigger other workflows.
+          gh workflow run release.yml --ref main -f description="${NOTES:-}"
