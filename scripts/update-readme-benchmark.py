@@ -34,7 +34,7 @@ DEFAULT_README = ROOT / "README.md"
 DEFAULT_TEMPLATE = ROOT / "scripts" / "templates" / "readme-benchmark.md"
 START_MARKER = "<!-- BENCHMARK:START -->"
 END_MARKER = "<!-- BENCHMARK:END -->"
-SANDBOX_NOTE = "CI 进程内沙箱，不代表真实网络/数据库容量"
+SANDBOX_NOTE = "CI 沙箱结果，不代表真实容量"
 
 
 class UpdateError(RuntimeError):

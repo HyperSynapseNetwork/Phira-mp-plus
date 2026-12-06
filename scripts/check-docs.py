@@ -42,7 +42,7 @@ README_BENCHMARK_PLACEHOLDERS = [
     "DURATION",
     "ENVIRONMENT",
 ]
-README_BENCHMARK_SANDBOX_NOTE = "CI 进程内沙箱，不代表真实网络/数据库容量"
+README_BENCHMARK_SANDBOX_NOTE = "CI 沙箱结果，不代表真实容量"
 
 FORBIDDEN_PHRASES = [
     "round_data_retention_days",
