@@ -282,13 +282,14 @@ jobs:
       - name: Generate SBOM (CycloneDX)
         run: |
           cargo install cargo-cyclonedx --locked
-          # Default output is CycloneDX JSON; collect per-crate files into the
-          # release root so SHA256SUMS and the release assets see them.
-          cargo cyclonedx --all
-          find . -name '*.cdx.json' -print0 \
+          # cargo-cyclonedx writes bom.json next to every Cargo.toml.
+          # Collect them in the release root as <crate>.cdx.json.
+          cargo cyclonedx --format json
+          find . -name 'bom.json' -print0 \
             | while IFS= read -r -d '' file; do
-                echo "SBOM: $file"
-                [ "$(dirname "$file")" = "." ] || cp "$file" .
+                crate=$(basename "$(dirname "$file")")
+                echo "SBOM: $file -> ${crate}.cdx.json"
+                cp "$file" "${crate}.cdx.json"
               done
           if ! ls *.cdx.json >/dev/null 2>&1; then
             echo "::error::SBOM generation produced no CycloneDX files"
