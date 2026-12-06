@@ -285,8 +285,9 @@ jobs:
           # Default output is CycloneDX JSON; collect per-crate files into the
           # release root so SHA256SUMS and the release assets see them.
           cargo cyclonedx --all
-          find . -path ./target -prune -o -name '*.cdx.json' -print0 \
+          find . -name '*.cdx.json' -print0 \
             | while IFS= read -r -d '' file; do
+                echo "SBOM: $file"
                 [ "$(dirname "$file")" = "." ] || cp "$file" .
               done
           if ! ls *.cdx.json >/dev/null 2>&1; then
