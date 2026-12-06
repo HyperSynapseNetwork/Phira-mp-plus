@@ -1658,6 +1658,14 @@ EOF
   grep -Fq 'already exists' "$tmp/existing-role.out" || fail 1 "missing existing-role guidance"
   [ ! -e "$sim/etc/database_url" ] || fail 1 "password file was recreated for an existing role"
 
+  # The database-only variant must fail closed as well.
+  rm -f "$sim_state/role"
+  dep_status=0
+  run_sim_in "$sim" "$sim_state" >"$tmp/existing-db.out" 2>&1 || dep_status=$?
+  [ "$dep_status" -eq 5 ] || fail 1 "existing database without password file exited $dep_status (want 5)"
+  grep -Fq 'already exists' "$tmp/existing-db.out" || fail 1 "missing existing-database guidance"
+  [ ! -e "$sim/etc/database_url" ] || fail 1 "password file was recreated for an existing database"
+
   # --no-deps without a URL must fail with exit 5 before touching the system.
   dep_status=0
   run_sim_in "$sim" "$sim_state" --no-deps >"$tmp/no-deps.out" 2>&1 || dep_status=$?
