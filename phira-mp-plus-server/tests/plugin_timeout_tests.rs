@@ -72,13 +72,9 @@ fn load_component() -> (WitPluginComponent, Arc<ExtensionManager>) {
         fuel_per_call: 0,
         ..WasmRuntimeConfig::default()
     };
-    let mut component = WitPluginComponent::from_bytes_ctx(
-        &bytes,
-        "test-plugin".into(),
-        context,
-        runtime,
-    )
-    .expect("test fixture must load");
+    let mut component =
+        WitPluginComponent::from_bytes_ctx(&bytes, "test-plugin".into(), context, runtime)
+            .expect("test fixture must load");
     component.call_init().expect("fixture init must succeed");
     (component, extensions)
 }

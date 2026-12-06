@@ -342,11 +342,7 @@ struct InitInterruptInner {
 #[cfg(feature = "plugin-system")]
 impl InitInterruptGate {
     fn attach(&self, handle: PluginInterruptHandle) {
-        *self
-            .inner
-            .handle
-            .write()
-            .unwrap_or_else(|e| e.into_inner()) = Some(handle);
+        *self.inner.handle.write().unwrap_or_else(|e| e.into_inner()) = Some(handle);
     }
 
     fn interrupt(&self) {

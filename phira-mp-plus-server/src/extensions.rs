@@ -924,7 +924,10 @@ mod tests {
         assert!(removed.contains(&"room:theme".to_string()), "{removed:?}");
         assert_eq!(manager.get_room_extra("room-1", "theme").await, None);
         assert_eq!(
-            manager.get_room_extra("room-1", "blacklist").await.as_deref(),
+            manager
+                .get_room_extra("room-1", "blacklist")
+                .await
+                .as_deref(),
             Some("[7]")
         );
     }
