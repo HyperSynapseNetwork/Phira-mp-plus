@@ -279,23 +279,6 @@ jobs:
         with:
           pattern: phira-*
           merge-multiple: true
-      - name: Generate SBOM (CycloneDX)
-        run: |
-          cargo install cargo-cyclonedx --locked
-          # cargo-cyclonedx writes bom.json next to every Cargo.toml.
-          # Collect them in the release root as <crate>.cdx.json.
-          cargo cyclonedx --format json
-          find . -name 'bom.json' -print0 \
-            | while IFS= read -r -d '' file; do
-                crate=$(basename "$(dirname "$file")")
-                echo "SBOM: $file -> ${crate}.cdx.json"
-                cp "$file" "${crate}.cdx.json"
-              done
-          if ! ls *.cdx.json >/dev/null 2>&1; then
-            echo "::error::SBOM generation produced no CycloneDX files"
-            exit 1
-          fi
-          ls -la *.cdx.json
       - name: Generate release checksums
         run: |
           sha256sum \
@@ -307,10 +290,6 @@ jobs:
             pmp-admin-windows-x86_64.exe \
             phira-plugin-sdk.tar.gz \
             install.sh > SHA256SUMS
-          # SBOMs are produced per workspace crate; ship and checksum them too.
-          for sbom in *.cdx.json; do
-            [ -e "$sbom" ] && sha256sum "$sbom" >> SHA256SUMS
-          done
           cat SHA256SUMS
       - name: Compose release notes
         env:
@@ -333,7 +312,6 @@ jobs:
           - `phira-plugin-sdk.tar.gz`：插件 SDK 与 WIT 定义
           - `install.sh`：一键安装脚本
           - `SHA256SUMS`：所有发布资产的 SHA-256 校验和
-          - `*.cdx.json`：CycloneDX SBOM（每个 workspace crate 一份）
           NOTES
           } > RELEASE_NOTES.md
           cat RELEASE_NOTES.md
@@ -354,5 +332,4 @@ jobs:
             phira-plugin-sdk.tar.gz
             install.sh
             SHA256SUMS
-            *.cdx.json
           prerelease: false
