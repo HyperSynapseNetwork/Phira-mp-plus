@@ -760,20 +760,23 @@ pub async fn set_enabled(state: &PlusServerState, enabled: bool) {
 /// 检测到新版本时只做预约（写入 `pending_update`，幂等），不立即更新；
 /// 同一循环内调用 `try_execute_pending`，满足空闲条件时执行预约更新。
 pub async fn run_checker(state: Arc<PlusServerState>) {
-    let initial = checker_settings(&state.live_config.read().await);
+    let initial = {
+        let lc = state.live_config.read().await;
+        checker_settings(&*lc)
+    };
     check_once(&state, initial.enabled).await;
     try_execute_pending(&state).await;
     loop {
         let interval_secs = {
             let lc = state.live_config.read().await;
-            checker_settings(&lc).interval_secs
+            checker_settings(&*lc).interval_secs
         };
         tokio::time::sleep(Duration::from_secs(interval_secs)).await;
         // Re-read after sleeping: a reload that flips `enabled` mid-interval
         // must affect the very next check (UDS-04).
         let enabled = {
             let lc = state.live_config.read().await;
-            checker_settings(&lc).enabled
+            checker_settings(&*lc).enabled
         };
         check_once(&state, enabled).await;
         try_execute_pending(&state).await;
