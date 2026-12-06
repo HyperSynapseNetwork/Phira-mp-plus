@@ -15,7 +15,9 @@ use phira_mp_plus_server::wit_host::WitHostContext;
 use phira_mp_plus_server_api as api;
 use serde_json::json;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 fn workspace_root() -> PathBuf {
@@ -90,18 +92,35 @@ fn register_test_state(runtime: &tokio::runtime::Runtime, extensions: &Extension
         .expect("test field registration must succeed");
 }
 
+/// Keep incrementing the Wasmtime epoch until the call returns. Repeated
+/// increments make the test robust to the watchdog firing before the guest call
+/// arms its per-call deadline; the first increment after arming traps it.
+fn spawn_epoch_watchdog(
+    interrupt: PluginInterruptHandle,
+    initial_delay: Duration,
+) -> (Arc<AtomicBool>, JoinHandle<()>) {
+    let stop = Arc::new(AtomicBool::new(false));
+    let stop_flag = Arc::clone(&stop);
+    let watchdog = std::thread::spawn(move || {
+        std::thread::sleep(initial_delay);
+        while !stop_flag.load(Ordering::Acquire) {
+            interrupt.interrupt();
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    });
+    (stop, watchdog)
+}
+
 #[test]
 fn epoch_interrupt_traps_spinning_guest() {
     let (mut component, _extensions) = load_component();
-    let interrupt = component.interrupt_handle();
-    let watchdog = std::thread::spawn(move || {
-        std::thread::sleep(Duration::from_millis(150));
-        interrupt.interrupt();
-    });
+    let (stop, watchdog) =
+        spawn_epoch_watchdog(component.interrupt_handle(), Duration::from_millis(150));
 
     let started = Instant::now();
     let result = component.call_api("spin", &[json!(5_000)]);
     let elapsed = started.elapsed();
+    stop.store(true, Ordering::Release);
     watchdog.join().expect("watchdog thread must not panic");
 
     assert!(
@@ -140,14 +159,12 @@ fn timed_out_guest_cannot_write_after_the_caller_gives_up() {
         .expect("host can reset the marker");
 
     let interrupt: PluginInterruptHandle = component.interrupt_handle();
-    let watchdog = std::thread::spawn(move || {
-        std::thread::sleep(Duration::from_millis(100));
-        interrupt.interrupt();
-    });
+    let (stop, watchdog) = spawn_epoch_watchdog(interrupt, Duration::from_millis(100));
 
     let started = Instant::now();
     let result = component.call_api("spin-write", &[json!(2_000)]);
     let elapsed = started.elapsed();
+    stop.store(true, Ordering::Release);
     watchdog.join().expect("watchdog thread must not panic");
 
     assert!(result.is_err(), "timed-out call must return an error");
