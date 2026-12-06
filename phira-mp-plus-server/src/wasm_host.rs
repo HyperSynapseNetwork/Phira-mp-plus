@@ -332,6 +332,10 @@ impl WitPluginComponent {
         engine_config.wasm_bulk_memory(true);
         engine_config.wasm_multi_value(true);
         engine_config.wasm_backtrace(true);
+        // The wall-clock deadline is enforced by incrementing the engine
+        // epoch from the async timeout path. Without this flag Wasmtime does
+        // not emit epoch checks, so a timed-out call would keep running.
+        engine_config.epoch_interruption(true);
         engine_config.consume_fuel(runtime.fuel_per_call > 0);
         engine_config.max_wasm_stack(runtime.max_stack_bytes.max(64 * 1024));
         let engine =
@@ -373,6 +377,10 @@ impl WitPluginComponent {
         engine_config.wasm_bulk_memory(true);
         engine_config.wasm_multi_value(true);
         engine_config.wasm_backtrace(true);
+        // The wall-clock deadline is enforced by incrementing the engine
+        // epoch from the async timeout path. Without this flag Wasmtime does
+        // not emit epoch checks, so a timed-out call would keep running.
+        engine_config.epoch_interruption(true);
         engine_config.consume_fuel(runtime.fuel_per_call > 0);
         engine_config.max_wasm_stack(runtime.max_stack_bytes.max(64 * 1024));
         let engine =
@@ -428,6 +436,10 @@ impl WitPluginComponent {
         let host_state = WitHostState { host, limits };
         let mut store = wasmtime::Store::new(&engine, host_state);
         store.limiter(|state| &mut state.limits);
+        // Arm one epoch tick. Every guest call re-arms this in
+        // `prepare_call`; the constructor must arm it before link-time
+        // instantiation runs any guest start function.
+        store.set_epoch_deadline(1);
         if runtime.fuel_per_call > 0 {
             store
                 .set_fuel(runtime.fuel_per_call)
@@ -495,6 +507,7 @@ impl WitPluginComponent {
         let host_state = WitHostState { host, limits };
         let mut store = wasmtime::Store::new(&self.engine, host_state);
         store.limiter(|state| &mut state.limits);
+        store.set_epoch_deadline(1);
         if self.fuel_per_call > 0 {
             store
                 .set_fuel(self.fuel_per_call)
@@ -520,13 +533,13 @@ impl WitPluginComponent {
     }
 
     fn call_init_once(&mut self) -> Result<(), String> {
-        self.reset_fuel()?;
+        self.prepare_call()?;
         let result = self
             .component
             .call_init(&mut self.store)
             .map_err(|e| format!("component init trap: {e}"))?;
         result.map_err(|e| format!("component init returned error: {e}"))?;
-        self.reset_fuel()?;
+        self.prepare_call()?;
         let reported = self
             .component
             .call_get_info(&mut self.store)
@@ -541,12 +554,16 @@ impl WitPluginComponent {
         Ok(())
     }
 
-    fn reset_fuel(&mut self) -> Result<(), String> {
+    fn prepare_call(&mut self) -> Result<(), String> {
         if self.fuel_per_call > 0 {
             self.store
                 .set_fuel(self.fuel_per_call)
                 .map_err(|e| format!("reset plugin fuel: {e}"))?;
         }
+        // Each call gets its own epoch deadline. A timeout increments the
+        // engine epoch, so the guest traps at the next epoch check instead of
+        // running to completion after the caller has already given up.
+        self.store.set_epoch_deadline(1);
         Ok(())
     }
 
@@ -567,7 +584,7 @@ impl WitPluginComponent {
         if !self.initialized {
             return;
         }
-        if self.reset_fuel().is_ok() {
+        if self.prepare_call().is_ok() {
             let _ = self.component.call_cleanup(&mut self.store);
         }
         self.initialized = false;
@@ -581,8 +598,17 @@ impl WitPluginComponent {
         self.context.abort_plugin_timers(&self.plugin_name)
     }
 
+    /// Lock-free interrupt handle backed by the Wasmtime engine epoch.
+    ///
+    /// Incrementing the epoch makes the guest trap at its next epoch check.
+    /// Safe to call while another thread is inside a guest call.
+    pub fn interrupt_handle(&self) -> crate::plugin::PluginInterruptHandle {
+        let engine = self.engine.clone();
+        crate::plugin::PluginInterruptHandle::new(move || engine.increment_epoch())
+    }
+
     pub fn call_on_event(&mut self, event: &PluginEvent) -> Result<i32, String> {
-        self.reset_fuel()?;
+        self.prepare_call()?;
         use crate::plugin_abi::wit_abi::phira::plugin::phira_events as wit_events;
         let wit_event = match event {
             PluginEvent::UserConnect {
@@ -748,7 +774,7 @@ impl WitPluginComponent {
         method: &str,
         args: &[serde_json::Value],
     ) -> Result<serde_json::Value, String> {
-        self.reset_fuel()?;
+        self.prepare_call()?;
         use crate::plugin_abi::wit_abi::phira::plugin::phira_types as types;
         let wit_args: Vec<types::JsonValue> = args
             .iter()
