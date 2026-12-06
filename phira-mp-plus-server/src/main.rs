@@ -844,9 +844,8 @@ fn load_config(path: &str) -> Result<(PlusConfig, ConfigLoad)> {
         // 首次启动 —— 生成完整配置文件，只激活最小必要项，其余全部注释。
         // 写入失败（只读目录、父路径是文件、磁盘满等）必须启动失败：
         // 静默降级会让运维以为配置已生效，而 `config reload` 永远读不到它。
-        let generated = generate_default_config(path).map_err(|e| {
+        let generated = generate_default_config(path).inspect_err(|e| {
             print_startup_guidance("生成默认配置", &e.to_string());
-            e
         })?;
         println!("{}", generated);
         return Ok((PlusConfig::default(), ConfigLoad::Missing));
