@@ -13,6 +13,8 @@ curl -fsSL https://github.com/HyperSynapseNetwork/Phira-mp-plus/releases/latest/
 sudo sh install.sh
 ```
 
+默认 `install` 未指定 `--db-url`/`--db-url-file` 时会自动准备本机 PostgreSQL：识别 `apt-get`/`dnf`/`yum`/`apk`，安装缺失的 `curl`、`ca-certificates` 与 PostgreSQL，启动数据库，创建角色 `pmp` 和数据库 `phira_mp_plus`，并把随机密码写入 `/etc/phira-mp-plus/database_url`（`0600`）。使用外部数据库传 `--db-url`/`--db-url-file`；完全跳过自动依赖传 `--no-deps`（此时必须自备数据库）。`--dry-run` 只打印将执行的包与建库动作，不改系统。
+
 | 命令 | 说明 |
 |---|---|
 | `install`（默认） | 安装二进制与 `pmp-admin`、生成配置/systemd、健康检查 |
@@ -22,9 +24,9 @@ sudo sh install.sh
 | `doctor` | 检查环境、配置、服务与数据库 |
 | `version` | 打印已安装版本 |
 
-常用选项：`--version vX.Y.Z`、`--db-url` / `--db-url-file`、`--prefix`、`--data-dir`、`--log-dir`、`--backup-dir`、`--no-service`、`--print-config`、`--non-interactive --json`、`--dry-run`、`--local-admin PATH`；完整列表见 `./install.sh --help`。
+常用选项：`--version vX.Y.Z`、`--db-url` / `--db-url-file`、`--no-deps`、`--prefix`、`--data-dir`、`--log-dir`、`--backup-dir`、`--no-service`、`--print-config`、`--non-interactive --json`、`--dry-run`、`--local-admin PATH`；完整列表见 `./install.sh --help`。
 
-退出码：`0` 成功；`2` 用法；`3` 环境不支持；`4` 下载/校验失败；`5` 数据库；`6` 配置；`7` 服务；`8` 健康失败；`9` 不可逆迁移后拒绝自动回滚。仅支持 Linux x86_64/aarch64。
+退出码：`0` 成功；`2` 用法；`3` 环境不支持；`4` 下载/校验失败；`5` 数据库/依赖；`6` 配置；`7` 服务；`8` 健康失败；`9` 不可逆迁移后拒绝自动回滚。仅支持 Linux x86_64/aarch64。
 
 升级前保存二进制 `.bak`、`VERSION.bak`、配置副本与 DB schema 快照；下载受限时可设置 `HTTPS_PROXY`，或用 `--version vX.Y.Z` / `--local-binary PATH` 跳过在线查询。
 

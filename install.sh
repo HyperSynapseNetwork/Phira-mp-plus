@@ -48,6 +48,7 @@ FORCE_CONFIG=0
 SKIP_HEALTH=0
 SKIP_DB_CHECK=0
 NO_SERVICE=0
+NO_DEPS=0
 BACKEND=""
 ALLOW_UNSIGNED=0
 ALLOW_DOWNGRADE=0
@@ -63,6 +64,7 @@ UPDATED=0
 INSTALLED_VERSION=""
 NO_FINAL_JSON=0
 STAGED_ADMIN=""
+PG_PKG_MANAGER=""
 
 # ── output ──────────────────────────────────────────────────────────────
 json_escape() {
@@ -86,8 +88,8 @@ warn() {
 }
 
 # Fail with a stable exit code: 2 usage, 3 environment,
-# 4 download/verification, 5 database, 6 config, 7 service, 8 health,
-# 9 rollback refused (irreversible migration).
+# 4 download/verification, 5 database/dependencies, 6 config, 7 service,
+# 8 health, 9 rollback refused (irreversible migration).
 fail() {
   code=$1
   shift
@@ -172,6 +174,7 @@ usage() {
   --http-bind ADDR        HTTP 绑定地址（默认 127.0.0.1）。
   --db-url URL            PostgreSQL URL（或 PM_DATABASE_URL）。
   --db-url-file PATH      从文件读取 URL（或 PM_DATABASE_URL_FILE）。
+  --no-deps               跳过自动安装运行依赖与 PostgreSQL（需自备数据库）。
   --admin-ids LIST        管理员 Phira ID，逗号分隔。
   --monitors LIST         观战用户 ID，逗号分隔。
   --server-name NAME      服务器显示名（默认 Phira-mp+）。
@@ -193,7 +196,13 @@ usage() {
   --self-test             离线自检（CI 使用，含 pmp-admin 可执行断言）。
   -h, --help              显示本帮助。
 
-退出码: 0 成功, 2 用法, 3 环境, 4 下载/校验, 5 数据库, 6 配置,
+默认 install 未指定 --db-url/--db-url-file 时，会自动识别 apt-get/dnf/yum/apk，
+安装缺失的 curl、ca-certificates 与本机 PostgreSQL，启动数据库并创建
+角色 pmp / 数据库 phira_mp_plus；随机密码写入
+$ETC_DIR/database_url（0600，默认 /etc/phira-mp-plus/database_url）。
+--no-deps 可完全关闭自动依赖；--dry-run 只打印计划。
+
+退出码: 0 成功, 2 用法, 3 环境, 4 下载/校验, 5 数据库/依赖, 6 配置,
         7 服务, 8 健康检查, 9 前向迁移后拒绝回滚。
 USAGE
 }
@@ -427,6 +436,23 @@ EOF
 
 print_plan() {
   if [ "$JSON" -eq 1 ]; then
+    if [ "$COMMAND" = "install" ]; then
+      plan_auto_deps=false
+      plan_local_postgres=false
+      plan_packages=""
+      if [ "$NO_DEPS" -eq 0 ]; then
+        plan_auto_deps=true
+        plan_packages=$(dependency_packages)
+        if [ -z "$DB_URL" ] && [ -z "$DB_URL_FILE" ]; then
+          plan_local_postgres=true
+        fi
+      fi
+      printf '{"command":"%s","version":"%s","prefix":"%s","data":"%s","config":"%s","backend":"%s","dry_run":true,"auto_deps":%s,"local_postgres":%s,"packages":"%s"}\n' \
+        "$COMMAND" "${VERSION:-latest}" "$(json_escape "$PREFIX")" "$(json_escape "$DATA_DIR")" \
+        "$(json_escape "$ETC_DIR")" "${BACKEND:-$INIT}" "$plan_auto_deps" "$plan_local_postgres" \
+        "$(json_escape "$plan_packages")"
+      return 0
+    fi
     printf '{"command":"%s","version":"%s","prefix":"%s","data":"%s","config":"%s","backend":"%s","dry_run":true}\n' \
       "$COMMAND" "${VERSION:-latest}" "$(json_escape "$PREFIX")" "$(json_escape "$DATA_DIR")" \
       "$(json_escape "$ETC_DIR")" "${BACKEND:-$INIT}"
@@ -544,6 +570,342 @@ check_database() {
     fail 5 "cannot connect to PostgreSQL (check URL, network and credentials)"
   fi
   warn "psql not found; skipping connectivity check (server will refuse to start without PostgreSQL)"
+}
+
+# ── dependency provisioning (install only) ─────────────────────────────
+# Package manager preference: apt-get -> dnf -> yum -> apk.
+detect_pkg_manager() {
+  for pm in apt-get dnf yum apk; do
+    if command -v "$pm" >/dev/null 2>&1; then
+      printf '%s' "$pm"
+      return 0
+    fi
+  done
+  return 1
+}
+
+postgres_package_for() {
+  case $1 in
+    apt-get) printf 'postgresql' ;;
+    dnf|yum) printf 'postgresql-server' ;;
+    apk) printf 'postgresql' ;;
+    *) return 1 ;;
+  esac
+}
+
+ca_certificates_present() {
+  for bundle in /etc/ssl/certs/ca-certificates.crt /etc/pki/tls/certs/ca-bundle.crt /etc/ssl/cert.pem; do
+    if [ -s "$bundle" ]; then
+      return 0
+    fi
+  done
+  return 1
+}
+
+# PMP_PG_SERVER_BIN is an escape hatch for custom PostgreSQL installations and
+# for the offline self-test (point it at a missing path to simulate absence).
+postgres_server_present() {
+  if [ -n "${PMP_PG_SERVER_BIN:-}" ]; then
+    [ -x "$PMP_PG_SERVER_BIN" ]
+    return $?
+  fi
+  if command -v postgres >/dev/null 2>&1; then
+    return 0
+  fi
+  for candidate in /usr/lib/postgresql/*/bin/postgres /usr/pgsql-*/bin/postgres /usr/local/pgsql/bin/postgres; do
+    if [ -x "$candidate" ]; then
+      return 0
+    fi
+  done
+  return 1
+}
+
+missing_runtime_packages() {
+  dep_missing=""
+  if ! command -v curl >/dev/null 2>&1; then
+    dep_missing=curl
+  fi
+  if ! ca_certificates_present; then
+    dep_missing="${dep_missing:+$dep_missing }ca-certificates"
+  fi
+  printf '%s' "$dep_missing"
+}
+
+# Packages the current plan would install. Never mutates the system.
+dependency_packages() {
+  dep_packages=$(missing_runtime_packages)
+  if [ -z "$DB_URL" ] && [ -z "$DB_URL_FILE" ] && ! postgres_server_present; then
+    dep_pm=$(detect_pkg_manager || true)
+    if [ -n "$dep_pm" ]; then
+      dep_pg_pkg=$(postgres_package_for "$dep_pm")
+    else
+      dep_pg_pkg=postgresql
+    fi
+    dep_packages="${dep_packages:+$dep_packages }$dep_pg_pkg"
+  fi
+  printf '%s' "$dep_packages"
+}
+
+install_packages() {
+  dep_manager=$1
+  shift
+  [ $# -gt 0 ] || return 0
+  say "installing packages via ${dep_manager}: $*"
+  case $dep_manager in
+    apt-get)
+      DEBIAN_FRONTEND=noninteractive apt-get update ||
+        fail 5 "apt-get update failed; run it manually and retry"
+      DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends "$@" ||
+        fail 5 "package installation failed; run manually: apt-get install -y $*"
+      ;;
+    dnf)
+      dnf install -y "$@" ||
+        fail 5 "package installation failed; run manually: dnf install -y $*"
+      ;;
+    yum)
+      yum install -y "$@" ||
+        fail 5 "package installation failed; run manually: yum install -y $*"
+      ;;
+    apk)
+      apk add --no-cache "$@" ||
+        fail 5 "package installation failed; run manually: apk add --no-cache $*"
+      ;;
+    *)
+      fail 5 "unsupported package manager: $dep_manager"
+      ;;
+  esac
+}
+
+ensure_runtime_dependencies() {
+  dep_missing=$(missing_runtime_packages)
+  [ -n "$dep_missing" ] || return 0
+  if [ "$(id -u)" -ne 0 ]; then
+    fail 5 "missing runtime packages (${dep_missing}) require root; re-run with sudo, or pass --no-deps and install them manually"
+  fi
+  dep_manager=$(detect_pkg_manager) ||
+    fail 5 "no supported package manager (apt-get/dnf/yum/apk) for ${dep_missing}; install them manually or pass --no-deps"
+  install_packages "$dep_manager" $dep_missing
+  command -v curl >/dev/null 2>&1 || fail 5 "curl is still missing after package installation"
+  ca_certificates_present || fail 5 "ca-certificates bundle is still missing after package installation"
+}
+
+pg_data_initialized() {
+  for pgdata in /var/lib/pgsql/data /var/lib/postgresql/data /var/lib/postgresql/*/main; do
+    if [ -s "$pgdata/PG_VERSION" ]; then
+      return 0
+    fi
+  done
+  return 1
+}
+
+ensure_postgres_package() {
+  postgres_server_present && return 0
+  if [ "$(id -u)" -ne 0 ]; then
+    fail 5 "local PostgreSQL server is missing and installing it requires root; re-run with sudo, or pass --db-url/--db-url-file"
+  fi
+  PG_PKG_MANAGER=$(detect_pkg_manager) ||
+    fail 5 "no supported package manager (apt-get/dnf/yum/apk) for PostgreSQL; install it manually and pass --db-url, or use --no-deps"
+  dep_pkg=$(postgres_package_for "$PG_PKG_MANAGER")
+  install_packages "$PG_PKG_MANAGER" "$dep_pkg"
+  postgres_server_present ||
+    fail 5 "PostgreSQL server is still missing after installing ${dep_pkg}; install it manually and pass --db-url"
+  command -v psql >/dev/null 2>&1 ||
+    fail 5 "psql client is missing after installing ${dep_pkg}; install the PostgreSQL client package and retry"
+}
+
+start_postgres_service() {
+  if command -v systemctl >/dev/null 2>&1; then
+    systemctl enable --now postgresql ||
+      fail 5 "failed to start PostgreSQL; run manually: sudo systemctl enable --now postgresql"
+    say "enabled and started postgresql.service"
+    return 0
+  fi
+  if command -v rc-service >/dev/null 2>&1; then
+    rc-update add postgresql default >/dev/null 2>&1 ||
+      fail 5 "failed to enable PostgreSQL; run manually: sudo rc-update add postgresql default"
+    rc-service postgresql start ||
+      fail 5 "failed to start PostgreSQL; run manually: sudo rc-service postgresql start"
+    say "enabled and started Alpine postgresql service"
+    return 0
+  fi
+  fail 5 "no supported service manager (systemctl/rc-service); start PostgreSQL manually and pass --db-url"
+}
+
+postgres_psql() {
+  if [ "$(id -u)" -eq 0 ]; then
+    su -s /bin/sh postgres -c 'psql -v ON_ERROR_STOP=1 -Atq'
+  elif command -v sudo >/dev/null 2>&1; then
+    sudo -u postgres psql -v ON_ERROR_STOP=1 -Atq
+  else
+    fail 5 "cannot administer local PostgreSQL: run as root or install sudo"
+  fi
+}
+
+wait_for_local_postgres() {
+  dep_elapsed=0
+  while [ "$dep_elapsed" -lt 30 ]; do
+    if printf 'select 1;\n' | postgres_psql >/dev/null 2>&1; then
+      return 0
+    fi
+    sleep 1
+    dep_elapsed=$((dep_elapsed + 1))
+  done
+  fail 5 "PostgreSQL did not accept local admin connections within 30s; check: sudo systemctl status postgresql"
+}
+
+db_url_password() {
+  dep_url=$1
+  case $dep_url in
+    postgres://*|postgresql://*) ;;
+    *) return 1 ;;
+  esac
+  dep_rest=${dep_url#*://}
+  dep_userinfo=${dep_rest%%@*}
+  dep_user=${dep_userinfo%%:*}
+  dep_password=${dep_userinfo#*:}
+  [ "$dep_user" = "pmp" ] || return 1
+  [ "$dep_password" != "$dep_userinfo" ] || return 1
+  case $dep_password in
+    ''|*[!A-Za-z0-9._~-]*) return 1 ;;
+  esac
+  printf '%s' "$dep_password"
+}
+
+generate_db_password() {
+  dep_password=""
+  if command -v openssl >/dev/null 2>&1; then
+    dep_password=$(openssl rand -hex 24 2>/dev/null || true)
+  fi
+  if [ -z "$dep_password" ] && [ -r /dev/urandom ] && command -v od >/dev/null 2>&1; then
+    dep_password=$(od -An -N24 -tx1 /dev/urandom | tr -d ' \n')
+  fi
+  case $dep_password in
+    ''|*[!0-9a-fA-F]*) fail 5 "cannot generate a database password; install openssl or pass --db-url/--db-url-file" ;;
+  esac
+  printf '%s' "$dep_password"
+}
+
+write_db_url_file() {
+  dep_url=$1
+  mkdir -p "$ETC_DIR" || fail 6 "cannot create $ETC_DIR"
+  chmod 0750 "$ETC_DIR" 2>/dev/null || true
+  dep_tmp="${ETC_DIR}/.database_url.$$"
+  if ! (umask 077 && printf '%s\n' "$dep_url" >"$dep_tmp"); then
+    rm -f "$dep_tmp"
+    fail 6 "cannot write $dep_tmp"
+  fi
+  chmod 0600 "$dep_tmp" || { rm -f "$dep_tmp"; fail 6 "cannot chmod $dep_tmp"; }
+  if ! mv -f "$dep_tmp" "${ETC_DIR}/database_url"; then
+    rm -f "$dep_tmp"
+    fail 6 "cannot write ${ETC_DIR}/database_url"
+  fi
+  say "wrote ${ETC_DIR}/database_url (0600)"
+}
+
+ensure_local_database() {
+  dep_db_file="${ETC_DIR}/database_url"
+  dep_existing_url=""
+  if [ -r "$dep_db_file" ]; then
+    dep_existing_url=$(trim "$(head -n 1 "$dep_db_file")")
+    case $dep_existing_url in
+      postgres://*|postgresql://*) ;;
+      *) fail 5 "existing ${dep_db_file} is not a PostgreSQL URL; fix it or pass --db-url/--db-url-file" ;;
+    esac
+  fi
+
+  dep_role_exists=0
+  dep_db_exists=0
+  if printf "SELECT 1 FROM pg_roles WHERE rolname = 'pmp';\n" | postgres_psql 2>/dev/null | grep -qx 1; then
+    dep_role_exists=1
+  fi
+  if printf "SELECT 1 FROM pg_database WHERE datname = 'phira_mp_plus';\n" | postgres_psql 2>/dev/null | grep -qx 1; then
+    dep_db_exists=1
+  fi
+
+  if { [ "$dep_role_exists" -eq 1 ] || [ "$dep_db_exists" -eq 1 ]; } && [ -z "$dep_existing_url" ]; then
+    fail 5 "PostgreSQL role 'pmp' or database 'phira_mp_plus' already exists, but ${dep_db_file} is missing or unreadable; re-run with --db-url/--db-url-file, or write the existing URL to ${dep_db_file} (0600)"
+  fi
+
+  if [ -n "$dep_existing_url" ]; then
+    dep_password=$(db_url_password "$dep_existing_url") ||
+      fail 5 "cannot read the pmp password from ${dep_db_file}; pass --db-url/--db-url-file explicitly"
+    dep_url=$dep_existing_url
+  else
+    dep_password=$(generate_db_password)
+    dep_url="postgres://pmp:${dep_password}@127.0.0.1:5432/phira_mp_plus"
+  fi
+
+  if [ "$dep_role_exists" -eq 0 ]; then
+    printf "CREATE ROLE pmp LOGIN PASSWORD '%s';\n" "$dep_password" | postgres_psql >/dev/null ||
+      fail 5 "failed to create PostgreSQL role 'pmp'"
+    say "created PostgreSQL role pmp"
+  fi
+  if [ "$dep_db_exists" -eq 0 ]; then
+    printf "CREATE DATABASE phira_mp_plus OWNER pmp;\n" | postgres_psql >/dev/null ||
+      fail 5 "failed to create PostgreSQL database 'phira_mp_plus'"
+    say "created PostgreSQL database phira_mp_plus (owner pmp)"
+  fi
+
+  if [ -z "$dep_existing_url" ]; then
+    write_db_url_file "$dep_url"
+  else
+    say "reusing database URL from ${dep_db_file}"
+  fi
+  DB_URL=$dep_url
+  DB_URL_FILE=$dep_db_file
+}
+
+provision_local_postgres() {
+  [ "$(id -u)" -eq 0 ] ||
+    fail 5 "automatic local PostgreSQL setup requires root; re-run with sudo, or pass --db-url/--db-url-file (or --no-deps to install manually)"
+  ensure_postgres_package
+  command -v psql >/dev/null 2>&1 ||
+    fail 5 "psql client is missing; install the PostgreSQL client package, or pass --db-url/--db-url-file"
+  command -v su >/dev/null 2>&1 ||
+    fail 5 "su is required to administer local PostgreSQL; install util-linux or pass --db-url/--db-url-file"
+  dep_manager=${PG_PKG_MANAGER:-$(detect_pkg_manager || true)}
+  if { [ "$dep_manager" = "dnf" ] || [ "$dep_manager" = "yum" ]; } &&
+    command -v postgresql-setup >/dev/null 2>&1 && ! pg_data_initialized; then
+    postgresql-setup --initdb ||
+      fail 5 "postgresql-setup --initdb failed; run manually: sudo postgresql-setup --initdb"
+    say "initialized the PostgreSQL data directory"
+  fi
+  start_postgres_service
+  wait_for_local_postgres
+  ensure_local_database
+}
+
+# Human-readable plan for --dry-run; performs reads only, never mutates.
+print_dependency_plan() {
+  if [ "$NO_DEPS" -eq 1 ]; then
+    say "plan: automatic dependency installation disabled (--no-deps)"
+    if [ -z "$DB_URL" ] && [ -z "$DB_URL_FILE" ]; then
+      say "plan: --no-deps without --db-url/--db-url-file would fail with exit 5"
+    fi
+    return 0
+  fi
+  dep_manager=$(detect_pkg_manager || true)
+  if [ -n "$dep_manager" ]; then
+    say "plan: package manager: ${dep_manager}"
+  else
+    say "plan: no supported package manager found (apt-get/dnf/yum/apk)"
+  fi
+  dep_missing=$(dependency_packages)
+  if [ -n "$dep_missing" ]; then
+    say "plan: would install packages: ${dep_missing}"
+  else
+    say "plan: runtime dependencies already present"
+  fi
+  if [ -z "$DB_URL" ] && [ -z "$DB_URL_FILE" ]; then
+    if postgres_server_present; then
+      say "plan: local PostgreSQL server already present; would start it"
+    elif [ -z "$dep_manager" ]; then
+      say "plan: local PostgreSQL server missing and no package manager available"
+    fi
+    say "plan: would ensure role pmp and database phira_mp_plus, then write ${ETC_DIR}/database_url (0600)"
+  else
+    say "plan: local PostgreSQL setup skipped (database URL provided)"
+  fi
 }
 
 read_schema_version() {
@@ -735,6 +1097,15 @@ cmd_install() {
     if [ "$HTTP_PORT" -gt 0 ] && port_in_use "$HTTP_PORT"; then
       fail 3 "HTTP port $HTTP_PORT is already in use"
     fi
+  fi
+  if [ "$NO_DEPS" -eq 0 ]; then
+    ensure_runtime_dependencies
+  fi
+  if [ -z "$DB_URL" ] && [ -z "$DB_URL_FILE" ]; then
+    if [ "$NO_DEPS" -eq 1 ]; then
+      fail 5 "database URL missing: pass --db-url/--db-url-file, or run without --no-deps so the installer can provision local PostgreSQL"
+    fi
+    provision_local_postgres
   fi
   check_database
   read_db_url
@@ -1017,7 +1388,7 @@ self_test() {
     sh "$0" "$@" --prefix "$prefix" --etc-dir "$etc" --data-dir "$data" \
       --log-dir "$logs" --backup-dir "$backups" --user "$(id -un)" \
       --local-admin "$fake_admin" \
-      --no-service --skip-health --skip-db-check --non-interactive \
+      --no-service --no-deps --skip-health --skip-db-check --non-interactive \
       --db-url 'postgres://u:p@127.0.0.1/db'
   }
   if (run_installer --shutdown-timeout 21 --print-config) >/dev/null 2>&1; then
@@ -1066,6 +1437,273 @@ self_test() {
   run_installer uninstall --purge --yes >/dev/null
   [ ! -d "$etc" ] || fail 1 "purge kept the config directory"
 
+  # ── automatic dependency provisioning (offline, PATH-injected) ──────
+  # Package mapping must stay aligned with distro package names.
+  [ "$(postgres_package_for apt-get)" = "postgresql" ] || fail 1 "apt PostgreSQL package"
+  [ "$(postgres_package_for dnf)" = "postgresql-server" ] || fail 1 "dnf PostgreSQL package"
+  [ "$(postgres_package_for yum)" = "postgresql-server" ] || fail 1 "yum PostgreSQL package"
+  [ "$(postgres_package_for apk)" = "postgresql" ] || fail 1 "apk PostgreSQL package"
+  [ "$(db_url_password 'postgres://pmp:abc123@127.0.0.1:5432/phira_mp_plus')" = "abc123" ] ||
+    fail 1 "database URL password parsing"
+  if (db_url_password 'postgres://pmp:bad/pass@127.0.0.1:5432/phira_mp_plus') >/dev/null 2>&1; then
+    fail 1 "unsafe database URL password accepted"
+  fi
+
+  # Package manager preference and dry-run package detection with a
+  # PATH-only fake toolchain: no real package manager or network is touched.
+  pm_root="$tmp/pkgmanagers"
+  mkdir -p "$pm_root/apt" "$pm_root/dnf" "$pm_root/yum" "$pm_root/apk" "$pm_root/none" "$pm_root/with-curl"
+  for pm_pair in apt:apt-get dnf:dnf yum:yum apk:apk; do
+    pm_dir=${pm_pair%%:*}
+    pm_name=${pm_pair#*:}
+    printf '#!/bin/sh\nexit 0\n' >"$pm_root/$pm_dir/$pm_name"
+    chmod 0755 "$pm_root/$pm_dir/$pm_name"
+  done
+  printf '#!/bin/sh\nexit 0\n' >"$pm_root/apt/dnf"
+  chmod 0755 "$pm_root/apt/dnf"
+  printf '#!/bin/sh\nexit 0\n' >"$pm_root/with-curl/curl"
+  chmod 0755 "$pm_root/with-curl/curl"
+
+  [ "$(PATH="$pm_root/apt" detect_pkg_manager)" = "apt-get" ] || fail 1 "apt-get preference"
+  [ "$(PATH="$pm_root/dnf" detect_pkg_manager)" = "dnf" ] || fail 1 "dnf detection"
+  [ "$(PATH="$pm_root/yum" detect_pkg_manager)" = "yum" ] || fail 1 "yum detection"
+  [ "$(PATH="$pm_root/apk" detect_pkg_manager)" = "apk" ] || fail 1 "apk detection"
+  if (PATH="$pm_root/none" detect_pkg_manager) >/dev/null 2>&1; then
+    fail 1 "package manager detected in an empty PATH"
+  fi
+  case $(PATH="$pm_root/none" missing_runtime_packages) in
+    *curl*) ;;
+    *) fail 1 "missing curl not detected" ;;
+  esac
+  case $(PATH="$pm_root/with-curl" missing_runtime_packages) in
+    *curl*) fail 1 "present curl reported missing" ;;
+  esac
+
+  plan_install() {
+    plan_pm_dir=$1
+    shift
+    PATH="$plan_pm_dir" PMP_PG_SERVER_BIN=/nonexistent /bin/sh "$0" install \
+      --dry-run --non-interactive --no-service \
+      --prefix "$tmp/plan/opt" --etc-dir "$tmp/plan/etc" --data-dir "$tmp/plan/data" \
+      --log-dir "$tmp/plan/log" --backup-dir "$tmp/plan/backup" --user root "$@"
+  }
+  plan_out=$(plan_install "$pm_root/apt") || fail 1 "apt dry-run plan failed"
+  printf '%s' "$plan_out" | grep -Fq 'plan: package manager: apt-get' || fail 1 "plan apt manager"
+  printf '%s' "$plan_out" | grep -Fq 'plan: would install packages: curl postgresql' ||
+    fail 1 "plan apt packages"
+  plan_out=$(plan_install "$pm_root/dnf") || fail 1 "dnf dry-run plan failed"
+  printf '%s' "$plan_out" | grep -Fq 'postgresql-server' || fail 1 "plan dnf package"
+  plan_out=$(plan_install "$pm_root/yum") || fail 1 "yum dry-run plan failed"
+  printf '%s' "$plan_out" | grep -Fq 'postgresql-server' || fail 1 "plan yum package"
+  plan_out=$(plan_install "$pm_root/apk") || fail 1 "apk dry-run plan failed"
+  printf '%s' "$plan_out" | grep -Fq 'plan: package manager: apk' || fail 1 "plan apk manager"
+  printf '%s' "$plan_out" | grep -Fq 'postgresql' || fail 1 "plan apk package"
+  if printf '%s' "$plan_out" | grep -Fq 'postgresql-server'; then
+    fail 1 "apk plan used the RHEL package"
+  fi
+  plan_out=$(plan_install "$pm_root/with-curl") || fail 1 "with-curl dry-run plan failed"
+  if printf '%s' "$plan_out" | grep -F 'plan: would install packages:' | grep -Fq curl; then
+    fail 1 "present curl still planned for installation"
+  fi
+  plan_out=$(plan_install "$pm_root/none") || fail 1 "no-manager dry-run plan failed"
+  printf '%s' "$plan_out" | grep -Fq 'no supported package manager' ||
+    fail 1 "missing package manager not reported"
+  if [ -e "$tmp/plan/etc/database_url" ]; then fail 1 "dry-run wrote database_url"; fi
+  if [ -d "$tmp/plan/opt" ] || [ -d "$tmp/plan/etc" ]; then fail 1 "dry-run created install directories"; fi
+
+  # Package installation command shapes go through fake package managers.
+  invoke_bin="$tmp/invoke-bin"
+  invoke_log="$tmp/invoke.log"
+  mkdir -p "$invoke_bin"
+  cat >"$invoke_bin/apt-get" <<'EOF'
+#!/bin/sh
+printf 'apt-get %s\n' "$*" >>"$FAKE_LOG"
+exit 0
+EOF
+  cat >"$invoke_bin/apk" <<'EOF'
+#!/bin/sh
+printf 'apk %s\n' "$*" >>"$FAKE_LOG"
+exit 0
+EOF
+  chmod 0755 "$invoke_bin/apt-get" "$invoke_bin/apk"
+  (
+    PATH="$invoke_bin:$PATH"
+    FAKE_LOG="$invoke_log"
+    export PATH FAKE_LOG
+    install_packages apt-get curl postgresql
+    install_packages apk postgresql
+  ) >/dev/null 2>&1 || fail 1 "fake package installation failed"
+  grep -Fq 'apt-get install -y --no-install-recommends curl postgresql' "$invoke_log" ||
+    fail 1 "apt-get install command"
+  grep -Fq 'apk add --no-cache postgresql' "$invoke_log" || fail 1 "apk add command"
+
+  # Full local-PostgreSQL bootstrap against fake apt/systemctl/su/psql.
+  # Every side effect is confined to $tmp.
+  sim="$tmp/sim"
+  sim_bin="$sim/bin"
+  sim_state="$sim/state"
+  sim_log="$sim/apt.log"
+  mkdir -p "$sim_bin" "$sim_state"
+  real_id=$(command -v id)
+  {
+    printf '#!/bin/sh\n'
+    printf 'case "$1" in\n'
+    printf '  -u) echo 0 ;;\n'
+    printf '  -un) echo root ;;\n'
+    printf '  *) exec %s "$@" ;;\n' "$real_id"
+    printf 'esac\n'
+  } >"$sim_bin/id"
+  cat >"$sim_bin/apt-get" <<'EOF'
+#!/bin/sh
+printf '%s\n' "$*" >>"$FAKE_LOG"
+exit 0
+EOF
+  cat >"$sim_bin/systemctl" <<'EOF'
+#!/bin/sh
+exit 0
+EOF
+  cat >"$sim_bin/curl" <<'EOF'
+#!/bin/sh
+exit 0
+EOF
+  cat >"$sim_bin/postgres" <<'EOF'
+#!/bin/sh
+exit 0
+EOF
+  cat >"$sim_bin/su" <<'EOF'
+#!/bin/sh
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -c)
+      shift
+      exec /bin/sh -c "$1"
+      ;;
+  esac
+  shift
+done
+exit 1
+EOF
+  cat >"$sim_bin/psql" <<'EOF'
+#!/bin/sh
+sql=""
+want_sql=0
+for arg in "$@"; do
+  if [ "$want_sql" -eq 1 ]; then
+    sql=$arg
+    want_sql=0
+    continue
+  fi
+  case "$arg" in
+    -c) want_sql=1 ;;
+  esac
+done
+if [ -z "$sql" ]; then
+  sql=$(cat)
+fi
+case "$sql" in
+  *pg_roles*) if [ -f "$FAKE_PG_STATE/role" ]; then printf '1\n'; fi ;;
+  *pg_database*) if [ -f "$FAKE_PG_STATE/db" ]; then printf '1\n'; fi ;;
+  *"CREATE ROLE"*) printf '%s\n' "$sql" >>"$FAKE_PG_STATE/created"; : >"$FAKE_PG_STATE/role" ;;
+  *"CREATE DATABASE"*) printf '%s\n' "$sql" >>"$FAKE_PG_STATE/created"; : >"$FAKE_PG_STATE/db" ;;
+esac
+exit 0
+EOF
+  chmod 0755 "$sim_bin"/*
+
+  run_sim_in() {
+    sim_path=$1
+    sim_state_dir=$2
+    shift 2
+    PATH="$sim_bin:$PATH" FAKE_LOG="$sim_log" FAKE_PG_STATE="$sim_state_dir" \
+      PMP_PG_SERVER_BIN="$sim_bin/postgres" \
+      /bin/sh "$0" install --local-binary "$fake1" --local-admin "$fake_admin" \
+        --prefix "$sim_path/opt" --etc-dir "$sim_path/etc" --data-dir "$sim_path/data" \
+        --log-dir "$sim_path/log" --backup-dir "$sim_path/backup" --user root \
+        --no-service --skip-health --skip-db-check --non-interactive "$@"
+  }
+
+  run_sim_in "$sim" "$sim_state" >/dev/null 2>&1 || fail 1 "local PostgreSQL bootstrap failed"
+  [ -f "$sim/etc/database_url" ] || fail 1 "database_url was not written"
+  [ "$(stat -c '%a' "$sim/etc/database_url" 2>/dev/null || echo '')" = "600" ] ||
+    fail 1 "database_url mode"
+  sim_url=$(cat "$sim/etc/database_url")
+  case $sim_url in
+    postgres://pmp:*@127.0.0.1:5432/phira_mp_plus) ;;
+    *) fail 1 "unexpected database URL: $sim_url" ;;
+  esac
+  sim_password=${sim_url#postgres://pmp:}
+  sim_password=${sim_password%%@*}
+  [ ${#sim_password} -eq 48 ] || fail 1 "generated password length"
+  case $sim_password in
+    *[!0-9a-f]*) fail 1 "generated password is not hex" ;;
+  esac
+  grep -Fq 'CREATE ROLE pmp' "$sim_state/created" || fail 1 "role was not created"
+  grep -Fq 'CREATE DATABASE phira_mp_plus' "$sim_state/created" ||
+    fail 1 "database was not created"
+  [ ! -s "$sim_log" ] || fail 1 "package steps ran despite present dependencies"
+
+  # Re-running must reuse the password file and existing role/database.
+  # Drop the rendered config so the installer must consult database_url.
+  rm -f "$sim/etc/server_config.yml"
+  run_sim_in "$sim" "$sim_state" >/dev/null 2>&1 || fail 1 "repeat local PostgreSQL bootstrap failed"
+  [ "$(cat "$sim/etc/database_url")" = "$sim_url" ] || fail 1 "reused database URL changed"
+  [ "$(grep -c 'CREATE ROLE pmp' "$sim_state/created")" = "1" ] ||
+    fail 1 "existing role was recreated"
+
+  # An existing role without a readable password file must fail closed (5).
+  rm -f "$sim/etc/server_config.yml" "$sim/etc/database_url"
+  dep_status=0
+  run_sim_in "$sim" "$sim_state" >"$tmp/existing-role.out" 2>&1 || dep_status=$?
+  [ "$dep_status" -eq 5 ] || fail 1 "existing role without password file exited $dep_status (want 5)"
+  grep -Fq 'already exists' "$tmp/existing-role.out" || fail 1 "missing existing-role guidance"
+  [ ! -e "$sim/etc/database_url" ] || fail 1 "password file was recreated for an existing role"
+
+  # The database-only variant must fail closed as well.
+  rm -f "$sim_state/role"
+  dep_status=0
+  run_sim_in "$sim" "$sim_state" >"$tmp/existing-db.out" 2>&1 || dep_status=$?
+  [ "$dep_status" -eq 5 ] || fail 1 "existing database without password file exited $dep_status (want 5)"
+  grep -Fq 'already exists' "$tmp/existing-db.out" || fail 1 "missing existing-database guidance"
+  [ ! -e "$sim/etc/database_url" ] || fail 1 "password file was recreated for an existing database"
+
+  # --no-deps without a URL must fail with exit 5 before touching the system.
+  dep_status=0
+  run_sim_in "$sim" "$sim_state" --no-deps >"$tmp/no-deps.out" 2>&1 || dep_status=$?
+  [ "$dep_status" -eq 5 ] || fail 1 "--no-deps without database URL exited $dep_status (want 5)"
+  grep -Fq 'database URL missing' "$tmp/no-deps.out" || fail 1 "missing --no-deps guidance"
+  [ ! -e "$sim/etc/database_url" ] || fail 1 "--no-deps wrote database_url"
+
+  # An explicit --db-url must skip local role/database creation.
+  sim2="$tmp/sim2"
+  sim2_state="$tmp/sim2-state"
+  mkdir -p "$sim2_state"
+  run_sim_in "$sim2" "$sim2_state" --db-url 'postgres://u:p@127.0.0.1/db' >/dev/null 2>&1 ||
+    fail 1 "install with --db-url failed"
+  [ ! -e "$sim2_state/role" ] || fail 1 "--db-url created a local role"
+  [ ! -e "$sim2_state/db" ] || fail 1 "--db-url created a local database"
+  [ ! -e "$sim2/etc/database_url" ] || fail 1 "--db-url wrote a local database_url"
+
+  # Missing root must fail with exit 5 and actionable guidance.
+  nonroot_bin="$tmp/nonroot-bin"
+  mkdir -p "$nonroot_bin"
+  cat >"$nonroot_bin/id" <<'EOF'
+#!/bin/sh
+case "$1" in
+  -u) echo 1000 ;;
+  *) echo user ;;
+esac
+EOF
+  chmod 0755 "$nonroot_bin/id"
+  dep_status=0
+  PATH="$nonroot_bin:$PATH" PMP_PG_SERVER_BIN=/nonexistent \
+    /bin/sh "$0" install --local-binary "$fake1" --local-admin "$fake_admin" \
+      --prefix "$tmp/nonroot/opt" --etc-dir "$tmp/nonroot/etc" --data-dir "$tmp/nonroot/data" \
+      --log-dir "$tmp/nonroot/log" --backup-dir "$tmp/nonroot/backup" --user root \
+      --no-service --skip-health --skip-db-check --non-interactive \
+      >"$tmp/nonroot.out" 2>&1 || dep_status=$?
+  [ "$dep_status" -eq 5 ] || fail 1 "non-root auto dependency setup exited $dep_status (want 5)"
+  grep -Fq 'root' "$tmp/nonroot.out" || fail 1 "missing non-root guidance"
+
   echo "install.sh self-test: ok"
 }
 
@@ -1097,6 +1735,7 @@ while [ $# -gt 0 ]; do
     --http-bind) HTTP_BIND=$2; HTTP_BIND_SET=1; shift 2 ;;
     --db-url) DB_URL=$2; shift 2 ;;
     --db-url-file) DB_URL_FILE=$2; shift 2 ;;
+    --no-deps) NO_DEPS=1; shift ;;
     --admin-ids) ADMIN_IDS=$2; shift 2 ;;
     --monitors) MONITORS=$2; shift 2 ;;
     --server-name) SERVER_NAME=$2; shift 2 ;;
@@ -1144,7 +1783,15 @@ if [ -r "$CONFIG_FILE" ]; then
   fi
 fi
 if [ -z "$DB_URL_FILE" ] && [ -z "$DB_URL" ]; then
-  DB_URL='postgres://pmp@127.0.0.1/phira_mp_plus'
+  if [ "$PRINT_CONFIG" -eq 1 ]; then
+    # Preview only: install provisions a generated URL and writes
+    # $ETC_DIR/database_url before rendering the real config.
+    DB_URL='postgres://pmp@127.0.0.1:5432/phira_mp_plus'
+  elif [ "$COMMAND" != "install" ]; then
+    # Upgrade/rollback/doctor keep the historical local default when no config
+    # or flag is present; install instead provisions PostgreSQL or fails 5.
+    DB_URL='postgres://pmp@127.0.0.1:5432/phira_mp_plus'
+  fi
 fi
 [ "$NONINTERACTIVE" -eq 0 ] && [ "$JSON" -eq 0 ] && [ ! -t 0 ] && NONINTERACTIVE=1
 
@@ -1197,6 +1844,9 @@ if [ "$PRINT_CONFIG" -eq 1 ]; then
 fi
 
 if [ "$DRYRUN" -eq 1 ]; then
+  if [ "$JSON" -eq 0 ] && [ "$COMMAND" = "install" ]; then
+    print_dependency_plan
+  fi
   print_plan
   exit 0
 fi
