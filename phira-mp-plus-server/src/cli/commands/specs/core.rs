@@ -46,79 +46,31 @@ pub fn specs() -> Vec<CommandSpec> {
         .handler(Arc::new(|state, _args| {
             let state = Arc::clone(state);
             Box::pin(async move {
-                let path = std::path::Path::new(&state.config.config_path);
-                let content = match std::fs::read_to_string(path) {
-                    Ok(c) => c,
-                    Err(e) => return vec![format!("  ✗ 读取配置文件失败: {e}")],
+                // The OpenUDS `server.config_reload` action calls the exact same
+                // function, so both surfaces share validation and failure
+                // semantics (no try_write "busy" path).
+                let summary = match crate::server::reload::reload_from_disk(&state).await {
+                    Ok(summary) => summary,
+                    Err(e) => return vec![format!("  ✗ {e}")],
                 };
-                let mut config: crate::server::PlusConfig = match serde_yaml::from_str(&content) {
-                    Ok(c) => c,
-                    Err(e) => return vec![format!("  ✗ 解析配置文件失败: {e}")],
-                };
-                config.config_path = state.config.config_path.clone();
-                if let Some(monitors) = state.config.cli_monitors_override.clone() {
-                    config.monitors = monitors.clone();
-                    config.cli_monitors_override = Some(monitors);
-                }
-                if let Err(e) = config.normalize().and_then(|_| config.validate()) {
-                    return vec![format!("  ✗ 配置校验失败: {e}")];
-                }
-
-                let admin_update = if !config.admin_phira_ids.is_empty() {
-                    Some(
-                        config
-                            .admin_phira_ids
-                            .iter()
-                            .copied()
-                            .filter(|id| *id > 0)
-                            .collect::<std::collections::HashSet<_>>(),
-                    )
-                } else {
-                    let admin_path = std::path::Path::new("data/admin-phira-ids.json");
-                    if admin_path.exists() {
-                        let raw = match std::fs::read_to_string(admin_path) {
-                            Ok(raw) => raw,
-                            Err(e) => return vec![format!("  ✗ 读取持久化管理员列表失败: {e}")],
-                        };
-                        let ids = match serde_json::from_str::<Vec<i32>>(&raw) {
-                            Ok(ids) => ids,
-                            Err(e) => return vec![format!("  ✗ 解析持久化管理员列表失败: {e}")],
-                        };
-                        Some(ids.into_iter().filter(|id| *id > 0).collect())
-                    } else {
-                        None
-                    }
-                };
-
-                let live = crate::server::LiveConfig::from_full(&config);
-                // Keep connection rate limiting in sync with hot-reloaded config.
-                state
-                    .connection_limiter
-                    .update(live.connection_rate_limit, live.connection_rate_window);
-                let mut live_guard = match state.live_config.try_write() {
-                    Ok(guard) => guard,
-                    Err(_) => return vec!["  ✗ 运行时配置正在被占用，请重试".to_string()],
-                };
-                let admin_guard = if admin_update.is_some() {
-                    match state.admin_ids.try_write() {
-                        Ok(guard) => Some(guard),
-                        Err(_) => return vec!["  ✗ 管理员列表正在被占用，请重试".to_string()],
-                    }
-                } else {
-                    None
-                };
-
-                *live_guard = live;
-                if let (Some(mut guard), Some(ids)) = (admin_guard, admin_update) {
-                    *guard = ids;
-                }
-
                 vec![
-                    format!("  ✓ 已从 {} 重新加载配置", path.display()),
-                    "  ▸ 已热更新：chat_enabled、monitors；显式管理员同步更新".to_string(),
+                    format!("  ✓ 已从 {} 重新加载配置", summary.path),
+                    format!(
+                        "  ▸ 已热更新：chat_enabled={}、monitors（{} 个）、auto_update.enabled={}、连接限流 {}/{}s",
+                        summary.chat_enabled,
+                        summary.monitors_count,
+                        summary.auto_update_enabled,
+                        summary.connection_rate_limit,
+                        summary.connection_rate_window,
+                    ),
+                    if summary.admin_ids_updated {
+                        "  ▸ 管理员列表已按 YAML/持久化文件同步".to_string()
+                    } else {
+                        "  ▸ YAML 与持久化文件均未声明管理员，保留当前运行时管理员列表".to_string()
+                    },
                     "  ▸ CLI monitor 覆盖及未在 YAML/持久化文件中声明的动态状态保持不变"
                         .to_string(),
-                    "  ▸ 端口、目录、数据库、限流和 Runtime 策略仍需重启生效".to_string(),
+                    "  ▸ 端口、目录、数据库和持久化/Runtime 策略仍需重启生效".to_string(),
                 ]
             })
         })),

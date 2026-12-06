@@ -1120,46 +1120,20 @@ async fn cmd_server_status(state: &Arc<PlusServerState>) -> Result<Value, String
 }
 
 async fn cmd_server_config_reload(state: &Arc<PlusServerState>) -> Result<Value, String> {
-    // Reload YAML config from the original config path (same logic as CLI `config reload`)
-    let path = std::path::Path::new(&state.config.config_path);
-    let content = std::fs::read_to_string(path).map_err(|e| format!("读取配置文件失败: {e}"))?;
-    let mut config: crate::server::PlusConfig =
-        serde_yaml::from_str(&content).map_err(|e| format!("解析配置文件失败: {e}"))?;
-    config.config_path = state.config.config_path.clone();
-    if let Some(monitors) = state.config.cli_monitors_override.clone() {
-        config.monitors = monitors.clone();
-        config.cli_monitors_override = Some(monitors);
-    }
-    config
-        .normalize()
-        .map_err(|e| format!("配置规范化失败: {e}"))?;
-    config
-        .validate()
-        .map_err(|e| format!("配置校验失败: {e}"))?;
-
-    let admin_update = if !config.admin_phira_ids.is_empty() {
-        Some(
-            config
-                .admin_phira_ids
-                .iter()
-                .copied()
-                .filter(|id| *id > 0)
-                .collect::<std::collections::HashSet<_>>(),
-        )
-    } else {
-        None
-    };
-
-    let live = crate::server::LiveConfig::from_full(&config);
-    state
-        .connection_limiter
-        .update(live.connection_rate_limit, live.connection_rate_window);
-    *state.live_config.write().await = live;
-    if let Some(ids) = admin_update {
-        *state.admin_ids.write().await = ids;
-    }
-
-    Ok(serde_json::json!({"ok": true, "message": "config reloaded"}))
+    // Same implementation as CLI `config reload` (shared validation, same
+    // failure semantics: parse/validate errors leave the runtime untouched).
+    let summary = crate::server::reload::reload_from_disk(state).await?;
+    Ok(serde_json::json!({
+        "ok": true,
+        "message": "config reloaded",
+        "path": summary.path,
+        "chat_enabled": summary.chat_enabled,
+        "monitors": summary.monitors_count,
+        "auto_update_enabled": summary.auto_update_enabled,
+        "admin_ids_updated": summary.admin_ids_updated,
+        "connection_rate_limit": summary.connection_rate_limit,
+        "connection_rate_window": summary.connection_rate_window,
+    }))
 }
 
 async fn cmd_server_shutdown(state: &Arc<PlusServerState>) -> Result<Value, String> {

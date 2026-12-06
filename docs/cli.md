@@ -694,9 +694,11 @@ README 的性能参考区块；该区块是 CI 沙箱参考，不是容量承诺
 
 ### `config reload`
 
-重新读取启动时 `--config` 指定的 YAML 文件。热更新 `chat_enabled` 和 `monitors`；YAML 中显式声明的管理员/压测凭据也会同步更新。显式 `--monitor` 始终保持高于 YAML 的优先级；YAML 与持久化文件都未声明的动态管理员/凭据状态不会被重载误清空。端口、目录、数据库、限流和持久化内部策略仍需重启。
+重新读取启动时 `--config` 指定的 YAML 文件。热更新 `chat_enabled`、`phira_api_endpoint`、`monitors`（重载后下一次入房即按新白名单判定 monitor 权限）、`connection_rate_limit`/`connection_rate_window` 与 `auto_update`（`enabled`/`check_interval_secs`/`min_idle_minutes`/`github_repo`）。YAML 中显式声明的管理员列表也会同步；YAML 为空时读取 `data/admin-phira-ids.json`，两者都未声明则保留当前运行时管理员。显式 `--monitor` 始终保持高于 YAML 的优先级。端口、目录、数据库和持久化/Runtime 策略仍需重启。
 
-**输出:** 实际读取路径、已热更新字段及错误信息。配置失败或运行时锁繁忙时保留现有运行配置。
+CLI 与 OpenUDS `server.config_reload` 共用同一实现；配置读取、解析或校验失败时保留现有运行配置，不会因为运行时锁被短暂持有而返回“忙”。
+
+**输出:** 实际读取路径、已热更新字段及错误信息。
 
 ---
 

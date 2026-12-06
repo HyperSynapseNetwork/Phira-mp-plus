@@ -162,21 +162,17 @@ pub fn specs() -> Vec<CommandSpec> {
             Box::pin(async move {
                 match args.first().map(|s| s.as_str()) {
                     Some("on" | "enable" | "1") => {
-                        state
-                            .auto_update_enabled
-                            .store(true, std::sync::atomic::Ordering::Release);
+                        crate::auto_update::set_enabled(&state, true).await;
                         vec!["  ✓ 自动更新已开启".to_string()]
                     }
                     Some("off" | "disable" | "0") => {
-                        state
-                            .auto_update_enabled
-                            .store(false, std::sync::atomic::Ordering::Release);
+                        crate::auto_update::set_enabled(&state, false).await;
                         vec!["  ✓ 自动更新已关闭".to_string()]
                     }
                     _ => {
-                        let enabled = state
-                            .auto_update_enabled
-                            .load(std::sync::atomic::Ordering::Acquire);
+                        // Read the same value the background checker uses, so
+                        // the status view cannot disagree with actual behavior.
+                        let enabled = state.live_config.read().await.auto_update.enabled;
                         vec![format!(
                             "  ◆ 自动更新：{}",
                             if enabled { "已开启" } else { "已关闭" }

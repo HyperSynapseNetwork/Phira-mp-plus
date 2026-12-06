@@ -54,6 +54,42 @@ use std::{
 };
 use tracing::{debug, debug_span, info, trace, warn, Instrument};
 
+/// Why a join request failed the monitor role gate.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum MonitorAdmissionError {
+    /// Normal/Console asked for `monitor: true` without being whitelisted.
+    MonitorRequiresDedicatedAuth,
+    /// A dedicated monitor session tried to join as a regular player.
+    MonitorSessionMustRequestMonitor,
+}
+
+/// Resolve whether a join request becomes a read-only monitor.
+///
+/// Pure so the admission matrix can be tested without a live transport; the
+/// caller supplies `whitelisted` from the runtime [`crate::server::LiveConfig`]
+/// so `config reload` changes take effect immediately.
+pub(crate) fn resolve_monitor_role(
+    category: SessionCategory,
+    requested_monitor: bool,
+    whitelisted: bool,
+) -> Result<bool, MonitorAdmissionError> {
+    let mut effective_monitor = matches!(
+        category,
+        SessionCategory::RoomMonitor | SessionCategory::GameMonitor
+    );
+    if requested_monitor && !effective_monitor {
+        if category == SessionCategory::Normal && whitelisted {
+            effective_monitor = true;
+        } else {
+            return Err(MonitorAdmissionError::MonitorRequiresDedicatedAuth);
+        }
+    }
+    if !requested_monitor && effective_monitor {
+        return Err(MonitorAdmissionError::MonitorSessionMustRequestMonitor);
+    }
+    Ok(effective_monitor)
+}
+
 pub fn decode_admin_room_command(input: &str) -> String {
     // Phira's room-name input box may not allow spaces. For the in-game admin
     // shortcut, the leading `_` is the command prefix and underscores after it
@@ -570,22 +606,23 @@ pub async fn join_room(
     // Role matrix: RoomMonitor never joins (permission gate), GameMonitor must
     // request monitor:true, and Normal may join as a read-only monitor only
     // when explicitly whitelisted (official TeamFlos/phira-monitor).
-    let mut effective_monitor = match category {
-        SessionCategory::RoomMonitor | SessionCategory::GameMonitor => true,
-        SessionCategory::Normal | SessionCategory::Console => false,
+    //
+    // The whitelist is read from `LiveConfig` so `config reload` takes effect
+    // for the next join without a restart (UDS-04). The startup
+    // `server.config.monitors` snapshot must not be consulted here.
+    let monitor_whitelisted = {
+        let live = user.server.live_config.read().await;
+        live.monitors.contains(&user.id)
     };
-    if monitor && !effective_monitor {
-        let monitor_whitelisted =
-            category == SessionCategory::Normal && user.server.config.monitors.contains(&user.id);
-        if monitor_whitelisted {
-            effective_monitor = true;
-        } else {
-            bail!("monitor access requires dedicated monitor authentication");
+    let effective_monitor = match resolve_monitor_role(category, monitor, monitor_whitelisted) {
+        Ok(effective) => effective,
+        Err(MonitorAdmissionError::MonitorRequiresDedicatedAuth) => {
+            bail!("monitor access requires dedicated monitor authentication")
         }
-    }
-    if !monitor && effective_monitor {
-        bail!("monitor sessions must join with monitor: true");
-    }
+        Err(MonitorAdmissionError::MonitorSessionMustRequestMonitor) => {
+            bail!("monitor sessions must join with monitor: true")
+        }
+    };
     check_deadline!();
 
     // Monitors bypass player-only lock/ban/game-state gates.
@@ -1498,4 +1535,58 @@ pub async fn query_room_info(user: Arc<User>) -> Result<ServerCommand> {
         info.insert(id.clone(), build_room_data(&room).await);
     }
     Ok(ServerCommand::RoomResponse(Ok((info, user_room_map))))
+}
+
+#[cfg(test)]
+mod monitor_admission_tests {
+    use super::{resolve_monitor_role, MonitorAdmissionError};
+    use crate::session::SessionCategory;
+
+    #[test]
+    fn normal_without_whitelist_cannot_join_as_monitor() {
+        assert_eq!(
+            resolve_monitor_role(SessionCategory::Normal, true, false),
+            Err(MonitorAdmissionError::MonitorRequiresDedicatedAuth)
+        );
+    }
+
+    #[test]
+    fn whitelisted_normal_may_join_as_monitor() {
+        // This is the official TeamFlos/phira-monitor path: a whitelisted
+        // Normal account sends JoinRoom{monitor:true}.
+        assert_eq!(
+            resolve_monitor_role(SessionCategory::Normal, true, true),
+            Ok(true)
+        );
+        // Without the request flag the whitelist must not silently turn a
+        // normal player into a monitor.
+        assert_eq!(
+            resolve_monitor_role(SessionCategory::Normal, false, true),
+            Ok(false)
+        );
+    }
+
+    #[test]
+    fn whitelist_does_not_elevate_console() {
+        assert_eq!(
+            resolve_monitor_role(SessionCategory::Console, true, true),
+            Err(MonitorAdmissionError::MonitorRequiresDedicatedAuth)
+        );
+    }
+
+    #[test]
+    fn dedicated_monitor_sessions_must_request_monitor() {
+        for category in [SessionCategory::RoomMonitor, SessionCategory::GameMonitor] {
+            assert_eq!(
+                resolve_monitor_role(category, true, false),
+                Ok(true),
+                "{category:?} must join as monitor"
+            );
+            assert_eq!(
+                resolve_monitor_role(category, false, false),
+                Err(MonitorAdmissionError::MonitorSessionMustRequestMonitor),
+                "{category:?} must not join as a player"
+            );
+        }
+    }
 }
