@@ -7,8 +7,13 @@
 //! Usage:
 //!   pmp-admin backup create [OUTPUT_DIR] [--config PATH] [--data-dir DIR] [--plugins-dir DIR] [--allow-empty]
 //!   pmp-admin backup verify <BACKUP_DIR>
-//!   pmp-admin backup restore <BACKUP_DIR> [--dry-run] [--yes] [--overwrite] [--config PATH] [--data-dir DIR] [--plugins-dir DIR]
+//!   pmp-admin backup restore <BACKUP_DIR> [--dry-run] [--yes] [--overwrite] [--allow-running] [--config PATH] [--data-dir DIR] [--plugins-dir DIR]
 //!   pmp-admin restore <BACKUP_DIR> ...   (alias of `backup restore`)
+//!
+//! Config discovery: --config, $PMP_CONFIG, ./server_config.yml, then
+//! ${PMP_ETC_DIR:-/etc/phira-mp-plus}/server_config.yml.
+//! A real restore is refused while the phira-mp-plus systemd unit is active or
+//! a live $PMP_PID_FILE exists unless --allow-running is passed.
 
 use std::path::{Path, PathBuf};
 
@@ -20,11 +25,18 @@ use std::path::{Path, PathBuf};
 #[path = "../backup.rs"]
 mod backup;
 
+const DEFAULT_ETC_DIR: &str = "/etc/phira-mp-plus";
+const DEFAULT_SERVICE_NAME: &str = "phira-mp-plus";
+const CONFIG_ENV_VAR: &str = "PMP_CONFIG";
+const ETC_DIR_ENV_VAR: &str = "PMP_ETC_DIR";
+const PID_FILE_ENV_VAR: &str = "PMP_PID_FILE";
+const SERVICE_NAME_ENV_VAR: &str = "PMP_SERVICE_NAME";
+
 const USAGE: &str = "\
 Usage:
   pmp-admin backup create [OUTPUT_DIR] [--config PATH] [--data-dir DIR] [--plugins-dir DIR] [--allow-empty]
   pmp-admin backup verify <BACKUP_DIR>
-  pmp-admin backup restore <BACKUP_DIR> [--dry-run] [--yes] [--overwrite] [--config PATH] [--data-dir DIR] [--plugins-dir DIR]
+  pmp-admin backup restore <BACKUP_DIR> [--dry-run] [--yes] [--overwrite] [--allow-running] [--config PATH] [--data-dir DIR] [--plugins-dir DIR]
   pmp-admin restore <BACKUP_DIR> ...   (alias of `backup restore`)
 
 Backup:
@@ -41,8 +53,12 @@ Backup:
   restore verifies the manifest/SHA-256 checksums, runs
   `pg_restore --clean --if-exists` against the database, then restores config,
   WAL, DLQ, extensions and plugins. A real restore requires --yes. Existing
-  target files are refused unless --overwrite is passed; create a safety
-  backup with `backup create` first.
+  target files are refused unless --overwrite is passed; stop the server first
+  (see --allow-running). Create a safety backup with `backup create` first.
+
+Config discovery (create/restore):
+  --config PATH, then $PMP_CONFIG, then ./server_config.yml, then
+  ${PMP_ETC_DIR:-/etc/phira-mp-plus}/server_config.yml.
 
 Options:
   --config PATH       server_config.yml to back up / restore target
@@ -53,6 +69,9 @@ Options:
   --dry-run           restore: print the plan without writing
   --yes, -y           restore: confirm a real restore
   --overwrite         restore: replace existing target files
+  --allow-running     restore: proceed although the phira-mp-plus service or
+                      $PMP_PID_FILE appears active; pg_restore --clean drops
+                      and recreates live tables
   -h, --help          show this help";
 
 fn main() {
@@ -87,6 +106,7 @@ struct Options {
     yes: bool,
     overwrite: bool,
     allow_empty: bool,
+    allow_running: bool,
     positionals: Vec<String>,
 }
 
@@ -121,6 +141,10 @@ fn parse_options(args: &[String]) -> Result<Options, String> {
             }
             "--allow-empty" => {
                 options.allow_empty = true;
+                index += 1;
+            }
+            "--allow-running" => {
+                options.allow_running = true;
                 index += 1;
             }
             "-h" | "--help" => {
@@ -164,9 +188,9 @@ fn backup_create(args: &[String]) -> Result<(), String> {
             "backup create accepts at most one output directory\n\n{USAGE}"
         ));
     }
-    if options.dry_run || options.yes || options.overwrite {
+    if options.dry_run || options.yes || options.overwrite || options.allow_running {
         return Err(format!(
-            "backup create does not accept restore options (--dry-run/--yes/--overwrite)\n\n{USAGE}"
+            "backup create does not accept restore options (--dry-run/--yes/--overwrite/--allow-running)\n\n{USAGE}"
         ));
     }
     let output_dir = options
@@ -221,6 +245,7 @@ fn backup_verify(args: &[String]) -> Result<(), String> {
         || options.yes
         || options.overwrite
         || options.allow_empty
+        || options.allow_running
     {
         return Err(format!(
             "backup verify does not accept create/restore options\n\n{USAGE}"
@@ -245,16 +270,11 @@ fn run_restore(args: &[String]) -> Result<(), String> {
     let [path] = options.positionals.as_slice() else {
         return Err(format!(
             "usage: pmp-admin backup restore <BACKUP_DIR> [--dry-run] [--yes] [--overwrite] \
-             [--config PATH] [--data-dir DIR] [--plugins-dir DIR]\n\n{USAGE}"
+             [--allow-running] [--config PATH] [--data-dir DIR] [--plugins-dir DIR]\n\n{USAGE}"
         ));
     };
     let targets = backup::RestoreTargets {
-        config_path: PathBuf::from(
-            options
-                .config
-                .clone()
-                .unwrap_or_else(|| backup::CONFIG_FILE.to_string()),
-        ),
+        config_path: resolve_restore_config_target(options.config.as_deref()),
         data_dir: PathBuf::from(
             options
                 .data_dir
@@ -272,6 +292,17 @@ fn run_restore(args: &[String]) -> Result<(), String> {
     if options.dry_run {
         let plan = backup::plan_restore(path, &targets)?;
         print_restore_plan(&plan);
+        let running = if options.allow_running {
+            None
+        } else {
+            running_server()
+        };
+        if let Some(reason) = running {
+            println!(
+                "warning: the server appears to be running ({reason}); a real restore is \
+                 refused unless --allow-running is passed"
+            );
+        }
         return Ok(());
     }
 
@@ -279,6 +310,21 @@ fn run_restore(args: &[String]) -> Result<(), String> {
         return Err(format!(
             "restore requires --yes to confirm; use --dry-run to inspect the plan first. \
              No files were written.\n\n{USAGE}"
+        ));
+    }
+
+    let running = if options.allow_running {
+        None
+    } else {
+        running_server()
+    };
+    if let Some(reason) = running {
+        return Err(format!(
+            "refusing to restore while the server appears to be running: {reason}. Stop the \
+             service first (`systemctl stop {}` for systemd, `docker compose stop` for \
+             containers) and re-run, or pass --allow-running. pg_restore --clean drops and \
+             recreates live tables.",
+            service_name()
         ));
     }
 
@@ -355,16 +401,151 @@ fn resolve_config_path(explicit: Option<&str>) -> Result<PathBuf, String> {
         }
         return Ok(path);
     }
-    for candidate in ["server_config.yml", "../server_config.yml"] {
-        let path = Path::new(candidate);
-        if path.is_file() {
-            return Ok(path.to_path_buf());
+    if let Some(path) = env_path(CONFIG_ENV_VAR) {
+        if !path.is_file() {
+            return Err(format!(
+                "config file from {CONFIG_ENV_VAR} not found: {} (pass --config PATH or fix {CONFIG_ENV_VAR})",
+                path.display()
+            ));
+        }
+        return Ok(path);
+    }
+    let local = PathBuf::from(backup::CONFIG_FILE);
+    if local.is_file() {
+        return Ok(local);
+    }
+    let system = etc_dir().join(backup::CONFIG_FILE);
+    if system.is_file() {
+        return Ok(system);
+    }
+    Err(format!(
+        "server config not found: checked ./{} and {}; pass --config PATH or set {}",
+        backup::CONFIG_FILE,
+        system.display(),
+        CONFIG_ENV_VAR
+    ))
+}
+
+/// Restore targets may not exist yet (disaster recovery on a fresh host), so
+/// the same search order picks the first existing config or falls back to the
+/// standard system path instead of failing.
+fn resolve_restore_config_target(explicit: Option<&str>) -> PathBuf {
+    if let Some(path) = explicit {
+        return PathBuf::from(path);
+    }
+    if let Some(path) = env_path(CONFIG_ENV_VAR) {
+        return path;
+    }
+    let local = PathBuf::from(backup::CONFIG_FILE);
+    if local.is_file() {
+        return local;
+    }
+    etc_dir().join(backup::CONFIG_FILE)
+}
+
+fn env_path(name: &str) -> Option<PathBuf> {
+    std::env::var(name)
+        .ok()
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from)
+}
+
+fn etc_dir() -> PathBuf {
+    env_path(ETC_DIR_ENV_VAR).unwrap_or_else(|| PathBuf::from(DEFAULT_ETC_DIR))
+}
+
+fn service_name() -> String {
+    std::env::var(SERVICE_NAME_ENV_VAR)
+        .ok()
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty())
+        .unwrap_or_else(|| DEFAULT_SERVICE_NAME.to_string())
+}
+
+/// Best-effort detection of a running server. An active systemd unit or a
+/// live user-mode PID file blocks a real restore unless --allow-running is
+/// passed; pg_restore --clean would otherwise drop live tables.
+fn running_server() -> Option<String> {
+    for candidate in pid_file_candidates() {
+        if let Some(reason) = pid_file_running(&candidate) {
+            return Some(reason);
         }
     }
-    Err(
-        "server config not found in the current directory or its parent; pass --config PATH"
-            .to_string(),
-    )
+    let state = systemd_service_state()?;
+    match state.as_str() {
+        "active" | "activating" | "reloading" => {
+            Some(format!("systemd service {} is {}", service_name(), state))
+        }
+        _ => None,
+    }
+}
+
+fn pid_file_candidates() -> Vec<PathBuf> {
+    if let Some(path) = env_path(PID_FILE_ENV_VAR) {
+        return vec![path];
+    }
+    let mut candidates = Vec::new();
+    if let Some(runtime_dir) = env_path("XDG_RUNTIME_DIR") {
+        candidates.push(runtime_dir.join("phira-mp-plus.pid"));
+    }
+    if let Some(home) = env_path("HOME") {
+        candidates.push(home.join(".local/state/phira-mp-plus/phira-mp-plus.pid"));
+    }
+    candidates
+}
+
+fn pid_file_running(path: &Path) -> Option<String> {
+    if !path.is_file() {
+        return None;
+    }
+    let pid = std::fs::read_to_string(path)
+        .ok()
+        .and_then(|contents| contents.trim().parse::<u32>().ok());
+    match pid {
+        Some(pid) if process_alive(pid) => Some(format!("PID file {} (pid {pid})", path.display())),
+        // A stale PID file must not block recovery forever.
+        Some(_) => None,
+        None => Some(format!(
+            "PID file {} exists but its PID cannot be read",
+            path.display()
+        )),
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn process_alive(pid: u32) -> bool {
+    Path::new("/proc").join(pid.to_string()).exists()
+}
+
+#[cfg(all(unix, not(target_os = "linux")))]
+fn process_alive(pid: u32) -> bool {
+    std::process::Command::new("kill")
+        .arg("-0")
+        .arg(pid.to_string())
+        .status()
+        .map(|status| status.success())
+        .unwrap_or(true)
+}
+
+#[cfg(not(unix))]
+fn process_alive(_pid: u32) -> bool {
+    true
+}
+
+fn systemd_service_state() -> Option<String> {
+    let service = service_name();
+    let output = std::process::Command::new("systemctl")
+        .args(["is-active", service.as_str()])
+        .output()
+        .ok()?;
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let state = stdout.lines().next().unwrap_or("").trim();
+    if state.is_empty() {
+        None
+    } else {
+        Some(state.to_string())
+    }
 }
 
 fn data_artifact_paths(

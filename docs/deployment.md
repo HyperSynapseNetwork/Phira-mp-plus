@@ -13,6 +13,8 @@ curl -fsSL https://github.com/HyperSynapseNetwork/Phira-mp-plus/releases/latest/
 sudo sh install.sh
 ```
 
+下载通过 HTTPS 完成，并用 Release 的 `SHA256SUMS` 校验每个二进制；缺失或不匹配时退出 `4`。
+
 默认 `install` 未指定 `--db-url`/`--db-url-file` 时会自动准备本机 PostgreSQL：识别 `apt-get`/`dnf`/`yum`/`apk`，安装缺失的 `curl`、`ca-certificates` 与 PostgreSQL，启动数据库，创建角色 `pmp` 和数据库 `phira_mp_plus`，并把随机密码写入 `/etc/phira-mp-plus/database_url`（`0600`）。使用外部数据库传 `--db-url`/`--db-url-file`；完全跳过自动依赖传 `--no-deps`（此时必须自备数据库）。`--dry-run` 只打印将执行的包与建库动作，不改系统。
 
 用户级安装（无需 root，不创建 systemd，也不会安装依赖或 PostgreSQL）：
@@ -548,6 +550,8 @@ WAL 提供本地节点持久性，不是复制。它无法在宿主机文件系�
 pmp-admin backup create /path/to/backup/dir
 ```
 
+`pmp-admin` 依次查找 `--config` > `$PMP_CONFIG` > `./server_config.yml` > `/etc/phira-mp-plus/server_config.yml`（`PMP_ETC_DIR` 可改标准配置目录）。标准安装可省略 `--config`；`data`/`plugins` 默认相对当前目录，建议在 systemd `WorkingDirectory`（`/var/lib/phira-mp-plus`）执行，或显式传 `--data-dir`/`--plugins-dir`。
+
 备份内容（必需项缺失时备份失败）：
 - `server_config.yml`
 - `data/persistence-worker.wal.jsonl`、`data/persistence-dead-letter.jsonl`、`data/extensions.json`
@@ -563,13 +567,16 @@ pmp-admin backup create /path/to/backup/dir
 pmp-admin backup verify /path/to/backup/dir
 ```
 
-校验 `MANIFEST.sha256` 中的每个文件、确保没有未列入清单的文件，并要求 `postgres.dump` 非空。
+校验 `MANIFEST.sha256` 中的每个文件、确保没有未列入清单的文件，并要求 `postgres.dump` 非空。`backup verify` 只读取备份目录，不需要 `--config`。
 
 #### 恢复
 
-恢复会先校验 manifest/SHA-256，再执行 `pg_restore --clean --if-exists` 导入数据库，最后恢复 config/WAL/DLQ/extensions/plugins：
+恢复会先校验 manifest/SHA-256，再执行 `pg_restore --clean --if-exists` 导入数据库，最后恢复 config/WAL/DLQ/extensions/plugins。`pg_restore --clean` 会删除并重建目标库中的线上表，恢复前必须停止服务并确认目标数据库：
 
 ```bash
+# 0. 停止服务（Docker 用 docker compose stop）
+sudo systemctl stop phira-mp-plus
+
 # 1. 预演：只列出将恢复/覆盖的文件，不写入
 pmp-admin backup restore --dry-run /path/to/backup/dir
 
@@ -579,6 +586,8 @@ pmp-admin backup create /path/to/pre-restore-backup
 # 3. 实际恢复（--yes 确认；目标已存在时需 --overwrite）
 pmp-admin backup restore /path/to/backup/dir --yes --overwrite
 ```
+
+`pmp-admin` 检测到 `phira-mp-plus` systemd 服务（`PMP_SERVICE_NAME` 可改）active，或 `$PMP_PID_FILE`（默认 `$XDG_RUNTIME_DIR/phira-mp-plus.pid`、`~/.local/state/phira-mp-plus/phira-mp-plus.pid`）指向的进程存活时，默认拒绝恢复；确认服务已停止，或显式加 `--allow-running`。
 
 `pmp-admin restore ...` 是 `backup restore` 的别名。没有 `--yes` 不会写任何文件；目标文件已存在且未给 `--overwrite` 时明确拒绝覆盖。恢复要求 PATH 中有 `pg_restore`；`pg_restore` 缺失或失败时整体失败，文件恢复不会执行，并提示使用恢复前备份的 `postgres.dump` 手工回滚数据库。
 
@@ -677,13 +686,18 @@ journalctl -u phira-mp-plus -n 50
 #### 回滚步骤
 
 ```bash
-# 1. 恢复旧二进制
-cp phira-mp-plus-server.bak /usr/local/bin/
-systemctl restart phira-mp-plus
+# 1. 停止服务
+systemctl stop phira-mp-plus
 
-# 2. 如需恢复数据
-# 先 --dry-run 检查计划；实际恢复需要 --yes；目标已存在时加 --overwrite
+# 2. 恢复旧二进制
+cp phira-mp-plus-server.bak /usr/local/bin/phira-mp-plus-server
+
+# 3. 如需恢复数据：先 --dry-run 检查计划；实际恢复需要 --yes；目标已存在时加 --overwrite
 pmp-admin backup restore /tmp/pre-upgrade-backup --yes --overwrite
+
+# 4. 启动并验证
+systemctl start phira-mp-plus
+systemctl status phira-mp-plus
 ```
 
 #### 迁移注意事项
