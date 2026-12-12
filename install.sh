@@ -653,21 +653,21 @@ install_packages() {
   say "installing packages via ${dep_manager}: $*"
   case $dep_manager in
     apt-get)
-      DEBIAN_FRONTEND=noninteractive apt-get update ||
+      DEBIAN_FRONTEND=noninteractive apt-get update >&2 ||
         fail 5 "apt-get update failed; run it manually and retry"
-      DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends "$@" ||
+      DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends "$@" >&2 ||
         fail 5 "package installation failed; run manually: apt-get install -y $*"
       ;;
     dnf)
-      dnf install -y "$@" ||
+      dnf install -y "$@" >&2 ||
         fail 5 "package installation failed; run manually: dnf install -y $*"
       ;;
     yum)
-      yum install -y "$@" ||
+      yum install -y "$@" >&2 ||
         fail 5 "package installation failed; run manually: yum install -y $*"
       ;;
     apk)
-      apk add --no-cache "$@" ||
+      apk add --no-cache "$@" >&2 ||
         fail 5 "package installation failed; run manually: apk add --no-cache $*"
       ;;
     *)
@@ -715,15 +715,15 @@ ensure_postgres_package() {
 
 start_postgres_service() {
   if command -v systemctl >/dev/null 2>&1; then
-    systemctl enable --now postgresql ||
+    systemctl enable --now postgresql >&2 ||
       fail 5 "failed to start PostgreSQL; run manually: sudo systemctl enable --now postgresql"
     say "enabled and started postgresql.service"
     return 0
   fi
   if command -v rc-service >/dev/null 2>&1; then
-    rc-update add postgresql default >/dev/null 2>&1 ||
+    rc-update add postgresql default >&2 ||
       fail 5 "failed to enable PostgreSQL; run manually: sudo rc-update add postgresql default"
-    rc-service postgresql start ||
+    rc-service postgresql start >&2 ||
       fail 5 "failed to start PostgreSQL; run manually: sudo rc-service postgresql start"
     say "enabled and started Alpine postgresql service"
     return 0
@@ -868,7 +868,7 @@ provision_local_postgres() {
   dep_manager=${PG_PKG_MANAGER:-$(detect_pkg_manager || true)}
   if { [ "$dep_manager" = "dnf" ] || [ "$dep_manager" = "yum" ]; } &&
     command -v postgresql-setup >/dev/null 2>&1 && ! pg_data_initialized; then
-    postgresql-setup --initdb ||
+    postgresql-setup --initdb >&2 ||
       fail 5 "postgresql-setup --initdb failed; run manually: sudo postgresql-setup --initdb"
     say "initialized the PostgreSQL data directory"
   fi
