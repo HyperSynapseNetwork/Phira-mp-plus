@@ -70,10 +70,19 @@ jobs:
           for field in ("peak_sessions", "peak_playing_rooms", "summary", "environment"):
               if field not in report:
                   raise SystemExit(f"smoke benchmark JSON missing field: {field}")
+          summary = report["summary"]
+          if summary.get("peak_commands_per_sec", 0.0) + 1e-9 < summary.get("avg_commands_per_sec", 0.0):
+              raise SystemExit(
+                  "smoke benchmark peak_commands_per_sec < avg_commands_per_sec"
+              )
+          rust_version = str(report["environment"].get("rust_version", "")).strip()
+          if not rust_version or rust_version == "unknown":
+              raise SystemExit("smoke benchmark environment.rust_version is unknown")
           print(
               "headless benchmark smoke ok: "
               f"version={report['environment'].get('version')}, "
-              f"duration={report['summary'].get('duration_secs')}s"
+              f"rust={rust_version}, "
+              f"duration={summary.get('duration_secs')}s"
           )
           PY
       - name: Clippy
