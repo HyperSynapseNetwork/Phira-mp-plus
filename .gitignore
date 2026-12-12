@@ -36,3 +36,7 @@ phira-mp/Cargo.lock
 # Local patch / audit scratch material
 *.patch
 PMP_PRODUCTION_PRODUCTIZATION_AUDIT.md
+
+# Python bytecode
+__pycache__/
+*.pyc
