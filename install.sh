@@ -827,9 +827,11 @@ ensure_local_database() {
   fi
 
   if [ -n "$dep_existing_url" ]; then
-    dep_password=$(db_url_password "$dep_existing_url") ||
-      fail 5 "cannot read the pmp password from ${dep_db_file}; pass --db-url/--db-url-file explicitly"
     dep_url=$dep_existing_url
+    if [ "$dep_role_exists" -eq 0 ]; then
+      dep_password=$(db_url_password "$dep_existing_url") ||
+        fail 5 "cannot read the pmp password from ${dep_db_file}; pass --db-url/--db-url-file explicitly"
+    fi
   else
     dep_password=$(generate_db_password)
     dep_url="postgres://pmp:${dep_password}@127.0.0.1:5432/phira_mp_plus"
@@ -1649,6 +1651,15 @@ EOF
   [ "$(cat "$sim/etc/database_url")" = "$sim_url" ] || fail 1 "reused database URL changed"
   [ "$(grep -c 'CREATE ROLE pmp' "$sim_state/created")" = "1" ] ||
     fail 1 "existing role was recreated"
+
+  # A readable URL is reused as-is when the role already exists even if its
+  # password needs URL escaping (no password parsing is required).
+  escaped_url='postgres://pmp:p%40ss@127.0.0.1:5432/phira_mp_plus'
+  printf '%s\n' "$escaped_url" >"$sim/etc/database_url"
+  chmod 0600 "$sim/etc/database_url"
+  rm -f "$sim/etc/server_config.yml"
+  run_sim_in "$sim" "$sim_state" >/dev/null 2>&1 || fail 1 "escaped URL reuse failed"
+  [ "$(cat "$sim/etc/database_url")" = "$escaped_url" ] || fail 1 "escaped database URL was not reused"
 
   # An existing role without a readable password file must fail closed (5).
   rm -f "$sim/etc/server_config.yml" "$sim/etc/database_url"
