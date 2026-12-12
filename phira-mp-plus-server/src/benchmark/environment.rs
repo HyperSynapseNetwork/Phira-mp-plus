@@ -390,7 +390,10 @@ mod rust_version_tests {
 
     #[test]
     fn missing_release_line_is_not_invented() {
-        assert_eq!(EnvironmentSnapshot::parse_rustc_release("rustc 1.97.0\n"), None);
+        assert_eq!(
+            EnvironmentSnapshot::parse_rustc_release("rustc 1.97.0\n"),
+            None
+        );
         assert_eq!(EnvironmentSnapshot::parse_rustc_release("release:\n"), None);
     }
 }

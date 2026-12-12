@@ -537,7 +537,8 @@ impl BenchmarkHarness {
             }
             self.pump_touches().await;
             self.recycle_rooms().await;
-            self.rate_meter.record(started.elapsed(), self.total_commands);
+            self.rate_meter
+                .record(started.elapsed(), self.total_commands);
 
             let elapsed = started.elapsed();
             let progress = match self.params.duration {
