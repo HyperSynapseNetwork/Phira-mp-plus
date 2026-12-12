@@ -194,7 +194,7 @@ static SHUTDOWN_PHASE: AtomicBool = AtomicBool::new(false);
 static CRITICAL_FAILURES: AtomicU64 = AtomicU64::new(0);
 /// Subsystem degradations that may clear themselves once the dependency
 /// recovers (for example the server-instance heartbeat). This is deliberately
-/// separate from [`CRITICAL_FAILURES`]: a critical task exit is permanent,
+/// separate from `CRITICAL_FAILURES`: a critical task exit is permanent,
 /// while a transient dependency outage must not lock readiness forever.
 static RECOVERABLE_DEGRADATIONS: once_cell::sync::Lazy<std::sync::RwLock<HashMap<String, String>>> =
     once_cell::sync::Lazy::new(|| std::sync::RwLock::new(HashMap::new()));
