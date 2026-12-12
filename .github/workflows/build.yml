@@ -73,7 +73,11 @@ jobs:
           summary = report["summary"]
           if summary.get("peak_commands_per_sec", 0.0) + 1e-9 < summary.get("avg_commands_per_sec", 0.0):
               raise SystemExit(
-                  "smoke benchmark peak_commands_per_sec < avg_commands_per_sec"
+                  "smoke benchmark peak_commands_per_sec < avg_commands_per_sec: "
+                  f"peak={summary.get('peak_commands_per_sec')}, "
+                  f"avg={summary.get('avg_commands_per_sec')}, "
+                  f"total={summary.get('total_commands')}, "
+                  f"duration={summary.get('duration_secs')}"
               )
           rust_version = str(report["environment"].get("rust_version", "")).strip()
           if not rust_version or rust_version == "unknown":
@@ -82,7 +86,10 @@ jobs:
               "headless benchmark smoke ok: "
               f"version={report['environment'].get('version')}, "
               f"rust={rust_version}, "
-              f"duration={summary.get('duration_secs')}s"
+              f"duration={summary.get('duration_secs')}s, "
+              f"avg={summary.get('avg_commands_per_sec')}, "
+              f"peak={summary.get('peak_commands_per_sec')}, "
+              f"total={summary.get('total_commands')}"
           )
           PY
       - name: Clippy
