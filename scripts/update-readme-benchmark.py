@@ -178,8 +178,9 @@ def render_report(report: dict, template_text: str) -> str:
     )
     # A window maximum cannot be below the run average. Reject reports from an
     # older build that used the trailing cumulative average as the "peak"
-    # (README once showed peak 41934 < avg 42050).
-    if peak_commands + 1e-9 < avg_commands:
+    # (README once showed peak 41934 < avg 42050). Allow 1 ppm for float
+    # round-trips; a real inversion is far larger.
+    if peak_commands + max(1e-9, avg_commands * 1e-6) < avg_commands:
         raise UpdateError(
             "summary.peak_commands_per_sec must be >= summary.avg_commands_per_sec "
             f"(peak={peak_commands}, avg={avg_commands})"

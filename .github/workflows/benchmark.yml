@@ -96,7 +96,9 @@ jobs:
           for field in ("avg_commands_per_sec", "peak_commands_per_sec", "duration_secs"):
               if field not in summary:
                   raise SystemExit(f"benchmark summary missing field: {field}")
-          if summary["peak_commands_per_sec"] + 1e-9 < summary["avg_commands_per_sec"]:
+          if summary["peak_commands_per_sec"] + max(
+              1e-9, summary["avg_commands_per_sec"] * 1e-6
+          ) < summary["avg_commands_per_sec"]:
               raise SystemExit(
                   "benchmark peak_commands_per_sec "
                   f"({summary['peak_commands_per_sec']}) < avg "
