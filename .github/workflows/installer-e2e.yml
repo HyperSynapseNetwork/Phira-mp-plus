@@ -19,9 +19,9 @@ on:
   workflow_dispatch:
     inputs:
       release_version:
-        description: 'Release tag to install (for example v1.0.114)'
+        description: 'Release tag to install (default: latest)'
         required: false
-        default: 'v1.0.114'
+        default: 'latest'
         type: string
   schedule:
     # Weekly drift check: install.sh on main changes without a PR.
@@ -44,7 +44,7 @@ jobs:
     permissions:
       contents: read
     env:
-      RELEASE_VERSION: ${{ inputs.release_version || 'v1.0.114' }}
+      RELEASE_VERSION: ${{ inputs.release_version || 'latest' }}
     steps:
       - name: Check disk space
         shell: bash
@@ -158,7 +158,7 @@ jobs:
     permissions:
       contents: read
     env:
-      RELEASE_VERSION: ${{ inputs.release_version || 'v1.0.114' }}
+      RELEASE_VERSION: ${{ inputs.release_version || 'latest' }}
     steps:
       - name: Check disk space
         shell: bash
