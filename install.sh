@@ -3,7 +3,7 @@
 #
 # Commands: install (default), upgrade, rollback, uninstall, doctor, version
 # Covers the installer acceptance matrix: environment detection, secure
-# download with checksum + provenance/signature verification, database checks,
+# HTTPS download with SHA256SUMS verification, database checks,
 # config/service generation, health gating, version pinning, upgrade/rollback,
 # idempotent re-runs, safe uninstall, user-level (--user) install, JSON/
 # non-interactive mode and docs.
@@ -47,7 +47,6 @@ VERSION=""
 BASE_URL=${PMP_BASE_URL:-$DEFAULT_BASE_URL}
 LOCAL_BINARY=""
 LOCAL_ADMIN=""
-PUBKEY=""
 JSON=0
 YES=0
 NONINTERACTIVE=0
@@ -61,7 +60,6 @@ NO_DEPS=0
 USER_MODE=0
 NO_MODIFY_PATH=0
 BACKEND=""
-ALLOW_UNSIGNED=0
 ALLOW_DOWNGRADE=0
 ALLOW_SCHEMA_MISMATCH=0
 HTTP_PORT_SET=0
@@ -176,8 +174,6 @@ usage() {
                           可用环境变量 PMP_BASE_URL 设置镜像/代理基址。
   --local-binary PATH     离线安装/升级（跳过下载）。
   --local-admin PATH      离线安装 pmp-admin（省略时尝试 local-binary 同目录）。
-  --pubkey PATH           SHA256SUMS.sig（minisign）公钥。
-  --allow-unsigned        无签名且无 provenance 时仍接受仅 checksum（默认拒绝）。
 
 路径与身份:
   --prefix DIR            二进制与 VERSION 标记（默认 /opt/phira-mp-plus；--user 时 ~/.local）。
@@ -606,29 +602,7 @@ verify_artifact() {
   [ -n "$expected" ] || fail 4 "SHA256SUMS has no entry for $asset"
   actual=$(sha256sum "$file" | awk '{print $1}')
   [ "$expected" = "$actual" ] || fail 4 "checksum mismatch for $asset"
-
-  sig_url="${BASE_URL}/${VERSION}/SHA256SUMS.sig"
-  sig_file="${TMP_DIR}/SHA256SUMS.sig"
-  if curl -fsSL --proto '=https' --tlsv1.2 --connect-timeout 10 -o "$sig_file" "$sig_url" 2>/dev/null; then
-    [ -n "$PUBKEY" ] || fail 4 "release ships SHA256SUMS.sig; pass --pubkey to verify it"
-    command -v minisign >/dev/null 2>&1 || fail 4 "minisign is required to verify SHA256SUMS.sig"
-    minisign -Vm "$sums" -x "$sig_file" -p "$PUBKEY" >/dev/null 2>&1 ||
-      fail 4 "SHA256SUMS signature verification failed"
-    say "verified SHA256SUMS signature"
-    return 0
-  fi
-
-  if command -v gh >/dev/null 2>&1; then
-    if gh attestation verify "$file" -R "$REPO" >/dev/null 2>&1; then
-      say "verified release provenance via GitHub attestation"
-      return 0
-    fi
-  fi
-
-  if [ "$ALLOW_UNSIGNED" -ne 1 ]; then
-    fail 4 "release has no verifiable signature or provenance; re-run with --allow-unsigned to accept checksum-only verification"
-  fi
-  warn "accepting checksum-only verification (--allow-unsigned)"
+  say "checksum verified: $asset"
 }
 
 download_release() {
@@ -1982,6 +1956,26 @@ EOF
     'import json,sys; d=json.load(sys.stdin); assert d["base_url"].startswith("https://github.com/"), d["base_url"]' 2>/dev/null ||
     fail 1 "empty PMP_BASE_URL did not use GitHub releases"
 
+  # ── release verification: HTTPS download + SHA256SUMS only ──────────
+  command -v sha256sum >/dev/null 2>&1 || fail 1 "sha256sum is required for the self-test"
+  asset_file="$tmp/asset"
+  sums_file="$tmp/SHA256SUMS"
+  printf 'release payload\n' >"$asset_file"
+  asset_sum=$(sha256sum "$asset_file" | awk '{print $1}')
+  printf '%s  %s\n' "$asset_sum" phira-mp-plus-server-linux-musl >"$sums_file"
+  verify_artifact "$asset_file" "$sums_file" phira-mp-plus-server-linux-musl >/dev/null ||
+    fail 1 "checksum verification rejected a matching asset"
+  check_status=0
+  ( verify_artifact "$asset_file" "$sums_file" pmp-admin-linux-musl ) >/dev/null 2>&1 || check_status=$?
+  [ "$check_status" -eq 4 ] || fail 1 "missing checksum entry exited $check_status (want 4)"
+  printf 'tampered payload\n' >"$asset_file"
+  check_status=0
+  ( verify_artifact "$asset_file" "$sums_file" phira-mp-plus-server-linux-musl ) >/dev/null 2>&1 || check_status=$?
+  [ "$check_status" -eq 4 ] || fail 1 "checksum mismatch exited $check_status (want 4)"
+  unknown_status=0
+  /bin/sh "$0" --unsupported-option --dry-run --non-interactive >/dev/null 2>&1 || unknown_status=$?
+  [ "$unknown_status" -eq 2 ] || fail 1 "unknown option was accepted (exit $unknown_status)"
+
   # ── user-mode lifecycle (fake HOME/non-root/offline) ────────────────
   user_tools="$tmp/user-tools"
   user_tool_log="$tmp/user-tools.log"
@@ -2150,7 +2144,7 @@ EOF
 # ── argument parsing ───────────────────────────────────────────────────
 while [ $# -gt 0 ]; do
   case $1 in
-    --version|--base-url|--local-binary|--local-admin|--pubkey|--prefix|--etc-dir|--data-dir|--log-dir|--backup-dir|--service-name|--port|--http-port|--http-bind|--db-url|--db-url-file|--admin-ids|--monitors|--server-name|--log-retention|--shutdown-timeout)
+    --version|--base-url|--local-binary|--local-admin|--prefix|--etc-dir|--data-dir|--log-dir|--backup-dir|--service-name|--port|--http-port|--http-bind|--db-url|--db-url-file|--admin-ids|--monitors|--server-name|--log-retention|--shutdown-timeout)
       [ $# -ge 2 ] || fail 2 "missing value for $1" ;;
   esac
   case $1 in
@@ -2160,8 +2154,6 @@ while [ $# -gt 0 ]; do
     --base-url) BASE_URL=$2; shift 2 ;;
     --local-binary) LOCAL_BINARY=$2; shift 2 ;;
     --local-admin) LOCAL_ADMIN=$2; shift 2 ;;
-    --pubkey) PUBKEY=$2; shift 2 ;;
-    --allow-unsigned) ALLOW_UNSIGNED=1; shift ;;
     --prefix) PREFIX=$2; PREFIX_SET=1; shift 2 ;;
     --etc-dir) ETC_DIR=$2; ETC_DIR_SET=1; shift 2 ;;
     --data-dir) DATA_DIR=$2; DATA_DIR_SET=1; shift 2 ;;

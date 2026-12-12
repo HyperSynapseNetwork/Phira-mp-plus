@@ -68,6 +68,15 @@ if [ "$mode" = "fail" ]; then
 fi
 "#;
 
+const FAKE_SYSTEMCTL: &str = r#"#!/bin/sh
+state=${PMP_FAKE_SYSTEMD_STATE:-inactive}
+printf '%s\n' "$state"
+if [ "$state" = "active" ]; then
+  exit 0
+fi
+exit 3
+"#;
+
 fn temp_dir(name: &str) -> PathBuf {
     let unique = format!(
         "pmp-admin-{name}-{}-{}-{}",
@@ -138,6 +147,12 @@ impl Fixture {
         permissions.set_mode(0o755);
         fs::set_permissions(&pg_restore, permissions).unwrap();
 
+        let systemctl = fake_bin.join("systemctl");
+        fs::write(&systemctl, FAKE_SYSTEMCTL).unwrap();
+        let mut permissions = fs::metadata(&systemctl).unwrap().permissions();
+        permissions.set_mode(0o755);
+        fs::set_permissions(&systemctl, permissions).unwrap();
+
         Self {
             root,
             config,
@@ -162,6 +177,13 @@ impl Fixture {
             .env_remove("PMP_FAKE_PG_RESTORE_MODE")
             .env_remove("PM_DATABASE_URL")
             .env_remove("PM_DATABASE_URL_FILE");
+        // Keep config/service discovery deterministic: no ambient PMP_* or
+        // systemd state may leak into the test.
+        command
+            .env_remove("PMP_CONFIG")
+            .env_remove("PMP_ETC_DIR")
+            .env_remove("PMP_FAKE_SYSTEMD_STATE")
+            .env("PMP_PID_FILE", self.root.join("no-such.pid"));
         command
     }
 
@@ -1014,4 +1036,316 @@ fn backup_create_allow_empty_records_missing_wal_and_dlq_as_absent() {
         "stderr={}",
         String::from_utf8_lossy(&verify.stderr)
     );
+}
+
+fn only_backup_dir(output: &Path) -> PathBuf {
+    let entries = fs::read_dir(output)
+        .unwrap()
+        .collect::<Result<Vec<_>, _>>()
+        .unwrap();
+    assert_eq!(entries.len(), 1, "expected exactly one backup directory");
+    entries[0].path()
+}
+
+#[test]
+fn backup_create_discovers_etc_config_from_any_directory() {
+    let fixture = Fixture::new("etc-discovery");
+    let etc = fixture.root.join("etc");
+    fs::create_dir_all(&etc).unwrap();
+    fs::rename(&fixture.config, etc.join("server_config.yml")).unwrap();
+    let work = fixture.root.join("work");
+    fs::create_dir_all(&work).unwrap();
+
+    let output = run({
+        let mut command = fixture.command(&fixture.fake_bin);
+        command
+            .current_dir(&work)
+            .env("PMP_ETC_DIR", &etc)
+            .args(["backup", "create"])
+            .arg(&fixture.output);
+        command
+    });
+    assert!(
+        output.status.success(),
+        "stderr={}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    let backup_dir = fixture.backup_dir();
+    let copied = fs::read_to_string(backup_dir.join("server_config.yml")).unwrap();
+    assert!(copied.contains(CONFIG_DSN), "unexpected config: {copied}");
+
+    // verify needs only the backup directory and works from any CWD.
+    let verify = run({
+        let mut command = fixture.command(&fixture.fake_bin);
+        command
+            .current_dir(&work)
+            .args(["backup", "verify"])
+            .arg(backup_dir.as_os_str());
+        command
+    });
+    assert!(
+        verify.status.success(),
+        "stderr={}",
+        String::from_utf8_lossy(&verify.stderr)
+    );
+}
+
+#[test]
+fn backup_create_prefers_pmp_config_then_explicit_config() {
+    let fixture = Fixture::new("config-precedence");
+    let work = fixture.root.join("work");
+    fs::create_dir_all(&work).unwrap();
+    let env_config = fixture.root.join("env-config.yml");
+    fs::write(
+        &env_config,
+        format!("port: 23456\ndatabase_url: \"{CONFIG_DSN}\"\n"),
+    )
+    .unwrap();
+    let env_out = fixture.root.join("env-out");
+    let flag_out = fixture.root.join("flag-out");
+    fs::create_dir_all(&env_out).unwrap();
+    fs::create_dir_all(&flag_out).unwrap();
+
+    let env_run = run({
+        let mut command = fixture.command(&fixture.fake_bin);
+        command
+            .current_dir(&work)
+            .env("PMP_CONFIG", &env_config)
+            .env("PMP_ETC_DIR", fixture.root.join("empty-etc"))
+            .args(["backup", "create"])
+            .arg(&env_out)
+            .arg("--data-dir")
+            .arg(&fixture.data)
+            .arg("--plugins-dir")
+            .arg(&fixture.plugins);
+        command
+    });
+    assert!(
+        env_run.status.success(),
+        "stderr={}",
+        String::from_utf8_lossy(&env_run.stderr)
+    );
+    let env_copy = fs::read_to_string(only_backup_dir(&env_out).join("server_config.yml")).unwrap();
+    assert!(
+        env_copy.contains("port: 23456"),
+        "unexpected config: {env_copy}"
+    );
+
+    // Explicit --config wins over PMP_CONFIG and ./server_config.yml.
+    let flag_run = run({
+        let mut command = fixture.command(&fixture.fake_bin);
+        command
+            .current_dir(&fixture.root)
+            .env("PMP_CONFIG", &env_config)
+            .args(["backup", "create"])
+            .arg(&flag_out)
+            .arg("--config")
+            .arg(&fixture.config)
+            .arg("--data-dir")
+            .arg(&fixture.data)
+            .arg("--plugins-dir")
+            .arg(&fixture.plugins);
+        command
+    });
+    assert!(
+        flag_run.status.success(),
+        "stderr={}",
+        String::from_utf8_lossy(&flag_run.stderr)
+    );
+    let flag_copy =
+        fs::read_to_string(only_backup_dir(&flag_out).join("server_config.yml")).unwrap();
+    assert!(
+        flag_copy.contains("port: 12346") && !flag_copy.contains("port: 23456"),
+        "explicit --config did not win: {flag_copy}"
+    );
+}
+
+#[test]
+fn backup_create_reports_missing_config_discovery() {
+    let fixture = Fixture::new("config-missing");
+    let work = fixture.root.join("work");
+    fs::create_dir_all(&work).unwrap();
+    let empty_etc = fixture.root.join("empty-etc");
+    fs::create_dir_all(&empty_etc).unwrap();
+
+    let output = run({
+        let mut command = fixture.command(&fixture.fake_bin);
+        command
+            .current_dir(&work)
+            .env("PMP_ETC_DIR", &empty_etc)
+            .args(["backup", "create"])
+            .arg(&fixture.output);
+        command
+    });
+    assert_failure(&output, "--config");
+}
+
+#[test]
+fn restore_uses_etc_config_target_from_any_directory() {
+    let fixture = Fixture::new("restore-etc-target");
+    let backup = handcrafted_restore_backup(&fixture.root.join("bundle"));
+    let work = fixture.root.join("work");
+    fs::create_dir_all(&work).unwrap();
+    let etc = fixture.root.join("etc");
+    fs::create_dir_all(&etc).unwrap();
+    let data = fixture.root.join("target-data");
+    let plugins = fixture.root.join("target-plugins");
+
+    let output = run({
+        let mut command = fixture.command(&fixture.fake_bin);
+        command
+            .current_dir(&work)
+            .env("PMP_ETC_DIR", &etc)
+            .args(["backup", "restore"])
+            .arg(&backup)
+            .arg("--yes")
+            .arg("--data-dir")
+            .arg(&data)
+            .arg("--plugins-dir")
+            .arg(&plugins);
+        command
+    });
+    assert!(
+        output.status.success(),
+        "stderr={}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(
+        fs::read(etc.join("server_config.yml")).unwrap(),
+        CONFIG_WITH_DSN
+    );
+    assert_eq!(
+        fs::read(data.join("persistence-worker.wal.jsonl")).unwrap(),
+        b"wal-data"
+    );
+}
+
+#[test]
+fn restore_refuses_while_pid_file_is_live() {
+    let fixture = Fixture::new("restore-running-pid");
+    let backup = handcrafted_restore_backup(&fixture.root.join("bundle"));
+    let (config, data, plugins) = restore_targets(&fixture.root);
+    let pid_file = fixture.root.join("pmp.pid");
+    fs::write(&pid_file, std::process::id().to_string()).unwrap();
+
+    let output = run({
+        let mut command = fixture.command(&fixture.fake_bin);
+        command
+            .env("PMP_PID_FILE", &pid_file)
+            .args(["backup", "restore"])
+            .arg(&backup)
+            .arg("--yes")
+            .arg("--config")
+            .arg(&config)
+            .arg("--data-dir")
+            .arg(&data)
+            .arg("--plugins-dir")
+            .arg(&plugins);
+        command
+    });
+    assert_failure(&output, "--allow-running");
+    assert_failure(&output, "Stop the service first");
+    assert!(!config.exists(), "restore must not write files");
+    assert!(!data.exists(), "restore must not write files");
+    assert!(
+        !fixture.restore_log.exists(),
+        "pg_restore must not run while the server is running"
+    );
+}
+
+#[test]
+fn restore_allow_running_overrides_pid_file() {
+    let fixture = Fixture::new("restore-allow-running");
+    let backup = handcrafted_restore_backup(&fixture.root.join("bundle"));
+    let (config, data, plugins) = restore_targets(&fixture.root);
+    let pid_file = fixture.root.join("pmp.pid");
+    fs::write(&pid_file, std::process::id().to_string()).unwrap();
+
+    let output = run({
+        let mut command = fixture.command(&fixture.fake_bin);
+        command
+            .env("PMP_PID_FILE", &pid_file)
+            .args(["backup", "restore"])
+            .arg(&backup)
+            .arg("--yes")
+            .arg("--allow-running")
+            .arg("--config")
+            .arg(&config)
+            .arg("--data-dir")
+            .arg(&data)
+            .arg("--plugins-dir")
+            .arg(&plugins);
+        command
+    });
+    assert!(
+        output.status.success(),
+        "stderr={}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(fs::read(&config).unwrap(), CONFIG_WITH_DSN);
+    assert!(fixture.restore_log.exists(), "pg_restore must run");
+}
+
+#[test]
+fn restore_refuses_when_systemd_service_is_active() {
+    let fixture = Fixture::new("restore-running-systemd");
+    let backup = handcrafted_restore_backup(&fixture.root.join("bundle"));
+    let (config, data, plugins) = restore_targets(&fixture.root);
+
+    let output = run({
+        let mut command = fixture.command(&fixture.fake_bin);
+        command
+            .env("PMP_FAKE_SYSTEMD_STATE", "active")
+            .args(["backup", "restore"])
+            .arg(&backup)
+            .arg("--yes")
+            .arg("--config")
+            .arg(&config)
+            .arg("--data-dir")
+            .arg(&data)
+            .arg("--plugins-dir")
+            .arg(&plugins);
+        command
+    });
+    assert_failure(&output, "--allow-running");
+    assert_failure(&output, "systemd service phira-mp-plus is active");
+    assert!(!config.exists(), "restore must not write files");
+    assert!(!fixture.restore_log.exists());
+}
+
+#[test]
+fn restore_dry_run_warns_instead_of_refusing_while_running() {
+    let fixture = Fixture::new("restore-dry-run-running");
+    let backup = handcrafted_restore_backup(&fixture.root.join("bundle"));
+    let (config, data, plugins) = restore_targets(&fixture.root);
+    let pid_file = fixture.root.join("pmp.pid");
+    fs::write(&pid_file, std::process::id().to_string()).unwrap();
+
+    let output = run({
+        let mut command = fixture.command(&fixture.fake_bin);
+        command
+            .env("PMP_PID_FILE", &pid_file)
+            .args(["backup", "restore", "--dry-run"])
+            .arg(&backup)
+            .arg("--config")
+            .arg(&config)
+            .arg("--data-dir")
+            .arg(&data)
+            .arg("--plugins-dir")
+            .arg(&plugins);
+        command
+    });
+    assert!(
+        output.status.success(),
+        "stderr={}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("warning:"), "missing warning: {stdout}");
+    assert!(
+        stdout.contains("--allow-running"),
+        "missing override hint: {stdout}"
+    );
+    assert!(!config.exists(), "dry run must not write files");
 }

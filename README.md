@@ -76,6 +76,8 @@ curl -fsSL https://github.com/HyperSynapseNetwork/Phira-mp-plus/releases/latest/
 sudo sh install.sh
 ```
 
+下载通过 HTTPS 完成，并使用 Release 的 `SHA256SUMS` 校验每个二进制；校验失败以 `4` 退出。
+
 脚本会自动安装缺失的 `curl`、`ca-certificates` 与本机 PostgreSQL，创建 `pmp` 角色和 `phira_mp_plus` 数据库（随机密码写入 `/etc/phira-mp-plus/database_url`，`0600`）。使用外部数据库传 `--db-url`/`--db-url-file`，跳过自动依赖传 `--no-deps`。
 
 用户级安装（无需 root，不创建 systemd，需自备 PostgreSQL）：
