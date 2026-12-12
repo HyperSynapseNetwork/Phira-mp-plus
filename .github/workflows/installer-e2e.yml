@@ -1,0 +1,276 @@
+name: Installer E2E
+
+# End-to-end coverage for the real installer on a real systemd host:
+# build the binaries from this commit, install them with install.sh, start the
+# generated unit, probe /health/live + /health/ready, run doctor and uninstall.
+# The unit-file regression that broke system installs (quoted WorkingDirectory)
+# is only visible when systemd actually parses and starts the unit, so a static
+# self-test is not enough.
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - install.sh
+      - docs/deployment.md
+      - .github/workflows/installer-e2e.yml
+  workflow_dispatch:
+  schedule:
+    # Weekly drift check: the installer and the release binaries change on main
+    # even when no PR touches install.sh.
+    - cron: '17 3 * * 1'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: installer-e2e-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    steps:
+      - name: Check disk space
+        shell: bash
+        run: |
+          set -euo pipefail
+          df -h
+          available_kb=$(df -Pk / | awk 'NR==2 {print $4}')
+          if [ "${available_kb:-0}" -lt 2097152 ]; then
+            echo "::error::less than 2 GiB free on / (${available_kb} KiB); release builds need more"
+            exit 1
+          fi
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions-rust-lang/setup-rust-toolchain@166cdcfd11aee3cb47222f9ddb555ce30ddb9659 # v1
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          key: installer-e2e
+          cache-on-failure: true
+      - name: Build release binaries
+        run: cargo build --locked --release -p phira-mp-plus-server --bin phira-mp-plus-server --bin pmp-admin
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: pmp-server
+          path: target/release/phira-mp-plus-server
+          if-no-files-found: error
+          retention-days: 7
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: pmp-admin
+          path: target/release/pmp-admin
+          if-no-files-found: error
+          retention-days: 7
+
+  system-install:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - name: Check disk space
+        shell: bash
+        run: |
+          set -euo pipefail
+          df -h
+          available_kb=$(df -Pk / | awk 'NR==2 {print $4}')
+          if [ "${available_kb:-0}" -lt 2097152 ]; then
+            echo "::error::less than 2 GiB free on / (${available_kb} KiB)"
+            exit 1
+          fi
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: Install PostgreSQL and curl
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y postgresql curl
+          sudo systemctl start postgresql
+          for _ in $(seq 1 30); do
+            if pg_isready -h 127.0.0.1 -p 5432 >/dev/null 2>&1; then
+              break
+            fi
+            sleep 1
+          done
+          pg_isready -h 127.0.0.1 -p 5432
+      - name: Create role and database
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo -u postgres psql -c "CREATE ROLE pmpci LOGIN PASSWORD 'pmpci';"
+          sudo -u postgres createdb -O pmpci pmp_ci
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: pmp-server
+          path: artifacts
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: pmp-admin
+          path: artifacts
+      - name: Make downloaded binaries executable
+        run: chmod +x artifacts/phira-mp-plus-server artifacts/pmp-admin
+      - name: Install with systemd
+        shell: bash
+        run: |
+          set -euo pipefail
+          db_url='postgres://pmpci:pmpci@127.0.0.1:5432/pmp_ci'
+          if ! sudo env PMP_SERVICE_NAME=pmp-ci ./install.sh install \
+            --non-interactive \
+            --local-binary "$PWD/artifacts/phira-mp-plus-server" \
+            --local-admin "$PWD/artifacts/pmp-admin" \
+            --prefix /opt/pmp-ci \
+            --etc-dir /etc/pmp-ci \
+            --data-dir /var/lib/pmp-ci \
+            --log-dir /var/log/pmp-ci \
+            --backup-dir /var/backups/pmp-ci \
+            --user pmpci \
+            --port 22346 \
+            --http-port 22347 \
+            --db-url "$db_url" \
+            --no-deps; then
+            echo "::group::systemd diagnostics"
+            sudo systemd-analyze verify /etc/systemd/system/pmp-ci.service || true
+            sudo systemctl status pmp-ci --no-pager -l || true
+            sudo journalctl -u pmp-ci -n 100 --no-pager || true
+            echo "::endgroup::"
+            exit 1
+          fi
+      - name: Assert service and health endpoints
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo systemctl is-active --quiet pmp-ci
+          test "$(sudo systemctl show -p User --value pmp-ci)" = "pmpci"
+          live=$(curl -fsS http://127.0.0.1:22347/health/live)
+          ready=$(curl -fsS http://127.0.0.1:22347/health/ready)
+          printf 'health/live: %s\nhealth/ready: %s\n' "$live" "$ready"
+          test "$live" = "live"
+          printf '%s' "$ready" | grep -q '"status":"ready"'
+          sudo test -f /etc/pmp-ci/server_config.yml
+          sudo test -x /opt/pmp-ci/phira-mp-plus-server
+          sudo test -x /opt/pmp-ci/pmp-admin
+      - name: Run installer doctor
+        shell: bash
+        run: |
+          set -euo pipefail
+          out=$(sudo env PMP_SERVICE_NAME=pmp-ci ./install.sh doctor \
+            --prefix /opt/pmp-ci \
+            --etc-dir /etc/pmp-ci \
+            --data-dir /var/lib/pmp-ci \
+            --log-dir /var/log/pmp-ci \
+            --backup-dir /var/backups/pmp-ci)
+          printf '%s\n' "$out"
+          grep -Fq 'service: active' <<<"$out"
+          grep -Fq 'database connectivity ok' <<<"$out"
+          grep -Fq 'health: live+ready ok' <<<"$out"
+          grep -Fq 'admin tool: /opt/pmp-ci/pmp-admin' <<<"$out"
+      - name: Uninstall and assert the service stopped
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo env PMP_SERVICE_NAME=pmp-ci ./install.sh uninstall --yes \
+            --prefix /opt/pmp-ci \
+            --etc-dir /etc/pmp-ci \
+            --data-dir /var/lib/pmp-ci \
+            --log-dir /var/log/pmp-ci \
+            --backup-dir /var/backups/pmp-ci
+          if systemctl is-active --quiet pmp-ci; then
+            echo "::error::pmp-ci is still active after uninstall"
+            sudo systemctl status pmp-ci --no-pager -l || true
+            exit 1
+          fi
+          sudo test ! -e /etc/systemd/system/pmp-ci.service
+          sudo test ! -e /opt/pmp-ci/phira-mp-plus-server
+          sudo test ! -e /opt/pmp-ci/pmp-admin
+
+  user-install:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - name: Check disk space
+        shell: bash
+        run: |
+          set -euo pipefail
+          df -h
+          available_kb=$(df -Pk / | awk 'NR==2 {print $4}')
+          if [ "${available_kb:-0}" -lt 2097152 ]; then
+            echo "::error::less than 2 GiB free on / (${available_kb} KiB)"
+            exit 1
+          fi
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: Install PostgreSQL and curl
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y postgresql curl
+          sudo systemctl start postgresql
+          for _ in $(seq 1 30); do
+            if pg_isready -h 127.0.0.1 -p 5432 >/dev/null 2>&1; then
+              break
+            fi
+            sleep 1
+          done
+          pg_isready -h 127.0.0.1 -p 5432
+      - name: Create role and database
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo -u postgres psql -c "CREATE ROLE pmpci LOGIN PASSWORD 'pmpci';"
+          sudo -u postgres createdb -O pmpci pmp_ci
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: pmp-server
+          path: artifacts
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: pmp-admin
+          path: artifacts
+      - name: Make downloaded binaries executable
+        run: chmod +x artifacts/phira-mp-plus-server artifacts/pmp-admin
+      - name: Install as an unprivileged user
+        shell: bash
+        env:
+          PMP_FAKE_HOME: ${{ runner.temp }}/pmp-user-home
+        run: |
+          set -euo pipefail
+          test "$(id -u)" -ne 0
+          install -d -m 0700 "$PMP_FAKE_HOME"
+          HOME="$PMP_FAKE_HOME" SHELL=/bin/bash ./install.sh install --user \
+            --non-interactive \
+            --local-binary "$PWD/artifacts/phira-mp-plus-server" \
+            --local-admin "$PWD/artifacts/pmp-admin" \
+            --db-url 'postgres://pmpci:pmpci@127.0.0.1:5432/pmp_ci' \
+            --no-deps \
+            --no-modify-path
+      - name: Assert user install layout
+        shell: bash
+        env:
+          PMP_FAKE_HOME: ${{ runner.temp }}/pmp-user-home
+        run: |
+          set -euo pipefail
+          server="$PMP_FAKE_HOME/.local/bin/phira-mp-plus-server"
+          admin="$PMP_FAKE_HOME/.local/bin/pmp-admin"
+          config="$PMP_FAKE_HOME/.config/phira-mp-plus/server_config.yml"
+          test -x "$server"
+          test -x "$admin"
+          test -f "$config"
+          grep -Fq 'database_url: "postgres://pmpci:pmpci@127.0.0.1:5432/pmp_ci"' "$config"
+          # --no-modify-path and --user must not touch shell rc files or systemd.
+          test ! -e "$PMP_FAKE_HOME/.bashrc"
+          sudo test ! -e /etc/systemd/system/phira-mp-plus.service
+          test ! -e "$PMP_FAKE_HOME/.config/systemd/user/phira-mp-plus.service"
+          "$admin" --help >/dev/null
+          "$server" --help >/dev/null

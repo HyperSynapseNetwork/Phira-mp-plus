@@ -1558,6 +1558,9 @@ self_test() {
 
   unit=$(render_unit)
   printf '%s' "$unit" | grep -Fq 'TimeoutStopSec=30' || fail 1 "unit stop timeout"
+  # systemd does not unquote WorkingDirectory=; a quoted value fails the unit
+  # with "path is not absolute" before the server can start.
+  printf '%s' "$unit" | grep -Fq "WorkingDirectory=${DATA_DIR}" || fail 1 "unit working directory"
   printf '%s' "$unit" | grep -Fq "ReadWritePaths=${DATA_DIR}" || fail 1 "unit readwrite paths"
   if printf '%s' "$unit" | grep -Fq '^MemoryDenyWriteExecute='; then fail 1 "unit MDWE"; fi
 
