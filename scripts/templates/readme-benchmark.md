@@ -3,16 +3,16 @@
 
 | 指标 | 数值 |
 |------|------|
-| 峰值会话 | ${PEAK_SESSIONS} |
-| 峰值游玩房间 | ${PEAK_PLAYING_ROOMS} |
+| 沙箱虚拟会话（最大） | ${PEAK_SESSIONS} |
+| 沙箱游玩房间（最大） | ${PEAK_PLAYING_ROOMS} |
 | 平均 RSS | ${RAM_AVG} |
 | 峰值 RSS | ${RAM_PEAK} |
 | 平均 CPU | ${CPU_AVG} |
 | 峰值 CPU | ${CPU_PEAK} |
 | 平均命令速率 | ${CMD_AVG} |
-| 峰值命令速率 | ${CMD_PEAK} |
+| 峰值命令速率（1s 窗口） | ${CMD_PEAK} |
 | 运行时长 | ${DURATION} |
 
 **Runner 环境**：${ENVIRONMENT}
 
-> CI 沙箱结果，不代表真实容量。
+> CI 沙箱 ramp 负载观测（进程内虚拟会话/房间）：会话与房间数为沙箱配额内的最大值，不是服务器容量承诺或 SLO。

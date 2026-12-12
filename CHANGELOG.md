@@ -1,5 +1,7 @@
 # Changelog
 
+近期版本摘要如下；更早版本见 GitHub Releases 与对应 tag。
+
 ## 1.0.113
 
 ### Added
@@ -65,6 +67,35 @@
   and JSON.
 - i18n falls back from `zh-Hant`/`zh-HK` to the traditional bundle and from
   `zh-Hans` to simplified instead of English.
+
+## 1.0.112
+
+### Added
+
+- Release runs refresh a README benchmark block from a CI sandbox run, kept as
+  a version-to-version trend (virtual sessions/rooms, explicitly not a
+  capacity promise).
+- `pmp-admin` restore performs a real `pg_restore` plus file restore, with
+  `--dry-run`, `--yes` and `--overwrite`; backup covers PostgreSQL, config,
+  WAL/DLQ, extensions and plugins.
+
+### Changed
+
+- Graceful shutdown uses a 20s internal budget and returns a non-zero exit code
+  when any stage fails.
+- Config reload is one implementation shared by CLI and OpenUDS
+  (`server.config_reload`).
+- Retention follows DEC-08: core data kept, events/telemetry 30 days by
+  default.
+- Dependencies converge and wasmtime moves to 36.0.24.
+
+### Fixed
+
+- Authentication, reconnect, room-state and persistence fixes from the audit
+  batch: ghost online sessions, stale-round commands, JSONB round batches,
+  fail-closed WAL markers and backup/query error propagation.
+- Timed-out plugin calls are cancelled and cannot write state afterwards; room
+  field keys are normalized.
 
 ## 1.0.57
 

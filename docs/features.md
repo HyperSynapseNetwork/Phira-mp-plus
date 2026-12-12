@@ -216,10 +216,11 @@
 
 ## 十四、自动更新
 
-- **自动更新**（默认关闭）：`update auto on|off` 开关；启动时与按 `check_interval_secs` 间隔检查 GitHub Release，发现新版本且无在线玩家满 `min_idle_minutes` 后，以 `.part` + HTTP Range 断点续传、有限重试下载，严格匹配 Release `SHA256SUMS` 校验后才原子替换并重启
+- **自动更新**（默认关闭）：`update auto on|off` 开关；启动时与按 `check_interval_secs` 间隔检查 GitHub Release，发现新版本且无在线玩家满 `min_idle_minutes` 后，以 `.part` + HTTP Range 断点续传、有限重试下载，严格匹配 Release `SHA256SUMS` 校验后才原子替换可执行文件（替换后不会自行拉起新进程）
 - **命令**：`update check`（检查新版）/ `update apply`（立即更新，检查在线与空闲）/ `update force`（跳过检查强制更新）/ `update schedule`（预约更新）/ `update cancel`（取消预约）/ `update auto [on|off]`（开关）
 - **预约更新**：`update schedule` 与自动更新统一走 `pending_update` 预约流程（幂等，不重复预约），后台执行器在下线满 `min_idle_minutes` 后执行；重启成功后一次性提示「更新完成：已更新到 vX」
-- **重启接管**：替换二进制后置 `restart_requested`，统一优雅停机管线 drain 会话/WAL 后以退出码 10 退出，由 systemd `Restart=on-failure` / Docker 重启；新进程绑定端口有 3 秒重试窗口
+- **替换后退出，不自行重启**：替换二进制后置 `restart_requested`，统一优雅停机管线 drain 会话/WAL 后以退出码 10 退出。进程**不再 spawn 新进程**：自管进程必须由操作者或自管 supervisor（自行处理非零退出并拉起）重启；否则服务会停在退出 10。
+- **部署形态限制（fail-closed）**：容器（`/.dockerenv` 或 `container` 变量）、systemd 托管（`INVOCATION_ID`/`JOURNAL_STREAM`）以及可执行文件或其目录只读时，`update apply`/`update force`/预约执行器直接返回“不支持自替换”，不改动二进制。默认 `install.sh` 系统安装即 systemd 形态，请通过镜像重建或包管理器升级；重新启动的新进程绑定端口有 3 秒重试窗口
 - **产物**：Linux 统一发布静态 musl（`linux-musl` / `linux-arm64-musl`，原生 arm runner 构建，无 glibc 依赖，兼容任意 Linux 版本），不再发布 glibc 构建
 - **谱面时长**：选谱时用 HTTP Range 只下 zip 内的音频文件，lofty 探针解析 MP3/FLAC/WAV 真实时长（OGG/Opus 跳过，避免 CDN 错位），用于对局超时计算
 - **低兼容终端提示**：首次选 y 写 `data/low-compat-ack` 持久化，之后不再提示；自动更新重启进程自动跳过

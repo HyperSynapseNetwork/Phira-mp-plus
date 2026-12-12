@@ -2288,7 +2288,7 @@ if interactive && [ "$PRINT_CONFIG" -eq 0 ] && [ "$DRYRUN" -eq 0 ] && [ "$COMMAN
   SERVER_NAME=$(ask "服务器显示名" "$SERVER_NAME")
   LOG_RETENTION=$(ask "日志保留天数" "$LOG_RETENTION")
   SHUTDOWN_TIMEOUT=$(ask "优雅停机秒数" "$SHUTDOWN_TIMEOUT")
-  if ask "启用 GitHub 自动更新？(y/N)" "n" | grep -qi '^y'; then
+  if ask "启用 GitHub 自动更新？（systemd 托管会自动拒绝自替换，仅自管进程适用；y/N）" "n" | grep -qi '^y'; then
     AUTO_UPDATE=true
   fi
   say "配置整理中，少女祈祷中…"

@@ -270,11 +270,41 @@ impl EnvironmentSnapshot {
             .unwrap_or_else(|_| "unknown".to_string())
     }
 
-    /// 检测 Rust 编译器版本
+    /// 检测 Rust 编译器版本。
+    ///
+    /// `CARGO_PKG_RUST_VERSION` 是包的 MSRV（本仓库未设置），不是编译器版本，
+    /// 旧实现因此永远输出 `unknown`。这里优先读 CI/构建环境显式注入的
+    /// `RUSTC_VERSION`，否则执行 `rustc -vV` 解析 `release:`（benchmark 在 CI
+    /// runner 上运行，工具链可用）；两者都没有时如实返回 `unknown`。
     fn detect_rust_version() -> String {
-        option_env!("CARGO_PKG_RUST_VERSION")
-            .map(|s| s.to_string())
-            .unwrap_or_else(|| "unknown".to_string())
+        if let Ok(value) = std::env::var("RUSTC_VERSION") {
+            let value = value.trim();
+            if !value.is_empty() {
+                return value.to_string();
+            }
+        }
+        let rustc = std::env::var("RUSTC").unwrap_or_else(|_| "rustc".to_string());
+        let output = std::process::Command::new(rustc).arg("-vV").output();
+        if let Some(output) = output.ok().filter(|output| output.status.success()) {
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            if let Some(version) = Self::parse_rustc_release(&stdout) {
+                return version;
+            }
+        }
+        "unknown".to_string()
+    }
+
+    /// 从 `rustc -vV` 输出解析 `release: <version>` 行。
+    fn parse_rustc_release(stdout: &str) -> Option<String> {
+        for line in stdout.lines() {
+            if let Some(version) = line.trim().strip_prefix("release:") {
+                let version = version.trim();
+                if !version.is_empty() {
+                    return Some(version.to_string());
+                }
+            }
+        }
+        None
     }
 
     /// 检测编译目标 triple
@@ -344,5 +374,26 @@ mod commit_tests {
         environment.git_commit = "漢".repeat(20);
         let text = environment.format_text();
         assert!(text.contains("Commit: "), "text: {text}");
+    }
+}
+
+#[cfg(test)]
+mod rust_version_tests {
+    use super::EnvironmentSnapshot;
+
+    #[test]
+    fn parses_rustc_vv_release_line() {
+        let stdout = "rustc 1.97.0 (2d6a2b3c4 2026-11-20)\nbinary: rustc\ncommit-hash: abc\nrelease: 1.97.0\nhost: x86_64-unknown-linux-gnu\n";
+        let parsed = EnvironmentSnapshot::parse_rustc_release(stdout);
+        assert_eq!(parsed, Some("1.97.0".to_string()));
+    }
+
+    #[test]
+    fn missing_release_line_is_not_invented() {
+        assert_eq!(
+            EnvironmentSnapshot::parse_rustc_release("rustc 1.97.0\n"),
+            None
+        );
+        assert_eq!(EnvironmentSnapshot::parse_rustc_release("release:\n"), None);
     }
 }

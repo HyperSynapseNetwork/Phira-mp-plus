@@ -34,7 +34,7 @@ DEFAULT_README = ROOT / "README.md"
 DEFAULT_TEMPLATE = ROOT / "scripts" / "templates" / "readme-benchmark.md"
 START_MARKER = "<!-- BENCHMARK:START -->"
 END_MARKER = "<!-- BENCHMARK:END -->"
-SANDBOX_NOTE = "CI 沙箱结果，不代表真实容量"
+SANDBOX_NOTE = "不是服务器容量承诺或 SLO"
 
 
 class UpdateError(RuntimeError):
@@ -168,6 +168,22 @@ def render_report(report: dict, template_text: str) -> str:
     summary = _as_mapping(
         _required(report, "summary", "summary"), "summary"
     )
+    avg_commands = _as_number(
+        _required(summary, "avg_commands_per_sec", "summary.avg_commands_per_sec"),
+        "summary.avg_commands_per_sec",
+    )
+    peak_commands = _as_number(
+        _required(summary, "peak_commands_per_sec", "summary.peak_commands_per_sec"),
+        "summary.peak_commands_per_sec",
+    )
+    # A window maximum cannot be below the run average. Reject reports from an
+    # older build that used the trailing cumulative average as the "peak"
+    # (README once showed peak 41934 < avg 42050).
+    if peak_commands + 1e-9 < avg_commands:
+        raise UpdateError(
+            "summary.peak_commands_per_sec must be >= summary.avg_commands_per_sec "
+            f"(peak={peak_commands}, avg={avg_commands})"
+        )
 
     version = _as_text(
         _required(environment, "version", "environment.version"),
@@ -201,8 +217,8 @@ def render_report(report: dict, template_text: str) -> str:
         ),
         "CPU_AVG": f"{_as_number(_required(report, 'cpu_avg_pct', 'cpu_avg_pct'), 'cpu_avg_pct'):.1f}%",
         "CPU_PEAK": f"{_as_number(_required(report, 'cpu_peak_pct', 'cpu_peak_pct'), 'cpu_peak_pct'):.1f}%",
-        "CMD_AVG": f"{_as_number(_required(summary, 'avg_commands_per_sec', 'summary.avg_commands_per_sec'), 'summary.avg_commands_per_sec'):.1f} cmd/s",
-        "CMD_PEAK": f"{_as_number(_required(summary, 'peak_commands_per_sec', 'summary.peak_commands_per_sec'), 'summary.peak_commands_per_sec'):.1f} cmd/s",
+        "CMD_AVG": f"{avg_commands:.1f} cmd/s",
+        "CMD_PEAK": f"{peak_commands:.1f} cmd/s",
         "DURATION": format_duration(
             _as_int(
                 _required(summary, "duration_secs", "summary.duration_secs"),
@@ -314,14 +330,15 @@ def self_test() -> int:
     for expected in (
         "9.8.7",
         "2026-08-17",
-        "| 峰值会话 | 24 |",
-        "| 峰值游玩房间 | 12 |",
+        "| 沙箱虚拟会话（最大） | 24 |",
+        "| 沙箱游玩房间（最大） | 12 |",
         "1.50 GiB",
         "210.0 MiB",
         "79.9%",
         "512.5 cmd/s",
         "1m0s",
         "4 vCPU",
+        "1.96.0 (x86_64-linux)",
         SANDBOX_NOTE,
     ):
         if expected not in rendered:
@@ -375,6 +392,16 @@ def self_test() -> int:
             pass
         else:
             raise SystemExit("self-test failed: string RSS must be rejected")
+
+        inverted_peak = _fake_report()
+        inverted_peak["summary"]["avg_commands_per_sec"] = 600.0
+        inverted_peak["summary"]["peak_commands_per_sec"] = 419.0
+        try:
+            render_report(inverted_peak, template_text)
+        except UpdateError:
+            pass
+        else:
+            raise SystemExit("self-test failed: peak < avg must be rejected")
 
     print("self-test passed: render, markers, idempotence and validation errors")
     return 0

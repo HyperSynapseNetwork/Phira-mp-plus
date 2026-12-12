@@ -799,8 +799,10 @@ CLI 与 OpenUDS `server.config_reload` 共用同一实现；配置读取、解�
 
 自动更新默认关闭。启用后服务器启动时与每隔 `check_interval_secs` 检查
 GitHub Release；检测到新版本时自动"预约"（写入 `pending_update`，幂等，
-不重复预约），下线满 `min_idle_minutes` 分钟后由后台执行器自动下载替换
-并尝试重启。手动 `update schedule` 与自动更新统一走该预约流程。
+不重复预约），下线满 `min_idle_minutes` 分钟后由后台执行器自动下载并替换
+可执行文件，随后进程以退出码 10 退出。该流程不 spawn 新进程，需要操作者
+或自管 supervisor 重新拉起；容器、systemd 与只读目录会在替换前被拒绝。
+手动 `update schedule` 与自动更新统一走该预约流程。
 检查失败静默降级（只记 warn），不影响运行。
 
 ### `update [check|apply|force|schedule|cancel|auto]`
@@ -823,7 +825,8 @@ update check
 ### `update apply`
 
 **立即**启动更新流程（不预约）：检查在线玩家与空闲时长，满足条件则下载并
-替换可执行文件、尝试重启；有玩家在线或最近下线未满 `min_idle_minutes`
+替换可执行文件，随后进程以退出码 10 退出（不自行重启，容器/systemd/只读
+部署直接拒绝）；有玩家在线或最近下线未满 `min_idle_minutes`
 时只返回原因、不预约。需要自动执行时可改用 `update schedule` 预约。
 
 **输出:** 更新结果或拒绝原因

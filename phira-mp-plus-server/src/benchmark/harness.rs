@@ -22,11 +22,18 @@ use crate::l10n::Language;
 use crate::plugin::TouchEventPoint;
 use crate::server::config::PlusConfig;
 use crate::server::PlusServerState;
+use std::collections::VecDeque;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 /// 每 tick 时长。
 const TICK: Duration = Duration::from_millis(100);
+/// 命令速率统计窗口：峰值取任意该长度滑动窗口内的真实最大速率，而不是
+/// "总命令/总时长"的累计平均（后者会出现 peak < avg）。
+const RATE_WINDOW: Duration = Duration::from_secs(1);
+/// 统计窗口的最小跨度：启动最初的几百毫秒内不采样，避免短窗口把速率
+/// 放大成噪声。
+const RATE_MIN_SPAN: Duration = Duration::from_millis(500);
 /// Ramp 模式房间数硬上限（防失控）。
 const RAMP_MAX_ROOMS: usize = SANDBOX_MAX_ROOMS;
 /// 每房间成员数（从会话池抽取）。
@@ -44,6 +51,80 @@ const SESSION_ID_BASE: i32 = -100_000_000;
 struct SessionEntry {
     user_id: i32,
     name: String,
+}
+
+/// 滑动窗口命令速率统计。
+///
+/// 每次 tick 记录 `(elapsed, 累计命令数)`，只保留覆盖最后一个
+/// [`RATE_WINDOW`] 的样本；由此得到的是窗口内真实速率，峰值 = 所有窗口
+/// 速率的最大值。旧实现用"总命令/总时长"末尾累计平均当峰值，ramp 末尾
+/// 降压时会出现 peak < avg。
+#[derive(Debug, Default)]
+struct CommandRateMeter {
+    /// `(elapsed_since_start, total_commands)`，按时间递增。
+    samples: VecDeque<(Duration, u64)>,
+    peak_per_sec: f64,
+    latest_per_sec: f64,
+}
+
+impl CommandRateMeter {
+    fn new() -> Self {
+        let mut meter = Self::default();
+        // 起点样本：保证第一个窗口从 0 命令/0 秒开始计量。
+        meter.samples.push_back((Duration::ZERO, 0));
+        meter
+    }
+
+    /// 记录一次采样，并更新最近窗口速率与峰值。
+    fn record(&mut self, elapsed: Duration, total_commands: u64) {
+        // 同一时刻的重复采样直接覆盖，避免 0 跨度窗口。
+        if let Some(last) = self.samples.back_mut() {
+            if last.0 == elapsed {
+                last.1 = total_commands;
+                self.refresh(elapsed);
+                return;
+            }
+        }
+        self.samples.push_back((elapsed, total_commands));
+        let cutoff = elapsed.saturating_sub(RATE_WINDOW);
+        // 至少保留一个早于 cutoff 的样本，窗口跨度才能覆盖 RATE_WINDOW。
+        while self.samples.len() > 2 {
+            let second = self.samples[1].0;
+            if second <= cutoff {
+                self.samples.pop_front();
+            } else {
+                break;
+            }
+        }
+        self.refresh(elapsed);
+    }
+
+    fn refresh(&mut self, elapsed: Duration) {
+        let Some(&(front_time, front_commands)) = self.samples.front() else {
+            return;
+        };
+        let span = elapsed.saturating_sub(front_time);
+        if span < RATE_MIN_SPAN {
+            return;
+        }
+        let current = self.samples.back().map(|sample| sample.1).unwrap_or(0);
+        let rate = current.saturating_sub(front_commands) as f64 / span.as_secs_f64();
+        self.latest_per_sec = rate;
+        self.peak_per_sec = self.peak_per_sec.max(rate);
+    }
+
+    /// 结束采样：补录最终样本；运行时间不足以形成最小窗口时，退回整段平均
+    /// （保证 `peak >= avg` 对短跑同样成立）。
+    fn finish(&mut self, elapsed: Duration, total_commands: u64) {
+        self.record(elapsed, total_commands);
+        if self.peak_per_sec == 0.0 && !elapsed.is_zero() {
+            self.peak_per_sec = total_commands as f64 / elapsed.as_secs_f64();
+        }
+    }
+
+    fn latest(&self) -> Option<f64> {
+        (self.latest_per_sec > 0.0).then_some(self.latest_per_sec)
+    }
 }
 
 /// 一个游玩房间。
@@ -82,6 +163,8 @@ pub struct BenchmarkHarness {
     ram_sum: u64,
     sample_count: u64,
     ramp_reached: Option<RampReached>,
+    /// 滑动窗口命令速率（峰值/瞬时）。
+    rate_meter: CommandRateMeter,
     aborted: bool,
     abort_reason: Option<String>,
     /// 最近一次 add_room 错误（暴露到 TUI 状态，便于诊断卡住原因）。
@@ -132,6 +215,7 @@ impl BenchmarkHarness {
             ram_sum: 0,
             sample_count: 0,
             ramp_reached: None,
+            rate_meter: CommandRateMeter::new(),
             aborted: false,
             abort_reason: None,
             last_error: None,
@@ -404,9 +488,21 @@ impl BenchmarkHarness {
         }
     }
 
+    /// 当前命令速率：优先最近一个滑动窗口，窗口尚未成形时退回累计平均。
     fn current_rate(&self) -> f64 {
-        let elapsed = self.started.elapsed().as_secs_f64().max(1.0);
-        self.total_commands as f64 / elapsed
+        self.rate_meter
+            .latest()
+            .unwrap_or_else(|| self.cumulative_rate())
+    }
+
+    /// 累计平均速率（总命令/总时长）；仅用于启动早期与最终 avg。
+    fn cumulative_rate(&self) -> f64 {
+        let elapsed = self.started.elapsed().as_secs_f64();
+        if elapsed <= 0.0 {
+            0.0
+        } else {
+            self.total_commands as f64 / elapsed
+        }
     }
 
     // ── 采样 / 状态 ──────────────────────────────────────────────
@@ -441,6 +537,8 @@ impl BenchmarkHarness {
             }
             self.pump_touches().await;
             self.recycle_rooms().await;
+            self.rate_meter
+                .record(started.elapsed(), self.total_commands);
 
             let elapsed = started.elapsed();
             let progress = match self.params.duration {
@@ -540,16 +638,23 @@ impl BenchmarkHarness {
         started: Instant,
         environment: crate::benchmark::environment::EnvironmentSnapshot,
     ) -> BenchmarkReport {
-        let duration_secs = started.elapsed().as_secs().max(1);
+        // avg 与 peak 使用同一 f64 时长，避免整数截断导致 peak < avg。
+        let elapsed = started.elapsed();
+        let elapsed_secs = elapsed.as_secs_f64();
+        self.rate_meter.finish(elapsed, self.total_commands);
         let mut report = BenchmarkReport::new(
             format!("Phira-mp+ benchmark ({})", self.params.mode.as_str()),
             environment,
             self.params.clone(),
         );
-        report.summary.duration_secs = duration_secs;
+        report.summary.duration_secs = elapsed.as_secs().max(1);
         report.summary.total_commands = self.total_commands;
-        report.summary.avg_commands_per_sec = self.total_commands as f64 / duration_secs as f64;
-        report.summary.peak_commands_per_sec = self.current_rate();
+        report.summary.avg_commands_per_sec = if elapsed_secs > 0.0 {
+            self.total_commands as f64 / elapsed_secs
+        } else {
+            0.0
+        };
+        report.summary.peak_commands_per_sec = self.rate_meter.peak_per_sec;
         report.peak_sessions = self.peak_sessions;
         report.avg_sessions = if self.sample_count == 0 {
             0.0
@@ -811,5 +916,79 @@ mod isolation_tests {
         assert!(first_state.rooms.read().await.is_empty());
         assert!(second_state.rooms.read().await.is_empty());
         assert_eq!(registry_keys(&production).await, before);
+    }
+}
+
+#[cfg(test)]
+mod rate_tests {
+    use super::{CommandRateMeter, TICK};
+    use std::time::Duration;
+
+    /// 复现旧实现的自相矛盾：ramp 前段高速、末段降压，旧 `current_rate()`
+    /// 返回整段累计平均（~167/s），会被当成"峰值"写进 README，出现
+    /// peak < avg。滑动窗口峰值应保留前段的真实最大速率。
+    #[test]
+    fn peak_tracks_window_max_not_final_cumulative_average() {
+        let mut meter = CommandRateMeter::new();
+        let mut total = 0u64;
+        let mut elapsed = Duration::ZERO;
+        for _ in 0..100 {
+            total += 100; // 1000 cmd/s
+            elapsed += TICK;
+            meter.record(elapsed, total);
+        }
+        for _ in 0..500 {
+            total += 1; // 10 cmd/s
+            elapsed += TICK;
+            meter.record(elapsed, total);
+        }
+        meter.finish(elapsed, total);
+
+        let avg = total as f64 / elapsed.as_secs_f64();
+        assert!(avg < 200.0, "fixture average should be low, got {avg}");
+        assert!(
+            meter.peak_per_sec > 900.0,
+            "window peak should retain the fast phase, got {}",
+            meter.peak_per_sec
+        );
+        assert!(
+            meter.peak_per_sec >= avg,
+            "peak {} must not fall below average {avg}",
+            meter.peak_per_sec
+        );
+    }
+
+    #[test]
+    fn constant_rate_reports_peak_equal_to_average() {
+        let mut meter = CommandRateMeter::new();
+        let mut total = 0u64;
+        let mut elapsed = Duration::ZERO;
+        for _ in 0..50 {
+            total += 25; // 250 cmd/s
+            elapsed += TICK;
+            meter.record(elapsed, total);
+        }
+        meter.finish(elapsed, total);
+
+        let avg = total as f64 / elapsed.as_secs_f64();
+        assert!(
+            (meter.peak_per_sec - avg).abs() < 1e-6,
+            "peak {} != avg {avg}",
+            meter.peak_per_sec
+        );
+        assert!(meter.peak_per_sec >= avg);
+    }
+
+    #[test]
+    fn short_run_falls_back_to_average_instead_of_zero() {
+        let mut meter = CommandRateMeter::new();
+        meter.record(Duration::from_millis(200), 50);
+        assert!(meter.latest().is_none(), "no window before RATE_MIN_SPAN");
+        meter.finish(Duration::from_millis(200), 50);
+        assert!(
+            (meter.peak_per_sec - 250.0).abs() < 1e-6,
+            "short run peak should be total/elapsed, got {}",
+            meter.peak_per_sec
+        );
     }
 }
