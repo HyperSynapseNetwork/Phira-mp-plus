@@ -96,6 +96,15 @@ jobs:
           for field in ("avg_commands_per_sec", "peak_commands_per_sec", "duration_secs"):
               if field not in summary:
                   raise SystemExit(f"benchmark summary missing field: {field}")
+          if summary["peak_commands_per_sec"] + 1e-9 < summary["avg_commands_per_sec"]:
+              raise SystemExit(
+                  "benchmark peak_commands_per_sec "
+                  f"({summary['peak_commands_per_sec']}) < avg "
+                  f"({summary['avg_commands_per_sec']})"
+              )
+          rust_version = str(report["environment"].get("rust_version", "")).strip()
+          if not rust_version or rust_version == "unknown":
+              raise SystemExit("benchmark environment.rust_version is unknown")
           print(
               "benchmark JSON ok: "
               f"{report['peak_sessions']} sessions, "

@@ -224,7 +224,13 @@ wasm_runtime:
 
 自动更新默认关闭，需显式开启。开启后服务器启动时与每隔 `check_interval_secs`
 检查 GitHub 最新 Release；检测到新版本且无在线玩家超过 `min_idle_minutes` 时，
-自动下载匹配当前平台的资产、替换自身可执行文件并尝试重启。
+自动下载匹配当前平台的资产、校验后替换自身可执行文件。
+
+自动更新只在**自管进程**（直接运行、无 systemd/容器包装）下可用：替换二进制后
+进程走完优雅停机并以退出码 10 退出，**不会 spawn 新进程**，需要操作者或自管
+supervisor 重新拉起。容器、systemd 托管（`INVOCATION_ID`/`JOURNAL_STREAM`）与
+只读目录会被直接拒绝（返回“不支持自替换”，不改动二进制）；这些部署请通过镜像
+重建或包管理器升级。默认 `install.sh` 系统安装即 systemd 形态。
 
 Release 必须同时发布 `SHA256SUMS`（或 `SHA256SUMS.txt`），且包含所选二进制的精确文件名与 SHA-256。下载使用 `data/update/<asset>.part` 持久临时文件、HTTP Range 续传与最多三次退避重试；校验失败会删除临时文件，不会进入替换阶段。
 
@@ -249,10 +255,9 @@ auto_update:
   `linux-musl`，aarch64 用 `linux-arm64-musl`，纯静态、无 glibc 依赖、兼容
   任意 Linux 版本），Release 不再发布 glibc 构建；全部未命中返回明确错误、
   不下载错误资产。下载内容校验非空。
-- 替换可执行文件后以相同参数 spawn 新进程接管，随后当前进程退出以释放监听
-  端口（直接运行由新进程接管；systemd `Restart=on-failure` / Docker
-  `restart: unless-stopped` 由服务管理器重启，二进制已替换）。新进程启动时若
-  端口尚未释放，listener 绑定处提供约 3 秒重试窗口。
+- 替换可执行文件后当前进程退出（退出码 10），由操作者或自管 supervisor
+  重新启动；进程不会 spawn 新进程，systemd/Docker 形态在替换前即被拒绝。
+  重启后若端口尚未释放，listener 绑定处提供约 3 秒重试窗口。
 - 更新流程在替换二进制后向 `data/update/updated-version` 写入目标版本号；
   下次启动时若与当前版本一致，会输出一次"更新完成：已更新到 vX"提示并清除
   标记（不一致则告警并清除，不重复提示）。

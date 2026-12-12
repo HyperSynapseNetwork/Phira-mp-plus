@@ -720,8 +720,10 @@ async fn main() -> Result<()> {
     force_exit.abort();
 
     // An auto-update replaced the binary and asked for a restart: use the
-    // documented non-zero code so systemd (`Restart=on-failure`) and Docker
-    // restart into the new binary. Sessions/WAL were drained above; if the
+    // documented non-zero code so the operator (or a custom supervisor) can
+    // tell an update restart from a clean stop and start the new binary.
+    // No process is spawned here; systemd/container deployments are refused
+    // before the replacement happens. Sessions/WAL were drained above; if the
     // shutdown was not durable, fall through to the persistence error path so
     // a data-loss exit is never disguised as a clean update restart.
     let shutdown_ok = shutdown.is_clean();

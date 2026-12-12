@@ -8,23 +8,37 @@
 //!
 //! ```ignore
 //! phira_plugin_sdk::wit_bindgen!("phira-plugin-v3");
+//! export!(MyPlugin);
 //!
 //! struct MyPlugin;
-//! impl PhiraPluginV3 for MyPlugin {
-//!     fn init(&mut self) -> Result<(), String> { Ok(()) }
-//!     fn get_info(&mut self) -> PluginInfo { unimplemented!() }
-//!     fn cleanup(&mut self) {}
-//!     fn on_event(&mut self, _event: PluginEvent) -> Result<bool, String> { Ok(false) }
-//!     fn on_api(&mut self, _method: String, _args: Vec<JsonValue>) -> ApiResult {
+//!
+//! // `Guest` and `export!` are emitted by `wit_bindgen!`; implement `Guest`.
+//! impl Guest for MyPlugin {
+//!     fn init() -> Result<(), String> { Ok(()) }
+//!     fn get_info() -> PluginInfo {
+//!         PluginInfo {
+//!             name: "my-plugin".to_string(),
+//!             version: "0.1.0".to_string(),
+//!             author: "your-name".to_string(),
+//!             description: "My plugin".to_string(),
+//!         }
+//!     }
+//!     fn cleanup() {}
+//!     fn on_event(_event: PluginEvent) -> Result<bool, String> { Ok(false) }
+//!     fn on_api(_method: String, _args: Vec<JsonValue>) -> ApiResult {
 //!         ApiResult::Ok(JsonValue::Null)
 //!     }
 //! }
 //! ```
 //!
+//! The snippet is documentation-only (`ignore`): a real crate also needs the
+//! generated JSON helpers. See `phira-mp-plus-server/tests/test-plugin/` for a
+//! compilable reference implementation.
+//!
 //! Requires `wit-bindgen` in Cargo.toml:
 //! ```toml
 //! [dependencies]
-//! wit-bindgen = "0.58"
+//! wit-bindgen = "0.57"
 //! ```
 
 /// Generate WIT bindings for a plugin.

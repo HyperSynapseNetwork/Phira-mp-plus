@@ -33,9 +33,6 @@ crate-type = ["cdylib"]
 phira-plugin-sdk = { path = "../phira-plugin-sdk" }
 serde_json = "1.0"
 wit-bindgen = "0.57"
-
-[features]
-default = ["wit-bindgen"]
 ```
 
 ### 下载 SDK
@@ -50,6 +47,8 @@ tar xzf phira-plugin-sdk.tar.gz
 
 ```rust
 // src/lib.rs
+// `wit_bindgen!` 生成 `Guest` trait、`export!` 宏与 `phira::plugin` 模块；
+// 插件实现 `Guest`，再用 `export!` 导出。
 phira_plugin_sdk::wit_bindgen!("phira-plugin-v3");
 export!(MyPlugin);
 
@@ -87,6 +86,10 @@ impl Guest for MyPlugin {
     }
 }
 ```
+
+> 该示例省略了 `json_value_to_wit` / `wit_json_to_serde` 等 JSON 转换辅助函数；
+> 可直接编译的完整实现（含 helper）见
+> `phira-mp-plus-server/tests/test-plugin/src/lib.rs`。
 
 ### 构建
 

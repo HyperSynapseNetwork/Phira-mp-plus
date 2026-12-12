@@ -8,7 +8,9 @@
 //!
 //! 资产选择优先 `linux-musl`（纯静态、无 glibc 依赖，兼容旧版 Linux）；
 //! 替换二进制后置 `restart_requested`，由 main 的统一优雅停机管线 drain
-//! 完会话/WAL 再以 `RESTART_EXIT_CODE` 退出，交给 systemd/Docker 重启。
+//! 完会话/WAL 再以 `RESTART_EXIT_CODE` 退出。进程不会 spawn 新进程：自管
+//! 进程需由操作者或自管 supervisor 重新拉起；容器、systemd 与只读目录在
+//! 替换前即被拒绝（见 `self_replace_blocked_reason`）。
 
 use anyhow::{anyhow, bail, Result};
 use serde::Deserialize;
@@ -24,9 +26,10 @@ use crate::server::PlusServerState;
 /// 已成功应用过的 Release tag（进程级），避免同一版本反复下载替换。
 static LAST_APPLIED_TAG: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
 
-/// 更新替换成功后当前进程的退出码。非零以触发 systemd `Restart=on-failure`
-/// 重启（二进制已替换，重启即运行新版本）；Docker `restart: unless-stopped`
-/// 无视退出码都会重启容器。优雅停机完成后由 main 使用。
+/// 更新替换成功后当前进程的退出码。非零用于区分"更新重启"与正常停机：
+/// 进程已走完优雅停机，但没有服务管理器接管，需外部按此退出码重新拉起
+/// （systemd/容器部署在替换前已被拒绝，不会走到这里）。优雅停机完成后由
+/// main 使用。
 pub const RESTART_EXIT_CODE: i32 = 10;
 
 /// 更新完成标记文件：替换二进制后写入目标版本号；新进程启动时据此输出
@@ -600,7 +603,8 @@ fn replace_executable(tmp_path: &str, target: &std::path::Path) -> Result<()> {
 ///   （min_idle_minutes），不满足只返回原因、不预约；满足则立即执行。
 /// - `force=true` 跳过全部检查（预约执行器/`update force` 使用）。
 /// - 下载匹配平台的资产 → 写到 `data/update/` → 替换当前可执行文件 →
-///   置 `restart_requested`，由统一优雅停机管线 drain 后退出，交给服务管理器重启。
+///   置 `restart_requested`，由统一优雅停机管线 drain 后退出；不 spawn 新进程，
+///   需操作者或自管 supervisor 重新启动。容器/systemd/只读部署在替换前返回原因。
 pub async fn apply(state: &Arc<PlusServerState>, force: bool) -> Result<String> {
     // Single-flight: a scheduled runner, a CLI command and a plugin call can
     // all trigger an update; only one may download/replace at a time.
@@ -708,7 +712,9 @@ pub async fn apply(state: &Arc<PlusServerState>, force: bool) -> Result<String> 
     // Hand off to the shared graceful-shutdown pipeline instead of spawning a
     // second process while the old one still owns the listener. The caller
     // returns, main drains sessions/WAL, then exits with RESTART_EXIT_CODE so
-    // systemd/Docker restarts the already-replaced binary.
+    // the operator (or a custom supervisor) can start the replaced binary.
+    // systemd/container deployments never reach this point: they are refused
+    // by `self_replace_blocked_reason` before any file is replaced.
     RESTART_REQUESTED.store(true, std::sync::atomic::Ordering::SeqCst);
     state
         .shutting_down

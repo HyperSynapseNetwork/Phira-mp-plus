@@ -36,4 +36,7 @@ Out of scope:
   operator opts in.
 - Back up PostgreSQL and the `data/` directory before upgrades. Auto-update
   refuses to downgrade and refuses in-place replacement inside containers,
-  systemd-managed or read-only deployments.
+  systemd-managed or read-only deployments. Where it is allowed (self-managed
+  foreground process), it replaces the binary and exits with code 10; nothing
+  restarts the service, so the operator or a custom supervisor must start it
+  again.
