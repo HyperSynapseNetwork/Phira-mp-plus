@@ -611,5 +611,44 @@ mod tests {
         assert!(!recoverable_degradations()
             .iter()
             .any(|name| name == SERVER_INSTANCE_HEARTBEAT_TASK));
+
+        // Negative control: a permanent critical failure (a dead critical
+        // task) is not cleared by a later heartbeat success. Only the
+        // recoverable heartbeat signal may clear.
+        handle_heartbeat_result(&mut tracker, Err("postgres unavailable".to_string()));
+        handle_heartbeat_result(&mut tracker, Err("postgres unavailable".to_string()));
+        handle_heartbeat_result(&mut tracker, Err("postgres unavailable".to_string()));
+        assert!(tracker.is_degraded());
+        assert!(recoverable_degradations()
+            .iter()
+            .any(|name| name == SERVER_INSTANCE_HEARTBEAT_TASK));
+
+        crate::supervisor_actor::report_critical_failure(
+            "test-permanent-critical",
+            "unit-test failure",
+        )
+        .await;
+        for _ in 0..100 {
+            if crate::supervisor_actor::critical_failure_count() > 0 {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        assert!(
+            is_degraded(),
+            "the permanent critical failure must be observable"
+        );
+
+        handle_heartbeat_result(&mut tracker, Ok(()));
+        assert!(
+            !recoverable_degradations()
+                .iter()
+                .any(|name| name == SERVER_INSTANCE_HEARTBEAT_TASK),
+            "the heartbeat recovery must still clear its own degradation"
+        );
+        assert!(
+            is_degraded(),
+            "a heartbeat success must not clear a permanent critical failure"
+        );
     }
 }
