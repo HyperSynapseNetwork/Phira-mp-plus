@@ -1162,8 +1162,9 @@ print_next_steps() {
       say "next: PATH is updated for later CI steps via \$GITHUB_PATH"
     fi
     if [ -n "$PATH_RC" ] && [ "$PATH_RC_UPDATED" -eq 1 ]; then
-      case ${SHELL:-} in
-        */fish) say "next: source ${PATH_RC} (or open a new terminal)" ;;
+      next_shell=${SHELL:-}
+      case ${next_shell##*/} in
+        fish) say "next: source ${PATH_RC} (or open a new terminal)" ;;
         *) say "next: . \"${PATH_RC}\" (or open a new terminal)" ;;
       esac
     fi
