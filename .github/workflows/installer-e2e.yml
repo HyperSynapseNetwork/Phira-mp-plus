@@ -19,9 +19,9 @@ on:
   workflow_dispatch:
     inputs:
       release_version:
-        description: 'Release tag to install (for example v1.0.114)'
+        description: 'Release tag to install (default: latest)'
         required: false
-        default: 'v1.0.114'
+        default: 'latest'
         type: string
   schedule:
     # Weekly drift check: install.sh on main changes without a PR.
@@ -44,7 +44,7 @@ jobs:
     permissions:
       contents: read
     env:
-      RELEASE_VERSION: ${{ inputs.release_version || 'v1.0.114' }}
+      RELEASE_VERSION: ${{ inputs.release_version || 'latest' }}
     steps:
       - name: Check disk space
         shell: bash
@@ -57,6 +57,15 @@ jobs:
             exit 1
           fi
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: Resolve release version
+        if: env.RELEASE_VERSION == 'latest'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          tag=$(gh release view --repo "$GITHUB_REPOSITORY" --json tagName -q .tagName)
+          echo "RELEASE_VERSION=$tag" >> "$GITHUB_ENV"
       - name: Install PostgreSQL and curl
         shell: bash
         run: |
@@ -158,7 +167,7 @@ jobs:
     permissions:
       contents: read
     env:
-      RELEASE_VERSION: ${{ inputs.release_version || 'v1.0.114' }}
+      RELEASE_VERSION: ${{ inputs.release_version || 'latest' }}
     steps:
       - name: Check disk space
         shell: bash
@@ -171,6 +180,15 @@ jobs:
             exit 1
           fi
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: Resolve release version
+        if: env.RELEASE_VERSION == 'latest'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          tag=$(gh release view --repo "$GITHUB_REPOSITORY" --json tagName -q .tagName)
+          echo "RELEASE_VERSION=$tag" >> "$GITHUB_ENV"
       - name: Install PostgreSQL and curl
         shell: bash
         run: |
