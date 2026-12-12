@@ -113,12 +113,17 @@ impl CommandRateMeter {
         self.peak_per_sec = self.peak_per_sec.max(rate);
     }
 
-    /// 结束采样：补录最终样本；运行时间不足以形成最小窗口时，退回整段平均
-    /// （保证 `peak >= avg` 对短跑同样成立）。
+    /// 结束采样：补录最终样本，并把整段平均也作为一个候选窗口。
+    ///
+    /// 滚动窗口会裁掉早于窗口起点的样本；如果启动瞬间有一小段命令，之后长
+    /// 时间低负载，窗口峰值可能略低于整段平均。整段本身就是合法窗口，取
+    /// `max(窗口峰值, 整段平均)` 才能保证 `peak >= avg`；长跑时 avg 远低于
+    /// 窗口峰值，不影响结果。
     fn finish(&mut self, elapsed: Duration, total_commands: u64) {
         self.record(elapsed, total_commands);
-        if self.peak_per_sec == 0.0 && !elapsed.is_zero() {
-            self.peak_per_sec = total_commands as f64 / elapsed.as_secs_f64();
+        if !elapsed.is_zero() {
+            let average = total_commands as f64 / elapsed.as_secs_f64();
+            self.peak_per_sec = self.peak_per_sec.max(average);
         }
     }
 
@@ -988,6 +993,26 @@ mod rate_tests {
         assert!(
             (meter.peak_per_sec - 250.0).abs() < 1e-6,
             "short run peak should be total/elapsed, got {}",
+            meter.peak_per_sec
+        );
+    }
+
+    /// 1s smoke 跑出的真实形状：启动瞬间有少量命令，随后低负载，末尾一批
+    /// 命令。裁剪会丢掉 `(0,0)` 样本，窗口峰值（~80.9/s）略低于整段平均
+    /// （~81.3/s）。`finish` 必须把整段平均纳入候选，保证 peak >= avg。
+    #[test]
+    fn startup_burst_does_not_leave_peak_below_average() {
+        let mut meter = CommandRateMeter::new();
+        meter.record(Duration::from_millis(19), 2);
+        meter.record(Duration::from_millis(950), 2);
+        meter.record(Duration::from_millis(1057), 86);
+        let elapsed = Duration::from_micros(1_057_720);
+        meter.finish(elapsed, 86);
+
+        let average = 86.0 / elapsed.as_secs_f64();
+        assert!(
+            meter.peak_per_sec >= average,
+            "peak {} must not be below average {average}",
             meter.peak_per_sec
         );
     }
