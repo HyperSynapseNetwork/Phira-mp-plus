@@ -15,20 +15,30 @@ sudo sh install.sh
 
 默认 `install` 未指定 `--db-url`/`--db-url-file` 时会自动准备本机 PostgreSQL：识别 `apt-get`/`dnf`/`yum`/`apk`，安装缺失的 `curl`、`ca-certificates` 与 PostgreSQL，启动数据库，创建角色 `pmp` 和数据库 `phira_mp_plus`，并把随机密码写入 `/etc/phira-mp-plus/database_url`（`0600`）。使用外部数据库传 `--db-url`/`--db-url-file`；完全跳过自动依赖传 `--no-deps`（此时必须自备数据库）。`--dry-run` 只打印将执行的包与建库动作，不改系统。
 
+用户级安装（无需 root，不创建 systemd，也不会安装依赖或 PostgreSQL）：
+
+```sh
+sh install.sh --user --db-url 'postgres://user:password@host:5432/phira_mp_plus'
+```
+
+默认目录：`PREFIX=~/.local`（二进制在 `~/.local/bin`）、`ETC_DIR=~/.config/phira-mp-plus`、`DATA_DIR=~/.local/share/phira-mp-plus`、`LOG_DIR=~/.local/state/phira-mp-plus/log`、`BACKUP_DIR=~/.local/state/phira-mp-plus/backups`；可用 `--prefix`/`--etc-dir`/`--data-dir`/`--log-dir`/`--backup-dir` 覆盖。未提供 `--db-url`/`--db-url-file` 时退出 `5`。安装会把 `$PREFIX/bin` 幂等写入当前 shell 的 rc（bash/zsh/fish/sh/ash，带 `# phira-mp-plus` 标记），`--no-modify-path` 关闭；GitHub Actions 写入 `$GITHUB_PATH`。`install`/`upgrade`/`rollback`/`uninstall`/`doctor` 均支持 `--user`；升级保留 `.bak`，卸载默认保留 data/config。
+
 | 命令 | 说明 |
 |---|---|
-| `install`（默认） | 安装二进制与 `pmp-admin`、生成配置/systemd、健康检查 |
-| `upgrade` | 校验新版本、备份并重启；健康失败自动回滚（不可逆迁移时退出 9） |
-| `rollback` | 恢复 `.bak` 二进制并重启 |
-| `uninstall` | 停止并移除服务；默认保留 data/config/log |
+| `install`（默认） | 安装二进制与 `pmp-admin`、生成配置/systemd、健康检查（`--user` 时无 systemd/健康门禁） |
+| `upgrade` | 校验新版本、备份并重启；健康失败自动回滚（不可逆迁移时退出 9；`--user` 仅替换二进制并保留 `.bak`） |
+| `rollback` | 恢复 `.bak` 二进制并重启（`--user` 仅替换二进制） |
+| `uninstall` | 停止并移除服务；默认保留 data/config/log（`--user` 不修改 shell rc） |
 | `doctor` | 检查环境、配置、服务与数据库 |
 | `version` | 打印已安装版本 |
 
-常用选项：`--version vX.Y.Z`、`--db-url` / `--db-url-file`、`--no-deps`、`--prefix`、`--data-dir`、`--log-dir`、`--backup-dir`、`--no-service`、`--print-config`、`--non-interactive --json`、`--dry-run`、`--local-admin PATH`；完整列表见 `./install.sh --help`。
+常用选项：`--version vX.Y.Z`、`--db-url` / `--db-url-file`、`--no-deps`、`--user`、`--no-modify-path`、`--prefix`、`--data-dir`、`--log-dir`、`--backup-dir`、`--no-service`、`--print-config`、`--non-interactive --json`、`--dry-run`、`--local-admin PATH`；完整列表见 `./install.sh --help`。
 
-退出码：`0` 成功；`2` 用法；`3` 环境不支持；`4` 下载/校验失败；`5` 数据库/依赖；`6` 配置；`7` 服务；`8` 健康失败；`9` 不可逆迁移后拒绝自动回滚。仅支持 Linux x86_64/aarch64。
+退出码：`0` 成功；`2` 用法；`3` 环境不支持；`4` 下载/校验失败；`5` 数据库/依赖；`6` 配置；`7` 服务；`8` 健康失败；`9` 不可逆迁移后拒绝自动回滚。仅支持 Linux x86_64/aarch64，不支持 macOS/Windows 服务端。
 
-升级前保存二进制 `.bak`、`VERSION.bak`、配置副本与 DB schema 快照；下载受限时可设置 `HTTPS_PROXY`，或用 `--version vX.Y.Z` / `--local-binary PATH` 跳过在线查询。
+升级前保存二进制 `.bak`、`VERSION.bak`、配置副本与 DB schema 快照；下载受限时可设置 `HTTPS_PROXY`，或用 `--version vX.Y.Z` / `--local-binary PATH` 跳过在线查询。下载默认走 GitHub Releases；可用 `PMP_BASE_URL=https://mirror.example/pmp`（或 `--base-url`）指向镜像/代理，必须为 `https://`，尾随 `/` 会归一化，镜像需提供相同 release 目录结构（建议同时指定 `--version`）。TTY 且非 `--json` 时显示下载进度条，否则保持安静；磁盘写满（curl 23）会给出明确提示。
+
+发布产物为静态 musl；x86_64 为通用 baseline（不要求 AVX2），安装前会检查 `/proc/cpuinfo` 的 `sse4_2`/`popcnt`，缺失时仅告警、不中止安装。
 
 ---
 

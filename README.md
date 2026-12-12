@@ -78,6 +78,16 @@ sudo sh install.sh
 
 脚本会自动安装缺失的 `curl`、`ca-certificates` 与本机 PostgreSQL，创建 `pmp` 角色和 `phira_mp_plus` 数据库（随机密码写入 `/etc/phira-mp-plus/database_url`，`0600`）。使用外部数据库传 `--db-url`/`--db-url-file`，跳过自动依赖传 `--no-deps`。
 
+用户级安装（无需 root，不创建 systemd，需自备 PostgreSQL）：
+
+```sh
+sh install.sh --user --db-url 'postgres://user:password@host:5432/phira_mp_plus'
+```
+
+默认安装到 `~/.local/bin`，配置/数据/日志/备份位于 `~/.config/phira-mp-plus`、`~/.local/share/phira-mp-plus`、`~/.local/state/phira-mp-plus`；脚本会把该目录幂等写入当前 shell 的 rc（`--no-modify-path` 可关闭），GitHub Actions 写入 `$GITHUB_PATH`。
+
+发布二进制为静态 musl，x86_64 使用通用 baseline（不要求 AVX2）；仅支持 Linux x86_64/aarch64，不支持 macOS/Windows 服务端。下载受限可设 `HTTPS_PROXY`，或用 `PMP_BASE_URL=https://mirror.example/pmp` 指向镜像（必须 https，配合 `--version vX.Y.Z`）。
+
 升级、回滚、卸载与完整选项见[部署文档](docs/deployment.md)。
 
 ## 其他部署方式
