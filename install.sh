@@ -653,21 +653,21 @@ install_packages() {
   say "installing packages via ${dep_manager}: $*"
   case $dep_manager in
     apt-get)
-      DEBIAN_FRONTEND=noninteractive apt-get update ||
+      DEBIAN_FRONTEND=noninteractive apt-get update >&2 ||
         fail 5 "apt-get update failed; run it manually and retry"
-      DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends "$@" ||
+      DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends "$@" >&2 ||
         fail 5 "package installation failed; run manually: apt-get install -y $*"
       ;;
     dnf)
-      dnf install -y "$@" ||
+      dnf install -y "$@" >&2 ||
         fail 5 "package installation failed; run manually: dnf install -y $*"
       ;;
     yum)
-      yum install -y "$@" ||
+      yum install -y "$@" >&2 ||
         fail 5 "package installation failed; run manually: yum install -y $*"
       ;;
     apk)
-      apk add --no-cache "$@" ||
+      apk add --no-cache "$@" >&2 ||
         fail 5 "package installation failed; run manually: apk add --no-cache $*"
       ;;
     *)
@@ -715,15 +715,15 @@ ensure_postgres_package() {
 
 start_postgres_service() {
   if command -v systemctl >/dev/null 2>&1; then
-    systemctl enable --now postgresql ||
+    systemctl enable --now postgresql >&2 ||
       fail 5 "failed to start PostgreSQL; run manually: sudo systemctl enable --now postgresql"
     say "enabled and started postgresql.service"
     return 0
   fi
   if command -v rc-service >/dev/null 2>&1; then
-    rc-update add postgresql default >/dev/null 2>&1 ||
+    rc-update add postgresql default >&2 ||
       fail 5 "failed to enable PostgreSQL; run manually: sudo rc-update add postgresql default"
-    rc-service postgresql start ||
+    rc-service postgresql start >&2 ||
       fail 5 "failed to start PostgreSQL; run manually: sudo rc-service postgresql start"
     say "enabled and started Alpine postgresql service"
     return 0
@@ -827,9 +827,11 @@ ensure_local_database() {
   fi
 
   if [ -n "$dep_existing_url" ]; then
-    dep_password=$(db_url_password "$dep_existing_url") ||
-      fail 5 "cannot read the pmp password from ${dep_db_file}; pass --db-url/--db-url-file explicitly"
     dep_url=$dep_existing_url
+    if [ "$dep_role_exists" -eq 0 ]; then
+      dep_password=$(db_url_password "$dep_existing_url") ||
+        fail 5 "cannot read the pmp password from ${dep_db_file}; pass --db-url/--db-url-file explicitly"
+    fi
   else
     dep_password=$(generate_db_password)
     dep_url="postgres://pmp:${dep_password}@127.0.0.1:5432/phira_mp_plus"
@@ -866,7 +868,7 @@ provision_local_postgres() {
   dep_manager=${PG_PKG_MANAGER:-$(detect_pkg_manager || true)}
   if { [ "$dep_manager" = "dnf" ] || [ "$dep_manager" = "yum" ]; } &&
     command -v postgresql-setup >/dev/null 2>&1 && ! pg_data_initialized; then
-    postgresql-setup --initdb ||
+    postgresql-setup --initdb >&2 ||
       fail 5 "postgresql-setup --initdb failed; run manually: sudo postgresql-setup --initdb"
     say "initialized the PostgreSQL data directory"
   fi
@@ -1649,6 +1651,15 @@ EOF
   [ "$(cat "$sim/etc/database_url")" = "$sim_url" ] || fail 1 "reused database URL changed"
   [ "$(grep -c 'CREATE ROLE pmp' "$sim_state/created")" = "1" ] ||
     fail 1 "existing role was recreated"
+
+  # A readable URL is reused as-is when the role already exists even if its
+  # password needs URL escaping (no password parsing is required).
+  escaped_url='postgres://pmp:p%40ss@127.0.0.1:5432/phira_mp_plus'
+  printf '%s\n' "$escaped_url" >"$sim/etc/database_url"
+  chmod 0600 "$sim/etc/database_url"
+  rm -f "$sim/etc/server_config.yml"
+  run_sim_in "$sim" "$sim_state" >/dev/null 2>&1 || fail 1 "escaped URL reuse failed"
+  [ "$(cat "$sim/etc/database_url")" = "$escaped_url" ] || fail 1 "escaped database URL was not reused"
 
   # An existing role without a readable password file must fail closed (5).
   rm -f "$sim/etc/server_config.yml" "$sim/etc/database_url"
