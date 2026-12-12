@@ -1,8 +1,18 @@
 # Changelog
 
-## 1.0.112
+## 1.0.113
 
 ### Added
+
+- `install.sh` now auto-installs missing runtime dependencies and a local
+  PostgreSQL, creates the `pmp` role/database, and stores the generated URL
+  in `database_url` (0600).
+- `install.sh --user` installs to `~/.local` without root, writes PATH for the
+  current shell (disable with `--no-modify-path`), and skips systemd/PostgreSQL
+  provisioning; pass `--db-url`/`--db-url-file`.
+- `PMP_BASE_URL` overrides the release download base; downloads show progress
+  on a TTY and use `TMPDIR`; x86_64 CPU feature hints are printed.
+- `Bump Version` can dispatch the Release workflow directly (`actions: write`).
 
 - Release pipeline: `Bump Version` accepts optional multi-line release notes,
   writes them into the annotated tag, and `Release` uses them as the GitHub
