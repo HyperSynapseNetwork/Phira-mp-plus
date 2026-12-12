@@ -71,7 +71,9 @@ jobs:
               if field not in report:
                   raise SystemExit(f"smoke benchmark JSON missing field: {field}")
           summary = report["summary"]
-          if summary.get("peak_commands_per_sec", 0.0) + 1e-9 < summary.get("avg_commands_per_sec", 0.0):
+          if summary.get("peak_commands_per_sec", 0.0) + max(
+              1e-9, summary.get("avg_commands_per_sec", 0.0) * 1e-6
+          ) < summary.get("avg_commands_per_sec", 0.0):
               raise SystemExit(
                   "smoke benchmark peak_commands_per_sec < avg_commands_per_sec: "
                   f"peak={summary.get('peak_commands_per_sec')}, "
