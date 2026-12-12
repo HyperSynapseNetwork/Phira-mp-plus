@@ -19,6 +19,50 @@ use super::state::{
     PlusServer, PlusServerState, CONNECTION_LIMITER_CLEANUP_SECS, ROOM_METADATA_REFRESH_CONCURRENCY,
 };
 
+/// Supervisor name of the server-instance heartbeat task and its degradation
+/// key. A missing/blank heartbeat weakens crash-recovery playtime accounting,
+/// but it is a recoverable dependency failure rather than a dead task.
+const SERVER_INSTANCE_HEARTBEAT_TASK: &str = "server-instance-heartbeat";
+
+/// Apply one heartbeat result to the recoverable-failure tracker.
+///
+/// The degradation is reported once when the consecutive-failure threshold is
+/// crossed, and cleared on the first subsequent success. Clearing (rather than
+/// latching a global counter) is what lets `/health/ready` recover after a
+/// transient PostgreSQL outage or an instance row that was re-registered.
+fn handle_heartbeat_result(
+    tracker: &mut crate::supervisor_actor::RecoverableFailureTracker,
+    result: Result<(), String>,
+) {
+    match result {
+        Ok(()) => {
+            if tracker.record_success() {
+                crate::supervisor_actor::clear_recoverable_degraded(SERVER_INSTANCE_HEARTBEAT_TASK);
+                tracing::info!(
+                    "server instance heartbeat recovered; readiness is no longer degraded"
+                );
+            }
+        }
+        Err(error) => match tracker.record_failure() {
+            Some(failures) => {
+                crate::supervisor_actor::mark_recoverable_degraded(
+                    SERVER_INSTANCE_HEARTBEAT_TASK,
+                    format!(
+                        "server instance heartbeat failed {failures} times consecutively: {error}"
+                    ),
+                );
+            }
+            None => {
+                tracing::warn!(
+                    error = %error,
+                    consecutive_failures = tracker.consecutive_failures(),
+                    "server instance heartbeat failed"
+                );
+            }
+        },
+    }
+}
+
 impl PlusServer {
     /// 创建新的 Phira-mp+ 服务器
     pub async fn new(config: PlusConfig) -> Result<Self> {
@@ -93,37 +137,21 @@ impl PlusServer {
                 })?;
             // Heartbeat: keep last_alive_at fresh so a crash is not counted
             // as playtime beyond the last heartbeat.  After several consecutive
-            // failures report degraded — the crash-recovery playtime accuracy
-            // depends on this row staying fresh.
+            // failures report a *recoverable* degradation — the
+            // crash-recovery playtime accuracy depends on this row staying
+            // fresh, but a later successful heartbeat must clear the signal so
+            // readiness returns without a process restart.
             let hb_db = db_manager.clone();
             let hb_id = instance_id.to_string();
-            crate::supervisor_actor::spawn_named("server-instance-heartbeat", async move {
+            crate::supervisor_actor::spawn_named(SERVER_INSTANCE_HEARTBEAT_TASK, async move {
                 let mut interval = tokio::time::interval(std::time::Duration::from_secs(30));
                 interval.tick().await; // skip first immediate tick
-                let mut consecutive_failures: u32 = 0;
+                let mut tracker = crate::supervisor_actor::RecoverableFailureTracker::new();
                 loop {
                     interval.tick().await;
                     let now = crate::db::now_ms();
-                    match hb_db.heartbeat_server_instance(&hb_id, now).await {
-                        Ok(()) => {
-                            consecutive_failures = 0;
-                        }
-                        Err(e) => {
-                            consecutive_failures += 1;
-                            if consecutive_failures >= 3 {
-                                crate::supervisor_actor::report_critical_failure(
-                                    "server-instance-heartbeat",
-                                    format!(
-                                        "server instance heartbeat failed {consecutive_failures} \
-                                         times consecutively: {e}"
-                                    ),
-                                )
-                                .await;
-                            } else {
-                                tracing::warn!(error = %e, "server instance heartbeat failed");
-                            }
-                        }
-                    }
+                    let result = hb_db.heartbeat_server_instance(&hb_id, now).await;
+                    handle_heartbeat_result(&mut tracker, result);
                 }
             });
         }
@@ -520,5 +548,107 @@ async fn bind_listener_with_retry(addr: std::net::SocketAddr) -> Result<TcpListe
             }
             Err(e) => return Err(e.into()),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{handle_heartbeat_result, SERVER_INSTANCE_HEARTBEAT_TASK};
+    use crate::supervisor_actor::{
+        clear_recoverable_degraded, is_degraded, recoverable_degradations,
+    };
+
+    /// P2-3 negative control: three consecutive heartbeat failures must make
+    /// the supervisor degraded, and one subsequent success must clear the
+    /// signal again. The previous implementation folded the threshold into the
+    /// permanent critical counter, so readiness stayed `not ready` until a
+    /// process restart even after PostgreSQL recovered.
+    #[tokio::test]
+    async fn heartbeat_failures_degrade_and_success_restores_readiness() {
+        // Reset the process-wide supervisor state for this test.
+        crate::supervisor_actor::init();
+        clear_recoverable_degraded(SERVER_INSTANCE_HEARTBEAT_TASK);
+        let mut tracker = crate::supervisor_actor::RecoverableFailureTracker::new();
+
+        handle_heartbeat_result(&mut tracker, Err("postgres unavailable".to_string()));
+        handle_heartbeat_result(&mut tracker, Err("postgres unavailable".to_string()));
+        assert!(!tracker.is_degraded());
+        assert!(!is_degraded(), "two failures stay below the threshold");
+        assert!(!recoverable_degradations()
+            .iter()
+            .any(|name| name == SERVER_INSTANCE_HEARTBEAT_TASK));
+
+        handle_heartbeat_result(&mut tracker, Err("postgres unavailable".to_string()));
+        assert!(tracker.is_degraded());
+        assert!(
+            is_degraded(),
+            "three consecutive heartbeat failures must block readiness"
+        );
+        assert!(recoverable_degradations()
+            .iter()
+            .any(|name| name == SERVER_INSTANCE_HEARTBEAT_TASK));
+
+        let health = crate::persistence::PersistenceWorker::noop().health();
+        let ready = crate::plugin_http::readiness_issues(is_degraded(), false, &health, Some(true));
+        assert!(
+            ready.iter().any(|issue| issue == "supervisor is degraded"),
+            "readiness must fail while the heartbeat is degraded: {ready:?}"
+        );
+
+        // The instance row was re-created/re-registered (or PostgreSQL came
+        // back): the first successful heartbeat must restore readiness.
+        handle_heartbeat_result(&mut tracker, Ok(()));
+        assert!(!tracker.is_degraded());
+        assert!(
+            !is_degraded(),
+            "a successful heartbeat must clear the degradation without a restart"
+        );
+        assert!(
+            crate::plugin_http::readiness_issues(is_degraded(), false, &health, Some(true))
+                .is_empty(),
+            "readiness must recover after a successful heartbeat"
+        );
+        assert!(!recoverable_degradations()
+            .iter()
+            .any(|name| name == SERVER_INSTANCE_HEARTBEAT_TASK));
+
+        // Negative control: a permanent critical failure (a dead critical
+        // task) is not cleared by a later heartbeat success. Only the
+        // recoverable heartbeat signal may clear.
+        handle_heartbeat_result(&mut tracker, Err("postgres unavailable".to_string()));
+        handle_heartbeat_result(&mut tracker, Err("postgres unavailable".to_string()));
+        handle_heartbeat_result(&mut tracker, Err("postgres unavailable".to_string()));
+        assert!(tracker.is_degraded());
+        assert!(recoverable_degradations()
+            .iter()
+            .any(|name| name == SERVER_INSTANCE_HEARTBEAT_TASK));
+
+        crate::supervisor_actor::report_critical_failure(
+            "test-permanent-critical",
+            "unit-test failure",
+        )
+        .await;
+        for _ in 0..100 {
+            if crate::supervisor_actor::critical_failure_count() > 0 {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        assert!(
+            is_degraded(),
+            "the permanent critical failure must be observable"
+        );
+
+        handle_heartbeat_result(&mut tracker, Ok(()));
+        assert!(
+            !recoverable_degradations()
+                .iter()
+                .any(|name| name == SERVER_INSTANCE_HEARTBEAT_TASK),
+            "the heartbeat recovery must still clear its own degradation"
+        );
+        assert!(
+            is_degraded(),
+            "a heartbeat success must not clear a permanent critical failure"
+        );
     }
 }

@@ -944,6 +944,55 @@ async fn heartbeat_reports_missing_instance_row_instead_of_silent_success() {
     database.destroy().await;
 }
 
+/// P2-3 recovery path: once the missing row is repaired (the instance is
+/// re-registered, e.g. by the recovery flow or an operator), the heartbeat
+/// succeeds again. The supervisor-side test proves that this first success
+/// clears the readiness degradation instead of latching it until restart.
+#[tokio::test]
+async fn heartbeat_recovers_after_instance_row_is_re_registered() {
+    let Some(database) = IsolatedPgDatabase::create("pmp_heartbeat_recover").await else {
+        return;
+    };
+    let manager = phira_mp_plus_server::db::DbManager::new(&database.url)
+        .await
+        .expect("migrate isolated heartbeat recovery database");
+    let instance_id = format!("hb-recover-{}", uuid::Uuid::new_v4());
+
+    manager
+        .register_server_instance(&instance_id, 1_000)
+        .await
+        .expect("register instance");
+    let phira_mp_plus_server::db::DbManager::Pg(pool) = &manager;
+    sqlx::query("DELETE FROM mp_server_instances WHERE instance_id = $1")
+        .bind(&instance_id)
+        .execute(pool)
+        .await
+        .expect("delete instance row");
+    manager
+        .heartbeat_server_instance(&instance_id, 2_000)
+        .await
+        .expect_err("heartbeat must fail while the row is missing");
+
+    manager
+        .register_server_instance(&instance_id, 3_000)
+        .await
+        .expect("re-register the instance row");
+    manager
+        .heartbeat_server_instance(&instance_id, 4_000)
+        .await
+        .expect("heartbeat must succeed after the row is re-registered");
+    assert_eq!(
+        manager
+            .server_instance_last_alive(&instance_id)
+            .await
+            .expect("read last alive"),
+        Some(4_000)
+    );
+
+    drop(manager);
+    database.destroy().await;
+}
+
 /// Startup registration is the anchor for crash-recovery playtime accounting.
 /// Losing it must be surfaced (fail-closed), not logged and ignored.
 #[tokio::test]

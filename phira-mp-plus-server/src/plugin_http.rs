@@ -609,7 +609,7 @@ async fn health_ready(Extension(state): Extension<Arc<HttpAppState>>) -> Respons
 ///
 /// `postgres_ready` is `None` when the probe was intentionally skipped (for
 /// example during shutdown); `Some(false)` adds a PostgreSQL issue.
-fn readiness_issues(
+pub(crate) fn readiness_issues(
     supervisor_degraded: bool,
     shutting_down: bool,
     persistence: &PersistenceHealth,
@@ -1377,6 +1377,20 @@ mod tests {
     #[test]
     fn readiness_accepts_healthy_dependencies() {
         assert!(readiness_issues(false, false, &ready_persistence(), Some(true)).is_empty());
+    }
+
+    /// P2-3: the readiness probe is a pure function of the degradation flag,
+    /// so clearing the recoverable heartbeat degradation (tested in
+    /// `server::init::tests`) restores a 200 response without any reset logic
+    /// hidden in the endpoint.
+    #[test]
+    fn readiness_tracks_supervisor_degradation_and_recovers() {
+        let health = ready_persistence();
+        assert_eq!(
+            readiness_issues(true, false, &health, Some(true)),
+            vec!["supervisor is degraded".to_string()]
+        );
+        assert!(readiness_issues(false, false, &health, Some(true)).is_empty());
     }
 
     #[test]
