@@ -5,7 +5,8 @@
 # Covers the installer acceptance matrix: environment detection, secure
 # download with checksum + provenance/signature verification, database checks,
 # config/service generation, health gating, version pinning, upgrade/rollback,
-# idempotent re-runs, safe uninstall, JSON/non-interactive mode and docs.
+# idempotent re-runs, safe uninstall, user-level (--user) install, JSON/
+# non-interactive mode and docs.
 set -eu
 
 REPO=${PMP_REPO:-HyperSynapseNetwork/Phira-mp-plus}
@@ -19,6 +20,14 @@ LOG_DIR=${PMP_LOG_DIR:-/var/log/phira-mp-plus}
 BACKUP_DIR=${PMP_BACKUP_DIR:-/var/lib/phira-mp-plus-backups}
 SERVICE_NAME=${PMP_SERVICE_NAME:-phira-mp-plus}
 SERVICE_USER=${PMP_USER:-pmp}
+# Path overrides given through the environment keep priority over the --user
+# defaults; explicit flags always win (applied after argument parsing).
+PREFIX_ENV=0 ETC_DIR_ENV=0 DATA_DIR_ENV=0 LOG_DIR_ENV=0 BACKUP_DIR_ENV=0
+[ -n "${PMP_PREFIX:-}" ] && PREFIX_ENV=1
+[ -n "${PMP_ETC_DIR:-}" ] && ETC_DIR_ENV=1
+[ -n "${PMP_DATA_DIR:-}" ] && DATA_DIR_ENV=1
+[ -n "${PMP_LOG_DIR:-}" ] && LOG_DIR_ENV=1
+[ -n "${PMP_BACKUP_DIR:-}" ] && BACKUP_DIR_ENV=1
 
 PORT=${PMP_GAME_PORT:-12346}
 HTTP_PORT=${PMP_HTTP_PORT:-12347}
@@ -35,7 +44,7 @@ AUTO_UPDATE=false
 
 COMMAND=""
 VERSION=""
-BASE_URL=$DEFAULT_BASE_URL
+BASE_URL=${PMP_BASE_URL:-$DEFAULT_BASE_URL}
 LOCAL_BINARY=""
 LOCAL_ADMIN=""
 PUBKEY=""
@@ -49,6 +58,8 @@ SKIP_HEALTH=0
 SKIP_DB_CHECK=0
 NO_SERVICE=0
 NO_DEPS=0
+USER_MODE=0
+NO_MODIFY_PATH=0
 BACKEND=""
 ALLOW_UNSIGNED=0
 ALLOW_DOWNGRADE=0
@@ -65,6 +76,15 @@ INSTALLED_VERSION=""
 NO_FINAL_JSON=0
 STAGED_ADMIN=""
 PG_PKG_MANAGER=""
+BIN_DIR=""
+PREFIX_SET=0
+ETC_DIR_SET=0
+DATA_DIR_SET=0
+LOG_DIR_SET=0
+BACKUP_DIR_SET=0
+PATH_RC=""
+PATH_RC_UPDATED=0
+GITHUB_PATH_UPDATED=0
 
 # ── output ──────────────────────────────────────────────────────────────
 json_escape() {
@@ -152,19 +172,23 @@ usage() {
 
 版本与来源:
   --version vX.Y.Z        精确版本；默认取 GitHub 最新 Release。
-  --base-url URL          Release 下载基址（默认官方 GitHub Releases）。
+  --base-url URL          Release 下载基址（默认官方 GitHub Releases；必须 https）。
+                          可用环境变量 PMP_BASE_URL 设置镜像/代理基址。
   --local-binary PATH     离线安装/升级（跳过下载）。
   --local-admin PATH      离线安装 pmp-admin（省略时尝试 local-binary 同目录）。
   --pubkey PATH           SHA256SUMS.sig（minisign）公钥。
   --allow-unsigned        无签名且无 provenance 时仍接受仅 checksum（默认拒绝）。
 
 路径与身份:
-  --prefix DIR            二进制与 VERSION 标记（默认 /opt/phira-mp-plus）。
-  --etc-dir DIR           server_config.yml（默认 /etc/phira-mp-plus）。
-  --data-dir DIR          data/WAL（默认 /var/lib/phira-mp-plus）。
-  --log-dir DIR           日志目录（默认 /var/log/phira-mp-plus）。
-  --backup-dir DIR        升级快照（默认 /var/lib/phira-mp-plus-backups）。
-  --user NAME             服务账号（默认 pmp，不存在时创建）。
+  --prefix DIR            二进制与 VERSION 标记（默认 /opt/phira-mp-plus；--user 时 ~/.local）。
+  --etc-dir DIR           server_config.yml（默认 /etc/phira-mp-plus；--user 时 ~/.config/phira-mp-plus）。
+  --data-dir DIR          data/WAL（默认 /var/lib/phira-mp-plus；--user 时 ~/.local/share/phira-mp-plus）。
+  --log-dir DIR           日志目录（默认 /var/log/phira-mp-plus；--user 时 ~/.local/state/phira-mp-plus/log）。
+  --backup-dir DIR        升级快照（默认 /var/lib/phira-mp-plus-backups；--user 时 ~/.local/state/phira-mp-plus/backups）。
+  --user                  用户级安装：无需 root、不创建 systemd、不自动安装依赖/PostgreSQL；
+                          二进制装入 DIR/bin，必须自备 --db-url/--db-url-file。
+  --user NAME             系统级安装时指定服务账号（默认 pmp，不存在时创建）。
+  --no-modify-path        --user 时不把 DIR/bin 写入 shell rc 与 $GITHUB_PATH。
   --service-name NAME     systemd unit 名称（默认 phira-mp-plus）。
   --no-service            不写/不启动 systemd（容器或测试环境）。
 
@@ -201,6 +225,12 @@ usage() {
 角色 pmp / 数据库 phira_mp_plus；随机密码写入
 $ETC_DIR/database_url（0600，默认 /etc/phira-mp-plus/database_url）。
 --no-deps 可完全关闭自动依赖；--dry-run 只打印计划。
+
+--user 模式不会执行上述自动依赖/建库步骤；缺少数据库 URL 时直接退出 5。
+安装完成后会把 $PREFIX/bin 写入当前 shell 的 rc（bash/zsh/fish/sh/ash，
+带 # phira-mp-plus 标记；GitHub Actions 写入 $GITHUB_PATH），并打印
+source/新终端提示。发布产物为静态 musl；x86_64 为通用 baseline（不要求 AVX2），
+仅支持 Linux x86_64/aarch64，不支持 macOS/Windows 服务端。
 
 退出码: 0 成功, 2 用法, 3 环境, 4 下载/校验, 5 数据库/依赖, 6 配置,
         7 服务, 8 健康检查, 9 前向迁移后拒绝回滚。
@@ -249,6 +279,69 @@ detect_init() {
     printf 'docker'
   else
     printf 'none'
+  fi
+}
+
+# Release base URL: empty means the official GitHub Releases endpoint.
+# Mirrors/proxies must use https and may carry a trailing slash.
+normalize_base_url() {
+  base_url_input=$1
+  if [ -z "$base_url_input" ]; then
+    printf '%s' "$DEFAULT_BASE_URL"
+    return 0
+  fi
+  case $base_url_input in
+    https://?*) ;;
+    *) fail 2 "invalid download base URL: $base_url_input (must start with https:// and include a host)" ;;
+  esac
+  while [ "${base_url_input%/}" != "$base_url_input" ]; do
+    base_url_input=${base_url_input%/}
+  done
+  case $base_url_input in
+    https://?*) ;;
+    *) fail 2 "invalid download base URL: $base_url_input (must start with https:// and include a host)" ;;
+  esac
+  printf '%s' "$base_url_input"
+}
+
+# Shell startup file used for the user-mode PATH entry. $SHELL is the login
+# shell the user will actually start, which is what we want to modify.
+detect_shell_rc() {
+  shell_name=${SHELL:-}
+  shell_name=${shell_name##*/}
+  case $shell_name in
+    bash) printf '%s/.bashrc' "$HOME" ;;
+    zsh) printf '%s/.zshrc' "$HOME" ;;
+    fish) printf '%s/.config/fish/config.fish' "$HOME" ;;
+    sh|ash|dash|ksh) printf '%s/.profile' "$HOME" ;;
+    *) printf '' ;;
+  esac
+}
+
+# x86_64 release binaries are built for the generic baseline. Some VPS CPUs
+# still lack SSE4.2/POPCNT; warn without blocking the install.
+cpu_baseline_ok() {
+  cpuinfo_file=${1:-/proc/cpuinfo}
+  [ -r "$cpuinfo_file" ] || return 2
+  if grep -qw sse4_2 "$cpuinfo_file" && grep -qw popcnt "$cpuinfo_file"; then
+    return 0
+  fi
+  return 1
+}
+
+print_platform_hint() {
+  platform_arch=$(detect_arch)
+  say "platform: linux/${platform_arch} ($(detect_libc)); release binary is static musl"
+  [ "$platform_arch" = "x86_64" ] || return 0
+  if cpu_baseline_ok; then
+    say "cpu: sse4.2 + popcnt detected"
+  else
+    cpu_status=$?
+    if [ "$cpu_status" -eq 2 ]; then
+      warn "cpu: cannot read /proc/cpuinfo; skipping sse4.2/popcnt check (continuing)"
+    else
+      warn "cpu: sse4.2/popcnt not detected; PMP ships a generic x86_64 baseline build (no AVX2 required), continuing"
+    fi
   fi
 }
 
@@ -435,29 +528,33 @@ EOF
 }
 
 print_plan() {
+  plan_mode=system
+  [ "$USER_MODE" -eq 1 ] && plan_mode=user
   if [ "$JSON" -eq 1 ]; then
     if [ "$COMMAND" = "install" ]; then
       plan_auto_deps=false
       plan_local_postgres=false
       plan_packages=""
-      if [ "$NO_DEPS" -eq 0 ]; then
+      if [ "$NO_DEPS" -eq 0 ] && [ "$USER_MODE" -eq 0 ]; then
         plan_auto_deps=true
         plan_packages=$(dependency_packages)
         if [ -z "$DB_URL" ] && [ -z "$DB_URL_FILE" ]; then
           plan_local_postgres=true
         fi
       fi
-      printf '{"command":"%s","version":"%s","prefix":"%s","data":"%s","config":"%s","backend":"%s","dry_run":true,"auto_deps":%s,"local_postgres":%s,"packages":"%s"}\n' \
+      printf '{"command":"%s","version":"%s","prefix":"%s","data":"%s","config":"%s","backend":"%s","dry_run":true,"mode":"%s","bin":"%s","base_url":"%s","auto_deps":%s,"local_postgres":%s,"packages":"%s"}\n' \
         "$COMMAND" "${VERSION:-latest}" "$(json_escape "$PREFIX")" "$(json_escape "$DATA_DIR")" \
-        "$(json_escape "$ETC_DIR")" "${BACKEND:-$INIT}" "$plan_auto_deps" "$plan_local_postgres" \
+        "$(json_escape "$ETC_DIR")" "${BACKEND:-$INIT}" "$plan_mode" "$(json_escape "$BIN_DIR")" \
+        "$(json_escape "$BASE_URL")" "$plan_auto_deps" "$plan_local_postgres" \
         "$(json_escape "$plan_packages")"
       return 0
     fi
-    printf '{"command":"%s","version":"%s","prefix":"%s","data":"%s","config":"%s","backend":"%s","dry_run":true}\n' \
+    printf '{"command":"%s","version":"%s","prefix":"%s","data":"%s","config":"%s","backend":"%s","dry_run":true,"mode":"%s","bin":"%s","base_url":"%s"}\n' \
       "$COMMAND" "${VERSION:-latest}" "$(json_escape "$PREFIX")" "$(json_escape "$DATA_DIR")" \
-      "$(json_escape "$ETC_DIR")" "${BACKEND:-$INIT}"
+      "$(json_escape "$ETC_DIR")" "${BACKEND:-$INIT}" "$plan_mode" "$(json_escape "$BIN_DIR")" \
+      "$(json_escape "$BASE_URL")"
   else
-    say "plan: command=$COMMAND version=${VERSION:-latest} prefix=$PREFIX data=$DATA_DIR backend=${BACKEND:-$INIT}"
+    say "plan: command=$COMMAND version=${VERSION:-latest} prefix=$PREFIX bin=$BIN_DIR data=$DATA_DIR backend=${BACKEND:-$INIT} mode=$plan_mode"
   fi
 }
 
@@ -473,7 +570,7 @@ resolve_version() {
   fi
   command -v curl >/dev/null 2>&1 || fail 3 "curl is required to query the latest release"
   api_out=$(curl -fsSL --proto '=https' --tlsv1.2 --connect-timeout 10 --retry 3 --retry-delay 2 "$API_LATEST") ||
-    fail 4 "cannot query $API_LATEST：大陆网络可设置 HTTPS_PROXY/系统代理，或使用 --version vX.Y.Z 指定版本"
+    fail 4 "cannot query $API_LATEST：大陆网络可设置 HTTPS_PROXY/系统代理，或使用 --version vX.Y.Z / --local-binary PATH 跳过在线查询"
   VERSION=$(printf '%s' "$api_out" | sed -n 's/.*"tag_name"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -n 1)
   valid_tag "$VERSION" || fail 4 "latest release has no usable tag (got: $VERSION)"
 }
@@ -482,9 +579,23 @@ fetch() {
   url=$1
   out=$2
   command -v curl >/dev/null 2>&1 || fail 3 "curl is required for downloads"
-  curl -fsSL --proto '=https' --tlsv1.2 --connect-timeout 10 --retry 3 --retry-delay 2 \
-    -o "$out" "$url" ||
-    fail 4 "download failed: $url（大陆网络可设置 HTTPS_PROXY/系统代理；或先手动下载后用 --local-binary 安装）"
+  # Interactive terminals get a progress bar on stderr; JSON/non-TTY output
+  # stays quiet so logs and NDJSON consumers remain clean.
+  curl_status=0
+  if [ "$JSON" -eq 0 ] && [ -t 2 ]; then
+    curl -fL --progress-bar --proto '=https' --tlsv1.2 --connect-timeout 10 --retry 3 --retry-delay 2 \
+      -o "$out" "$url" || curl_status=$?
+  else
+    curl -fsSL --proto '=https' --tlsv1.2 --connect-timeout 10 --retry 3 --retry-delay 2 \
+      -o "$out" "$url" || curl_status=$?
+  fi
+  if [ "$curl_status" -ne 0 ]; then
+    rm -f "$out"
+    if [ "$curl_status" -eq 23 ]; then
+      fail 4 "download failed: no space left while writing ${TMP_DIR:-${TMPDIR:-/tmp}} (curl 23); free disk space or set TMPDIR to a larger filesystem"
+    fi
+    fail 4 "download failed: $url (curl ${curl_status})；大陆网络可设置 HTTPS_PROXY/系统代理或 PMP_BASE_URL 镜像；或先手动下载后用 --local-binary 安装"
+  fi
 }
 
 verify_artifact() {
@@ -915,6 +1026,10 @@ read_schema_version() {
     printf 'unknown'
     return 0
   fi
+  if [ -z "$DB_URL" ] && [ -z "$DB_URL_FILE" ]; then
+    printf 'unknown'
+    return 0
+  fi
   if command -v psql >/dev/null 2>&1; then
     value=$(PGCONNECT_TIMEOUT=10 psql "$DB_URL" -Atqc \
       'select coalesce(max(version),0) from _sqlx_migrations' 2>/dev/null || true)
@@ -929,15 +1044,19 @@ read_schema_version() {
 
 # ── filesystem / identity ─────────────────────────────────────────────
 need_root() {
-  # --no-service explicitly opts out of system integration (containers, CI,
+  # --user and --no-service opt out of system integration (containers, CI,
   # user-owned prefixes); those callers only need write access to their paths.
-  if [ "$NO_SERVICE" -eq 1 ]; then
+  if [ "$USER_MODE" -eq 1 ] || [ "$NO_SERVICE" -eq 1 ]; then
     return 0
   fi
-  [ "$(id -u)" -eq 0 ] || fail 3 "install/upgrade/uninstall must run as root (prefix=$PREFIX; use --no-service for a user-owned prefix)"
+  [ "$(id -u)" -eq 0 ] || fail 3 "install/upgrade/uninstall must run as root (prefix=$PREFIX; use --user or --no-service for a user-owned prefix)"
 }
 
 ensure_user() {
+  if [ "$USER_MODE" -eq 1 ]; then
+    SERVICE_USER=$(id -un)
+    return 0
+  fi
   if id "$SERVICE_USER" >/dev/null 2>&1; then
     return 0
   fi
@@ -956,14 +1075,100 @@ ensure_user() {
 }
 
 ensure_dirs() {
-  for dir in "$PREFIX" "$ETC_DIR" "$DATA_DIR" "$LOG_DIR" "$BACKUP_DIR"; do
+  for dir in "$BIN_DIR" "$ETC_DIR" "$DATA_DIR" "$LOG_DIR" "$BACKUP_DIR"; do
     mkdir -p "$dir" || fail 6 "cannot create $dir"
   done
   mkdir -p "$DATA_DIR/plugins"
-  chown "$SERVICE_USER:$SERVICE_USER" "$DATA_DIR" "$DATA_DIR/plugins" "$LOG_DIR" 2>/dev/null || true
-  chown "$SERVICE_USER:$SERVICE_USER" "$ETC_DIR" 2>/dev/null || true
+  if [ "$USER_MODE" -eq 0 ]; then
+    chown "$SERVICE_USER:$SERVICE_USER" "$DATA_DIR" "$DATA_DIR/plugins" "$LOG_DIR" 2>/dev/null || true
+    chown "$SERVICE_USER:$SERVICE_USER" "$ETC_DIR" 2>/dev/null || true
+  fi
   chmod 0750 "$DATA_DIR" "$DATA_DIR/plugins" "$LOG_DIR" "$BACKUP_DIR" 2>/dev/null || true
   chmod 0750 "$ETC_DIR" 2>/dev/null || true
+}
+
+# ── user-mode PATH integration ────────────────────────────────────────
+# Idempotent: repeated installs with the same prefix do not add a second
+# entry. The marker makes the managed line easy to find/remove manually.
+path_entry_present() {
+  path_rc=$1
+  [ -f "$path_rc" ] || return 1
+  grep -Fq '# phira-mp-plus' "$path_rc" && grep -Fq "$BIN_DIR" "$path_rc"
+}
+
+write_path_entry() {
+  [ "$USER_MODE" -eq 1 ] || return 0
+  if [ "$NO_MODIFY_PATH" -eq 1 ]; then
+    say "PATH not modified (--no-modify-path); add ${BIN_DIR} to PATH manually"
+    return 0
+  fi
+
+  if [ -n "${GITHUB_PATH:-}" ]; then
+    if grep -qxF "$BIN_DIR" "$GITHUB_PATH" 2>/dev/null; then
+      say "PATH already present in \$GITHUB_PATH"
+    elif printf '%s\n' "$BIN_DIR" >>"$GITHUB_PATH"; then
+      GITHUB_PATH_UPDATED=1
+      say "added ${BIN_DIR} to \$GITHUB_PATH (effective for later CI steps)"
+    else
+      warn "cannot write \$GITHUB_PATH ($GITHUB_PATH); add ${BIN_DIR} to PATH manually"
+    fi
+  fi
+
+  PATH_RC=$(detect_shell_rc)
+  if [ -z "$PATH_RC" ]; then
+    warn "unknown shell (SHELL=${SHELL:-unset}); add ${BIN_DIR} to PATH manually"
+    return 0
+  fi
+  if path_entry_present "$PATH_RC"; then
+    say "PATH already configured in ${PATH_RC}"
+    PATH_RC_UPDATED=1
+    return 0
+  fi
+  mkdir -p "$(dirname "$PATH_RC")" 2>/dev/null || true
+  case ${SHELL##*/} in
+    fish)
+      if {
+        printf '\n# phira-mp-plus\n'
+        printf 'if not contains "%s" $PATH\n' "$BIN_DIR"
+        printf '    set -gx PATH "%s" $PATH\n' "$BIN_DIR"
+        printf 'end\n'
+      } >>"$PATH_RC" 2>/dev/null; then
+        PATH_RC_UPDATED=1
+        say "added ${BIN_DIR} to PATH in ${PATH_RC}"
+      else
+        warn "cannot write ${PATH_RC}; add ${BIN_DIR} to PATH manually"
+      fi
+      ;;
+    *)
+      if {
+        printf '\n# phira-mp-plus\n'
+        printf 'export PATH="%s:$PATH"\n' "$BIN_DIR"
+      } >>"$PATH_RC" 2>/dev/null; then
+        PATH_RC_UPDATED=1
+        say "added ${BIN_DIR} to PATH in ${PATH_RC}"
+      else
+        warn "cannot write ${PATH_RC}; add ${BIN_DIR} to PATH manually"
+      fi
+      ;;
+  esac
+}
+
+print_next_steps() {
+  [ "$USER_MODE" -eq 1 ] || return 0
+  if [ "$NO_MODIFY_PATH" -eq 1 ]; then
+    say "next: export PATH=\"${BIN_DIR}:\$PATH\" (or add it to your shell rc)"
+  else
+    if [ "$GITHUB_PATH_UPDATED" -eq 1 ]; then
+      say "next: PATH is updated for later CI steps via \$GITHUB_PATH"
+    fi
+    if [ -n "$PATH_RC" ] && [ "$PATH_RC_UPDATED" -eq 1 ]; then
+      case ${SHELL:-} in
+        */fish) say "next: source ${PATH_RC} (or open a new terminal)" ;;
+        *) say "next: . \"${PATH_RC}\" (or open a new terminal)" ;;
+      esac
+    fi
+  fi
+  say "start: cd ${DATA_DIR} && ${BIN_DIR}/phira-mp-plus-server --config ${ETC_DIR}/server_config.yml"
 }
 
 write_config() {
@@ -978,7 +1183,7 @@ write_config() {
     fail 6 "cannot render config"
   fi
   chmod 0600 "$tmp_cfg" || { rm -f "$tmp_cfg"; fail 6 "cannot chmod $tmp_cfg"; }
-  if [ -n "${SERVICE_USER:-}" ] && id "$SERVICE_USER" >/dev/null 2>&1; then
+  if [ "$USER_MODE" -eq 0 ] && [ -n "${SERVICE_USER:-}" ] && id "$SERVICE_USER" >/dev/null 2>&1; then
     chown "$SERVICE_USER:$SERVICE_USER" "$tmp_cfg" 2>/dev/null || true
   fi
   if ! mv "$tmp_cfg" "$target"; then
@@ -990,25 +1195,25 @@ write_config() {
 
 install_binary() {
   binary=$1
-  staged="${PREFIX}/.phira-mp-plus-server.$$"
+  staged="${BIN_DIR}/.phira-mp-plus-server.$$"
   cp "$binary" "$staged" || fail 7 "cannot stage binary"
   chmod 0755 "$staged" || { rm -f "$staged"; fail 7 "cannot chmod staged binary"; }
   sync 2>/dev/null || true
-  if ! mv -f "$staged" "${PREFIX}/phira-mp-plus-server"; then
+  if ! mv -f "$staged" "${BIN_DIR}/phira-mp-plus-server"; then
     rm -f "$staged"
     fail 7 "cannot install binary"
   fi
-  printf '%s\n' "${VERSION#v}" >"${PREFIX}/VERSION"
-  chmod 0644 "${PREFIX}/VERSION"
+  printf '%s\n' "${VERSION#v}" >"${BIN_DIR}/VERSION"
+  chmod 0644 "${BIN_DIR}/VERSION"
 }
 
 install_admin_binary() {
   [ -n "$STAGED_ADMIN" ] || return 0
-  staged="${PREFIX}/.pmp-admin.$$"
+  staged="${BIN_DIR}/.pmp-admin.$$"
   cp "$STAGED_ADMIN" "$staged" || fail 7 "cannot stage pmp-admin"
   chmod 0755 "$staged" || { rm -f "$staged"; fail 7 "cannot chmod staged pmp-admin"; }
   sync 2>/dev/null || true
-  if ! mv -f "$staged" "${PREFIX}/pmp-admin"; then
+  if ! mv -f "$staged" "${BIN_DIR}/pmp-admin"; then
     rm -f "$staged"
     fail 7 "cannot install pmp-admin"
   fi
@@ -1053,6 +1258,10 @@ stop_service() {
 }
 
 start_service() {
+  if [ "$USER_MODE" -eq 1 ]; then
+    say "service start skipped (--user: no systemd)"
+    return 0
+  fi
   if [ "$NO_SERVICE" -eq 1 ] || [ "$INIT" != "systemd" ]; then
     say "service start skipped (--no-service or no systemd)"
     return 0
@@ -1061,6 +1270,10 @@ start_service() {
 }
 
 health_check() {
+  if [ "$USER_MODE" -eq 1 ]; then
+    say "health gate skipped (--user: start the server manually)"
+    return 0
+  fi
   if [ "$NO_SERVICE" -eq 1 ] || [ "$INIT" != "systemd" ]; then
     warn "health gate skipped: no service manager (--no-service or non-systemd)"
     return 0
@@ -1091,8 +1304,9 @@ health_check() {
 
 # ── commands ───────────────────────────────────────────────────────────
 cmd_install() {
+  print_platform_hint
   need_root
-  if [ ! -x "${PREFIX}/phira-mp-plus-server" ]; then
+  if [ ! -x "${BIN_DIR}/phira-mp-plus-server" ]; then
     if port_in_use "$PORT"; then
       fail 3 "TCP port $PORT is already in use"
     fi
@@ -1100,10 +1314,14 @@ cmd_install() {
       fail 3 "HTTP port $HTTP_PORT is already in use"
     fi
   fi
-  if [ "$NO_DEPS" -eq 0 ]; then
+  if [ "$USER_MODE" -eq 1 ]; then
+    if [ -z "$DB_URL" ] && [ -z "$DB_URL_FILE" ]; then
+      fail 5 "user-mode install requires --db-url/--db-url-file (or PM_DATABASE_URL); automatic PostgreSQL provisioning needs root. Use --db-url 'postgres://user:pass@host/db', or run a system-level install without --user"
+    fi
+  elif [ "$NO_DEPS" -eq 0 ]; then
     ensure_runtime_dependencies
   fi
-  if [ -z "$DB_URL" ] && [ -z "$DB_URL_FILE" ]; then
+  if [ "$USER_MODE" -eq 0 ] && [ -z "$DB_URL" ] && [ -z "$DB_URL_FILE" ]; then
     if [ "$NO_DEPS" -eq 1 ]; then
       fail 5 "database URL missing: pass --db-url/--db-url-file, or run without --no-deps so the installer can provision local PostgreSQL"
     fi
@@ -1140,13 +1358,15 @@ cmd_install() {
     stop_service
     fail 8 "health checks did not pass within ${HEALTH_TIMEOUT}s; service stopped"
   fi
-  say "installed Phira-mp+ ${VERSION} to ${PREFIX}"
+  write_path_entry
+  say "installed Phira-mp+ ${VERSION} to ${BIN_DIR}"
+  print_next_steps
 }
 
 cmd_upgrade() {
   need_root
-  [ -x "${PREFIX}/phira-mp-plus-server" ] || fail 3 "no existing installation in $PREFIX"
-  current=$(cat "${PREFIX}/VERSION" 2>/dev/null || echo unknown)
+  [ -x "${BIN_DIR}/phira-mp-plus-server" ] || fail 3 "no existing installation in $BIN_DIR"
+  current=$(cat "${BIN_DIR}/VERSION" 2>/dev/null || echo unknown)
   resolve_version
   if [ "$VERSION" = "v${current}" ] && [ -z "$LOCAL_BINARY" ]; then
     say "already at ${VERSION}; nothing to do"
@@ -1171,10 +1391,10 @@ cmd_upgrade() {
 
   snapshot="${BACKUP_DIR}/$(date -u +%Y%m%dT%H%M%SZ)"
   mkdir -p "$snapshot" || fail 6 "cannot create backup dir $snapshot"
-  cp "${PREFIX}/phira-mp-plus-server" "${PREFIX}/phira-mp-plus-server.bak" || fail 7 "cannot back up binary"
-  chmod 0755 "${PREFIX}/phira-mp-plus-server.bak"
-  cp "${PREFIX}/VERSION" "${PREFIX}/VERSION.bak" 2>/dev/null || true
-  cp "${PREFIX}/VERSION" "$snapshot/VERSION" 2>/dev/null || true
+  cp "${BIN_DIR}/phira-mp-plus-server" "${BIN_DIR}/phira-mp-plus-server.bak" || fail 7 "cannot back up binary"
+  chmod 0755 "${BIN_DIR}/phira-mp-plus-server.bak"
+  cp "${BIN_DIR}/VERSION" "${BIN_DIR}/VERSION.bak" 2>/dev/null || true
+  cp "${BIN_DIR}/VERSION" "$snapshot/VERSION" 2>/dev/null || true
   cp "${ETC_DIR}/server_config.yml" "$snapshot/server_config.yml" 2>/dev/null || true
   # Record the local WAL/DLQ layout so an operator can compare formats before
   # restoring an older binary.
@@ -1189,12 +1409,16 @@ cmd_upgrade() {
   install_binary "$STAGED_BINARY"
   install_admin_binary
   write_config "${ETC_DIR}/server_config.yml"
+  if [ "$USER_MODE" -eq 1 ]; then
+    say "upgraded ${current} -> ${VERSION} in ${BIN_DIR}; restart the running server to use the new binary"
+    return 0
+  fi
   if ! start_service; then
     stop_service
     schema_after=$(read_schema_version)
     if [ "$schema_before" != "unknown" ] && [ "$schema_after" != "unknown" ] && [ "$schema_before" = "$schema_after" ]; then
-      cp "${PREFIX}/phira-mp-plus-server.bak" "${PREFIX}/phira-mp-plus-server" || true
-      printf '%s\n' "$current" >"${PREFIX}/VERSION"
+      cp "${BIN_DIR}/phira-mp-plus-server.bak" "${BIN_DIR}/phira-mp-plus-server" || true
+      printf '%s\n' "$current" >"${BIN_DIR}/VERSION"
       start_service || warn "service restart failed after restoring the previous binary"
     fi
     fail 7 "service restart failed after installing ${VERSION}"
@@ -1218,8 +1442,8 @@ cmd_upgrade() {
   schema_guard
   warn "health checks failed; rolling back to ${current}"
   stop_service
-  cp "${PREFIX}/phira-mp-plus-server.bak" "${PREFIX}/phira-mp-plus-server" || fail 9 "cannot restore .bak"
-  printf '%s\n' "$current" >"${PREFIX}/VERSION"
+  cp "${BIN_DIR}/phira-mp-plus-server.bak" "${BIN_DIR}/phira-mp-plus-server" || fail 9 "cannot restore .bak"
+  printf '%s\n' "$current" >"${BIN_DIR}/VERSION"
   start_service || warn "service restart failed after rollback"
   health_check || warn "rolled back but health checks still fail; inspect the service"
   fail 8 "upgrade to ${VERSION} failed health checks; rolled back to ${current}"
@@ -1227,7 +1451,7 @@ cmd_upgrade() {
 
 cmd_rollback() {
   need_root
-  [ -x "${PREFIX}/phira-mp-plus-server.bak" ] || fail 9 "no .bak binary to roll back to"
+  [ -x "${BIN_DIR}/phira-mp-plus-server.bak" ] || fail 9 "no .bak binary to roll back to"
   if [ "$ALLOW_SCHEMA_MISMATCH" -ne 1 ]; then
     snapshot=$(ls -1d "${BACKUP_DIR}"/[0-9]* 2>/dev/null | sort | tail -n 1)
     if [ -n "$snapshot" ] && [ -r "$snapshot/db_schema_version" ]; then
@@ -1239,12 +1463,16 @@ cmd_rollback() {
       fi
     fi
   fi
-  current=$(cat "${PREFIX}/VERSION" 2>/dev/null || echo unknown)
-  rolled=$(cat "${PREFIX}/VERSION.bak" 2>/dev/null || echo "$current")
+  current=$(cat "${BIN_DIR}/VERSION" 2>/dev/null || echo unknown)
+  rolled=$(cat "${BIN_DIR}/VERSION.bak" 2>/dev/null || echo "$current")
   stop_service
-  cp "${PREFIX}/phira-mp-plus-server.bak" "${PREFIX}/phira-mp-plus-server" || fail 9 "cannot restore .bak"
-  chmod 0755 "${PREFIX}/phira-mp-plus-server"
-  printf '%s\n' "$rolled" >"${PREFIX}/VERSION"
+  cp "${BIN_DIR}/phira-mp-plus-server.bak" "${BIN_DIR}/phira-mp-plus-server" || fail 9 "cannot restore .bak"
+  chmod 0755 "${BIN_DIR}/phira-mp-plus-server"
+  printf '%s\n' "$rolled" >"${BIN_DIR}/VERSION"
+  if [ "$USER_MODE" -eq 1 ]; then
+    say "rolled back to ${rolled} in ${BIN_DIR}; restart the running server to use the restored binary"
+    return 0
+  fi
   start_service
   health_check || warn "rollback restored the binary but health checks failed"
   say "rolled back to ${rolled}"
@@ -1262,8 +1490,12 @@ cmd_uninstall() {
     rm -f "/etc/systemd/system/${SERVICE_NAME}.service"
     systemctl daemon-reload >/dev/null 2>&1 || true
   fi
-  rm -f "${PREFIX}/phira-mp-plus-server" "${PREFIX}/phira-mp-plus-server.bak" "${PREFIX}/pmp-admin" "${PREFIX}/VERSION" "${PREFIX}/VERSION.bak"
-  say "removed binaries and service unit (data/config kept)"
+  rm -f "${BIN_DIR}/phira-mp-plus-server" "${BIN_DIR}/phira-mp-plus-server.bak" "${BIN_DIR}/pmp-admin" "${BIN_DIR}/VERSION" "${BIN_DIR}/VERSION.bak"
+  if [ "$USER_MODE" -eq 1 ]; then
+    say "removed binaries from ${BIN_DIR} (data/config kept; shell rc PATH entries left unchanged)"
+  else
+    say "removed binaries and service unit (data/config kept)"
+  fi
   if [ "$PURGE" -eq 1 ]; then
     rm -rf "$DATA_DIR" "$ETC_DIR" "$LOG_DIR" "$BACKUP_DIR"
     say "purged data, config, logs and backups"
@@ -1271,23 +1503,25 @@ cmd_uninstall() {
 }
 
 cmd_doctor() {
-  say "environment: os=$(detect_os) arch=$(detect_arch) libc=$(detect_libc) init=$INIT"
-  if [ -x "${PREFIX}/phira-mp-plus-server" ]; then
-    say "binary: $(cat "${PREFIX}/VERSION" 2>/dev/null || echo unknown) at ${PREFIX}"
+  doctor_mode=system
+  [ "$USER_MODE" -eq 1 ] && doctor_mode=user
+  say "environment: os=$(detect_os) arch=$(detect_arch) libc=$(detect_libc) init=$INIT mode=$doctor_mode"
+  if [ -x "${BIN_DIR}/phira-mp-plus-server" ]; then
+    say "binary: $(cat "${BIN_DIR}/VERSION" 2>/dev/null || echo unknown) at ${BIN_DIR}"
   else
-    warn "binary missing at ${PREFIX}"
+    warn "binary missing at ${BIN_DIR}"
   fi
-  if [ -x "${PREFIX}/pmp-admin" ]; then
-    say "admin tool: ${PREFIX}/pmp-admin"
+  if [ -x "${BIN_DIR}/pmp-admin" ]; then
+    say "admin tool: ${BIN_DIR}/pmp-admin"
   else
-    warn "admin tool missing at ${PREFIX}/pmp-admin (backup/restore unavailable)"
+    warn "admin tool missing at ${BIN_DIR}/pmp-admin (backup/restore unavailable)"
   fi
   if [ -r "${ETC_DIR}/server_config.yml" ]; then
     say "config: ${ETC_DIR}/server_config.yml"
   else
     warn "config missing at ${ETC_DIR}/server_config.yml"
   fi
-  if [ "$INIT" = "systemd" ] && command -v systemctl >/dev/null 2>&1; then
+  if [ "$USER_MODE" -eq 0 ] && [ "$INIT" = "systemd" ] && command -v systemctl >/dev/null 2>&1; then
     systemctl is-active "$SERVICE_NAME" >/dev/null 2>&1 && say "service: active" || warn "service: not active"
   fi
   if [ -n "$DB_URL" ] || [ -n "$DB_URL_FILE" ]; then
@@ -1295,14 +1529,18 @@ cmd_doctor() {
   else
     warn "database URL not provided; skipping connectivity"
   fi
-  ( health_check >/dev/null 2>&1 ) && say "health: live+ready ok" || warn "health: not ready"
+  if [ "$USER_MODE" -eq 1 ] || [ "$NO_SERVICE" -eq 1 ] || [ "$INIT" != "systemd" ]; then
+    say "health: skipped (no service manager; start the server manually)"
+  else
+    ( health_check >/dev/null 2>&1 ) && say "health: live+ready ok" || warn "health: not ready"
+  fi
 }
 
 cmd_version() {
-  if [ ! -r "${PREFIX}/VERSION" ]; then
-    fail 3 "no installation in $PREFIX"
+  if [ ! -r "${BIN_DIR}/VERSION" ]; then
+    fail 3 "no installation in $BIN_DIR"
   fi
-  installed=$(cat "${PREFIX}/VERSION")
+  installed=$(cat "${BIN_DIR}/VERSION")
   if [ "$JSON" -eq 1 ]; then
     printf '{"status":"ok","command":"version","version":"%s"}\n' "$(json_escape "$installed")"
     NO_FINAL_JSON=1
@@ -1715,13 +1953,203 @@ EOF
   [ "$dep_status" -eq 5 ] || fail 1 "non-root auto dependency setup exited $dep_status (want 5)"
   grep -Fq 'root' "$tmp/nonroot.out" || fail 1 "missing non-root guidance"
 
+  # ── release base URL: PMP_BASE_URL normalization/validation ─────────
+  [ "$(normalize_base_url 'https://mirror.example/pmp/')" = 'https://mirror.example/pmp' ] ||
+    fail 1 "trailing slash not normalized"
+  [ "$(normalize_base_url 'https://mirror.example/pmp///')" = 'https://mirror.example/pmp' ] ||
+    fail 1 "multiple trailing slashes not normalized"
+  [ "$(normalize_base_url '')" = "$DEFAULT_BASE_URL" ] ||
+    fail 1 "empty base URL did not fall back to the default"
+  if (normalize_base_url 'http://mirror.example/pmp') >/dev/null 2>&1; then
+    fail 1 "http base URL was accepted"
+  fi
+  if (normalize_base_url 'https://') >/dev/null 2>&1; then
+    fail 1 "https:// without a host was accepted"
+  fi
+  base_status=0
+  PMP_BASE_URL='http://mirror.example/pmp' /bin/sh "$0" --dry-run --json --non-interactive \
+    >"$tmp/base-http.out" 2>&1 || base_status=$?
+  [ "$base_status" -eq 2 ] || fail 1 "http PMP_BASE_URL exited $base_status (want 2)"
+  base_plan=$(PMP_BASE_URL='https://mirror.example/pmp/' /bin/sh "$0" --dry-run --json --non-interactive) ||
+    fail 1 "https PMP_BASE_URL dry-run failed"
+  printf '%s' "$base_plan" | python3 -c \
+    'import json,sys; d=json.load(sys.stdin); assert d["base_url"] == "https://mirror.example/pmp", d["base_url"]' 2>/dev/null ||
+    fail 1 "normalized base URL missing from plan"
+  base_plan=$(PMP_BASE_URL='' /bin/sh "$0" --dry-run --json --non-interactive) ||
+    fail 1 "empty PMP_BASE_URL dry-run failed"
+  printf '%s' "$base_plan" | python3 -c \
+    'import json,sys; d=json.load(sys.stdin); assert d["base_url"].startswith("https://github.com/"), d["base_url"]' 2>/dev/null ||
+    fail 1 "empty PMP_BASE_URL did not use GitHub releases"
+
+  # ── user-mode lifecycle (fake HOME/non-root/offline) ────────────────
+  user_tools="$tmp/user-tools"
+  user_tool_log="$tmp/user-tools.log"
+  mkdir -p "$user_tools"
+  cat >"$user_tools/id" <<EOF
+#!/bin/sh
+case "\$1" in
+  -u) echo 1000 ;;
+  -un) echo tester ;;
+  *) exec $real_id "\$@" ;;
+esac
+EOF
+  cat >"$user_tools/systemctl" <<'EOF'
+#!/bin/sh
+printf 'systemctl %s\n' "$*" >>"$USER_TOOL_LOG"
+exit 0
+EOF
+  for fake_pm in apt-get dnf yum apk; do
+    cat >"$user_tools/$fake_pm" <<'EOF'
+#!/bin/sh
+printf '%s %s\n' "$(basename "$0")" "$*" >>"$USER_TOOL_LOG"
+exit 0
+EOF
+    chmod 0755 "$user_tools/$fake_pm"
+  done
+  chmod 0755 "$user_tools/id" "$user_tools/systemctl"
+
+  user_run_github_path=""
+  run_user_installer() {
+    user_run_home=$1
+    user_run_shell=$2
+    shift 2
+    HOME="$user_run_home" SHELL="$user_run_shell" GITHUB_PATH="$user_run_github_path" \
+      PM_DATABASE_URL= PM_DATABASE_URL_FILE= \
+      PATH="$user_tools:$PATH" USER_TOOL_LOG="$user_tool_log" \
+      PMP_PG_SERVER_BIN=/nonexistent \
+      /bin/sh "$0" --user --local-binary "$fake1" --local-admin "$fake_admin" \
+        --version v1.0.0 --db-url 'postgres://u:p@127.0.0.1/db' --skip-db-check --skip-health \
+        --non-interactive "$@"
+  }
+
+  user_home="$tmp/user-home"
+  mkdir -p "$user_home"
+  run_user_installer "$user_home" /bin/bash install >/dev/null ||
+    fail 1 "user-mode install failed"
+  [ -x "$user_home/.local/bin/phira-mp-plus-server" ] || fail 1 "user-mode server binary missing"
+  [ -x "$user_home/.local/bin/pmp-admin" ] || fail 1 "user-mode pmp-admin missing"
+  [ -f "$user_home/.config/phira-mp-plus/server_config.yml" ] || fail 1 "user-mode config missing"
+  [ -d "$user_home/.local/share/phira-mp-plus" ] || fail 1 "user-mode data dir missing"
+  [ -d "$user_home/.local/state/phira-mp-plus/log" ] || fail 1 "user-mode log dir missing"
+  [ -d "$user_home/.local/state/phira-mp-plus/backups" ] || fail 1 "user-mode backup dir missing"
+  [ "$(cat "$user_home/.local/bin/VERSION")" = "1.0.0" ] || fail 1 "user-mode version marker"
+  grep -Fq '# phira-mp-plus' "$user_home/.bashrc" || fail 1 "bashrc marker missing"
+  grep -Fq "$user_home/.local/bin" "$user_home/.bashrc" || fail 1 "bashrc PATH missing"
+  [ "$(grep -c '# phira-mp-plus' "$user_home/.bashrc")" = "1" ] || fail 1 "bashrc marker duplicated"
+
+  # Second install is idempotent and must not call systemctl/package managers.
+  run_user_installer "$user_home" /bin/bash install >/dev/null ||
+    fail 1 "repeat user-mode install failed"
+  [ "$(grep -c '# phira-mp-plus' "$user_home/.bashrc")" = "1" ] ||
+    fail 1 "repeat install duplicated the PATH entry"
+  [ ! -s "$user_tool_log" ] || fail 1 "user-mode install invoked systemctl or a package manager"
+
+  # Explicit path flags override the --user defaults.
+  user_custom="$tmp/user-custom"
+  user_home_custom="$tmp/user-home-custom"
+  mkdir -p "$user_home_custom"
+  run_user_installer "$user_home_custom" /bin/bash install --prefix "$user_custom" >/dev/null ||
+    fail 1 "user-mode install with --prefix failed"
+  [ -x "$user_custom/bin/phira-mp-plus-server" ] || fail 1 "--prefix was not honored in user mode"
+
+  # Upgrade keeps .bak; rollback restores it; uninstall keeps config by default.
+  run_user_installer "$user_home" /bin/bash upgrade --local-binary "$fake2" --version v1.1.0 >/dev/null ||
+    fail 1 "user-mode upgrade failed"
+  [ "$(cat "$user_home/.local/bin/VERSION")" = "1.1.0" ] || fail 1 "user-mode upgrade version"
+  [ -x "$user_home/.local/bin/phira-mp-plus-server.bak" ] || fail 1 "user-mode upgrade kept no .bak"
+  run_user_installer "$user_home" /bin/bash rollback >/dev/null || fail 1 "user-mode rollback failed"
+  [ "$(cat "$user_home/.local/bin/VERSION")" = "1.0.0" ] || fail 1 "user-mode rollback version"
+  run_user_installer "$user_home" /bin/bash doctor >"$tmp/user-doctor.out" ||
+    fail 1 "user-mode doctor failed"
+  grep -Fq 'mode=user' "$tmp/user-doctor.out" || fail 1 "doctor did not report user mode"
+  grep -Fq 'health: skipped' "$tmp/user-doctor.out" || fail 1 "doctor claimed a service health check"
+  run_user_installer "$user_home" /bin/bash uninstall >/dev/null || fail 1 "user-mode uninstall failed"
+  [ ! -e "$user_home/.local/bin/phira-mp-plus-server" ] || fail 1 "user uninstall kept the binary"
+  [ ! -e "$user_home/.local/bin/pmp-admin" ] || fail 1 "user uninstall kept pmp-admin"
+  [ -f "$user_home/.config/phira-mp-plus/server_config.yml" ] || fail 1 "user uninstall deleted config"
+  [ ! -s "$user_tool_log" ] || fail 1 "user-mode lifecycle invoked systemctl or a package manager"
+
+  # --no-modify-path leaves shell rc files untouched.
+  user_home_np="$tmp/user-home-nopath"
+  mkdir -p "$user_home_np"
+  run_user_installer "$user_home_np" /bin/bash install --no-modify-path >/dev/null ||
+    fail 1 "user-mode install with --no-modify-path failed"
+  if [ -e "$user_home_np/.bashrc" ] && grep -Fq '# phira-mp-plus' "$user_home_np/.bashrc"; then
+    fail 1 "--no-modify-path still wrote the shell rc"
+  fi
+
+  # GitHub Actions writes $GITHUB_PATH instead of an rc file.
+  user_home_gh="$tmp/user-home-gh"
+  gh_path_file="$tmp/github-path"
+  mkdir -p "$user_home_gh"
+  : >"$gh_path_file"
+  user_run_github_path=$gh_path_file
+  run_user_installer "$user_home_gh" /bin/bash install >/dev/null ||
+    fail 1 "user-mode install with GITHUB_PATH failed"
+  grep -qxF "$user_home_gh/.local/bin" "$gh_path_file" || fail 1 "GITHUB_PATH entry missing"
+  run_user_installer "$user_home_gh" /bin/bash install >/dev/null ||
+    fail 1 "repeat user-mode install with GITHUB_PATH failed"
+  [ "$(grep -cxF "$user_home_gh/.local/bin" "$gh_path_file")" = "1" ] ||
+    fail 1 "GITHUB_PATH entry duplicated"
+  grep -Fq '# phira-mp-plus' "$user_home_gh/.bashrc" ||
+    fail 1 "GITHUB_PATH mode did not also write the shell rc"
+  [ "$(grep -c '# phira-mp-plus' "$user_home_gh/.bashrc")" = "1" ] ||
+    fail 1 "GITHUB_PATH mode duplicated the shell rc entry"
+  user_run_github_path=""
+
+  # zsh/fish/sh/ash select their own startup files.
+  for shell_spec in zsh:/bin/zsh:.zshrc fish:/usr/bin/fish:.config/fish/config.fish sh:/bin/sh:.profile ash:/bin/ash:.profile; do
+    us_name=${shell_spec%%:*}
+    us_rest=${shell_spec#*:}
+    us_shell=${us_rest%%:*}
+    us_rc=${us_rest#*:}
+    us_home="$tmp/user-home-$us_name"
+    mkdir -p "$us_home"
+    run_user_installer "$us_home" "$us_shell" install >/dev/null ||
+      fail 1 "user-mode install for $us_name failed"
+    grep -Fq '# phira-mp-plus' "$us_home/$us_rc" || fail 1 "$us_name rc marker missing"
+    grep -Fq "$us_home/.local/bin" "$us_home/$us_rc" || fail 1 "$us_name PATH missing"
+  done
+
+  # --user without a database URL fails closed with exit 5.
+  user_home_nodb="$tmp/user-home-nodb"
+  mkdir -p "$user_home_nodb"
+  user_db_status=0
+  HOME="$user_home_nodb" SHELL=/bin/bash GITHUB_PATH="" PM_DATABASE_URL= PM_DATABASE_URL_FILE= \
+    PATH="$user_tools:$PATH" USER_TOOL_LOG="$user_tool_log" PMP_PG_SERVER_BIN=/nonexistent \
+    /bin/sh "$0" install --user --local-binary "$fake1" --local-admin "$fake_admin" \
+      --skip-db-check --skip-health --non-interactive \
+      >"$tmp/user-nodb.out" 2>&1 || user_db_status=$?
+  [ "$user_db_status" -eq 5 ] || fail 1 "--user without database URL exited $user_db_status (want 5)"
+  grep -Fq -- '--db-url' "$tmp/user-nodb.out" || fail 1 "missing --user database guidance"
+  [ ! -e "$user_home_nodb/.local/bin/phira-mp-plus-server" ] ||
+    fail 1 "--user without database URL still installed a binary"
+
+  # CPU baseline probe must warn, not abort, on missing flags.
+  printf 'flags : sse4_2 popcnt\n' >"$tmp/cpu-good"
+  cpu_baseline_ok "$tmp/cpu-good" || fail 1 "cpu baseline probe rejected known-good flags"
+  printf 'flags : sse2\n' >"$tmp/cpu-bad"
+  if cpu_baseline_ok "$tmp/cpu-bad"; then fail 1 "cpu baseline probe accepted missing flags"; fi
+  cpu_probe_status=0
+  cpu_baseline_ok "$tmp/cpu-missing" || cpu_probe_status=$?
+  [ "$cpu_probe_status" -eq 2 ] || fail 1 "cpu baseline probe did not report an unreadable file"
+
+  # System mode keeps automatic dependencies and never writes a shell rc.
+  system_plan=$(PATH="$pm_root/apt:$PATH" PMP_PG_SERVER_BIN=/nonexistent /bin/sh "$0" install \
+    --dry-run --json --non-interactive --prefix "$tmp/system-plan/opt" \
+    --etc-dir "$tmp/system-plan/etc" --data-dir "$tmp/system-plan/data" \
+    --log-dir "$tmp/system-plan/log" --backup-dir "$tmp/system-plan/backup")
+  printf '%s' "$system_plan" | python3 -c \
+    'import json,sys; d=json.load(sys.stdin); assert d["mode"] == "system"; assert d["auto_deps"] is True' 2>/dev/null ||
+    fail 1 "system-mode plan regressed"
+
   echo "install.sh self-test: ok"
 }
 
 # ── argument parsing ───────────────────────────────────────────────────
 while [ $# -gt 0 ]; do
   case $1 in
-    --version|--base-url|--local-binary|--local-admin|--pubkey|--prefix|--etc-dir|--data-dir|--log-dir|--backup-dir|--user|--service-name|--port|--http-port|--http-bind|--db-url|--db-url-file|--admin-ids|--monitors|--server-name|--log-retention|--shutdown-timeout)
+    --version|--base-url|--local-binary|--local-admin|--pubkey|--prefix|--etc-dir|--data-dir|--log-dir|--backup-dir|--service-name|--port|--http-port|--http-bind|--db-url|--db-url-file|--admin-ids|--monitors|--server-name|--log-retention|--shutdown-timeout)
       [ $# -ge 2 ] || fail 2 "missing value for $1" ;;
   esac
   case $1 in
@@ -1733,12 +2161,26 @@ while [ $# -gt 0 ]; do
     --local-admin) LOCAL_ADMIN=$2; shift 2 ;;
     --pubkey) PUBKEY=$2; shift 2 ;;
     --allow-unsigned) ALLOW_UNSIGNED=1; shift ;;
-    --prefix) PREFIX=$2; shift 2 ;;
-    --etc-dir) ETC_DIR=$2; shift 2 ;;
-    --data-dir) DATA_DIR=$2; shift 2 ;;
-    --log-dir) LOG_DIR=$2; shift 2 ;;
-    --backup-dir) BACKUP_DIR=$2; shift 2 ;;
-    --user) SERVICE_USER=$2; shift 2 ;;
+    --prefix) PREFIX=$2; PREFIX_SET=1; shift 2 ;;
+    --etc-dir) ETC_DIR=$2; ETC_DIR_SET=1; shift 2 ;;
+    --data-dir) DATA_DIR=$2; DATA_DIR_SET=1; shift 2 ;;
+    --log-dir) LOG_DIR=$2; LOG_DIR_SET=1; shift 2 ;;
+    --backup-dir) BACKUP_DIR=$2; BACKUP_DIR_SET=1; shift 2 ;;
+    --user)
+      # `--user` alone selects user-mode installation. `--user NAME` keeps the
+      # historical system-level service-account meaning (system mode only).
+      if [ $# -ge 2 ]; then
+        case $2 in
+          -*) USER_MODE=1; shift ;;
+          install|upgrade|rollback|uninstall|doctor|version) USER_MODE=1; shift ;;
+          *) SERVICE_USER=$2; shift 2 ;;
+        esac
+      else
+        USER_MODE=1; shift
+      fi
+      ;;
+    --user=*) SERVICE_USER=${1#--user=}; shift ;;
+    --no-modify-path) NO_MODIFY_PATH=1; shift ;;
     --service-name) SERVICE_NAME=$2; shift 2 ;;
     --no-service) NO_SERVICE=1; shift ;;
     --port) PORT=$2; PORT_SET=1; shift 2 ;;
@@ -1772,6 +2214,22 @@ while [ $# -gt 0 ]; do
 done
 
 [ -n "$COMMAND" ] || COMMAND=install
+
+# User-mode defaults apply only when neither the environment nor an explicit
+# flag supplied the path; --user never escalates or registers system services.
+if [ "$USER_MODE" -eq 1 ]; then
+  [ -n "${HOME:-}" ] || fail 3 "--user requires HOME to resolve default directories"
+  [ "$PREFIX_SET" -eq 0 ] && [ "$PREFIX_ENV" -eq 0 ] && PREFIX="$HOME/.local"
+  [ "$ETC_DIR_SET" -eq 0 ] && [ "$ETC_DIR_ENV" -eq 0 ] && ETC_DIR="$HOME/.config/phira-mp-plus"
+  [ "$DATA_DIR_SET" -eq 0 ] && [ "$DATA_DIR_ENV" -eq 0 ] && DATA_DIR="$HOME/.local/share/phira-mp-plus"
+  [ "$LOG_DIR_SET" -eq 0 ] && [ "$LOG_DIR_ENV" -eq 0 ] && LOG_DIR="$HOME/.local/state/phira-mp-plus/log"
+  [ "$BACKUP_DIR_SET" -eq 0 ] && [ "$BACKUP_DIR_ENV" -eq 0 ] && BACKUP_DIR="$HOME/.local/state/phira-mp-plus/backups"
+  NO_SERVICE=1
+fi
+BIN_DIR=$PREFIX
+[ "$USER_MODE" -eq 1 ] && BIN_DIR="${PREFIX}/bin"
+BASE_URL=$(normalize_base_url "$BASE_URL")
+
 INIT=$(detect_init)
 [ -n "$BACKEND" ] || BACKEND=$INIT
 if [ -z "$DB_URL" ] && [ -z "$DB_URL_FILE" ]; then
@@ -1798,7 +2256,7 @@ if [ -z "$DB_URL_FILE" ] && [ -z "$DB_URL" ]; then
     # Preview only: install provisions a generated URL and writes
     # $ETC_DIR/database_url before rendering the real config.
     DB_URL='postgres://pmp@127.0.0.1:5432/phira_mp_plus'
-  elif [ "$COMMAND" != "install" ]; then
+  elif [ "$COMMAND" != "install" ] && [ "$USER_MODE" -eq 0 ]; then
     # Upgrade/rollback/doctor keep the historical local default when no config
     # or flag is present; install instead provisions PostgreSQL or fails 5.
     DB_URL='postgres://pmp@127.0.0.1:5432/phira_mp_plus'
@@ -1856,7 +2314,16 @@ fi
 
 if [ "$DRYRUN" -eq 1 ]; then
   if [ "$JSON" -eq 0 ] && [ "$COMMAND" = "install" ]; then
-    print_dependency_plan
+    if [ "$USER_MODE" -eq 1 ]; then
+      say "plan: user-mode install (no root, no systemd, no package installation)"
+      if [ -z "$DB_URL" ] && [ -z "$DB_URL_FILE" ]; then
+        say "plan: --user without --db-url/--db-url-file would fail with exit 5"
+      else
+        say "plan: external database configured (no local PostgreSQL provisioning)"
+      fi
+    else
+      print_dependency_plan
+    fi
   fi
   print_plan
   exit 0
