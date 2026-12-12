@@ -14,7 +14,7 @@ use std::collections::HashSet;
 use std::future::Future;
 use std::path::Path;
 use std::pin::Pin;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, RwLock as StdRwLock};
 use tokio::sync::{mpsc, oneshot, Mutex as AsyncMutex, RwLock};
 use tracing::{info, warn};
@@ -175,11 +175,17 @@ struct PluginSlotInner {
     instance_id: String,
     /// Current number of in-flight executions.
     inflight: AtomicUsize,
+    /// Identity of the currently executing call. Timeout watchdogs compare
+    /// this before quarantining so a stale watchdog can never interrupt a
+    /// different (newer) call that happens to be running on the same slot.
+    active_call: Mutex<Option<u64>>,
     quarantined: AtomicBool,
     /// Lock-free epoch interrupt captured while the host object is still
     /// accessible. Timeout handling must not block on the host mutex.
     interrupt: Option<PluginInterruptHandle>,
 }
+
+static NEXT_PLUGIN_CALL_ID: AtomicU64 = AtomicU64::new(1);
 
 /// Plugin API/event calls are serialized behind the host mutex: there is no
 /// per-plugin concurrency setting.  This constant documents (and enforces) the
@@ -213,7 +219,23 @@ struct PluginExecutionPermit<'a> {
 
 impl Drop for PluginExecutionPermit<'_> {
     fn drop(&mut self) {
+        *self
+            .slot
+            .active_call
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
         self.slot.inflight.fetch_sub(1, Ordering::Release);
+    }
+}
+
+/// Sets a completion flag when a blocking plugin task leaves, so its timeout
+/// watchdog can stop even while the task is still queued for the execution
+/// gate.
+struct PluginTaskCompletion(Arc<AtomicBool>);
+
+impl Drop for PluginTaskCompletion {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Release);
     }
 }
 
@@ -226,6 +248,7 @@ impl PluginSlotInner {
             meta_cache: StdRwLock::new(meta),
             instance_id,
             inflight: AtomicUsize::new(0),
+            active_call: Mutex::new(None),
             quarantined: AtomicBool::new(false),
             interrupt,
         })
@@ -235,11 +258,22 @@ impl PluginSlotInner {
         self.host.lock()
     }
 
-    fn try_execution(&self) -> Result<PluginExecutionPermit<'_>, PluginExecutionWaitError> {
+    fn try_execution(
+        &self,
+        call_id: Option<u64>,
+    ) -> Result<PluginExecutionPermit<'_>, PluginExecutionWaitError> {
         if self.quarantined.load(Ordering::Acquire) {
             return Err(PluginExecutionWaitError::Quarantined);
         }
         let max = MAX_CONCURRENT_PLUGIN_CALLS;
+        // Serialize the gate check, the inflight transition and publishing the
+        // active call id. A timeout watchdog therefore observes either the
+        // previous call or this one, never an in-between state where the call
+        // holds the gate but is invisible to quarantine.
+        let mut active_call = self
+            .active_call
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         let current = self.inflight.load(Ordering::Acquire);
         if current >= max {
             return Err(PluginExecutionWaitError::Capacity);
@@ -247,16 +281,26 @@ impl PluginSlotInner {
         self.inflight
             .compare_exchange(current, current + 1, Ordering::AcqRel, Ordering::Acquire)
             .map_err(|_| PluginExecutionWaitError::Race)?;
+        *active_call = call_id;
         Ok(PluginExecutionPermit { slot: self })
     }
 
     fn wait_for_execution_until(
         &self,
         deadline: std::time::Instant,
+        call_id: Option<u64>,
     ) -> Result<PluginExecutionPermit<'_>, PluginExecutionWaitError> {
         loop {
-            match self.try_execution() {
-                Ok(permit) => return Ok(permit),
+            match self.try_execution(call_id) {
+                Ok(permit) => {
+                    // A call that only acquired the gate after its deadline
+                    // must not start executing; otherwise a timeout watchdog
+                    // that already ticked could be unable to observe it.
+                    if std::time::Instant::now() >= deadline {
+                        return Err(PluginExecutionWaitError::Deadline);
+                    }
+                    return Ok(permit);
+                }
                 Err(PluginExecutionWaitError::Capacity) => {
                     if std::time::Instant::now() >= deadline {
                         return Err(PluginExecutionWaitError::Deadline);
@@ -295,6 +339,15 @@ impl PluginSlotInner {
 
     fn is_quarantined(&self) -> bool {
         self.quarantined.load(Ordering::Acquire)
+    }
+
+    /// True when the identified call still holds this slot's execution gate.
+    fn is_active_call(&self, call_id: u64) -> bool {
+        *self
+            .active_call
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            == Some(call_id)
     }
 
     fn update_meta(&self, meta: PluginMeta) {
@@ -987,16 +1040,27 @@ impl PluginManager {
                          slot: PluginSlot| {
             let event = (*event).clone();
             let call_timeout_ms = self.runtime.call_timeout_ms;
+            let timeout = std::time::Duration::from_millis(call_timeout_ms.max(1));
+            // Unique identity for this call. The watchdog only quarantines
+            // when this exact call still holds the execution gate, so a
+            // watchdog that fires after a normal completion cannot interrupt a
+            // later call on the same plugin.
+            let call_id = NEXT_PLUGIN_CALL_ID.fetch_add(1, Ordering::Relaxed);
+            let watchdog_slot = Arc::clone(&slot);
+            let completed = Arc::new(AtomicBool::new(false));
+            let completed_in_task = Arc::clone(&completed);
             tasks.spawn_blocking(move || {
+                let _completed = PluginTaskCompletion(completed_in_task);
                 let execution_deadline = std::time::Instant::now()
                     + std::time::Duration::from_millis(call_timeout_ms.max(1));
-                let _execution = match slot.wait_for_execution_until(execution_deadline) {
-                    Ok(permit) => permit,
-                    Err(reason) => {
-                        warn!(%reason, "plugin event could not acquire its execution slot");
-                        return None;
-                    }
-                };
+                let _execution =
+                    match slot.wait_for_execution_until(execution_deadline, Some(call_id)) {
+                        Ok(permit) => permit,
+                        Err(reason) => {
+                            warn!(%reason, "plugin event could not acquire its execution slot");
+                            return None;
+                        }
+                    };
                 let mut plugin = slot.lock().unwrap_or_else(|e| e.into_inner());
                 if !plugin.meta().enabled {
                     return None;
@@ -1017,6 +1081,37 @@ impl PluginManager {
                     }
                 }
             });
+
+            // Per-plugin wall-clock watchdog. Quarantining from the event-wide
+            // deadline used to catch every plugin that happened to still be
+            // executing (including healthy ones started later), so one slow
+            // plugin disabled unrelated plugins until an operator re-enabled
+            // them. Each call now carries its own deadline and interrupts only
+            // its own slot.
+            tokio::spawn(async move {
+                loop {
+                    tokio::time::sleep(timeout).await;
+                    if completed.load(Ordering::Acquire) {
+                        return;
+                    }
+                    if watchdog_slot.is_active_call(call_id) {
+                        warn!(
+                            plugin_instance = %watchdog_slot.instance_id,
+                            timeout_ms = call_timeout_ms,
+                            "plugin event exceeded its deadline; quarantining this plugin only"
+                        );
+                        watchdog_slot.quarantine();
+                        return;
+                    }
+                    // Still queued behind another execution on this plugin.
+                    // Keep watching: if this call later acquires the gate and
+                    // hangs, the next tick quarantines it. The queued wait
+                    // itself is bounded by the call deadline.
+                    if watchdog_slot.is_quarantined() {
+                        return;
+                    }
+                }
+            });
         };
 
         for _ in 0..concurrency {
@@ -1032,13 +1127,12 @@ impl PluginManager {
             if remaining.is_zero() {
                 warn!(
                     timeout_ms = self.runtime.call_timeout_ms,
-                    "plugin event deadline exceeded"
+                    "plugin event deadline exceeded; per-plugin watchdogs decide quarantine"
                 );
-                for slot in &slots {
-                    if slot.inflight.load(Ordering::Acquire) > 0 {
-                        slot.quarantine();
-                    }
-                }
+                // Do not quarantine every inflight slot here: tasks started
+                // later in this event are still inside their own deadline.
+                // Their watchdogs interrupt only the calls that actually
+                // exceed it.
                 tasks.abort_all();
                 break;
             }
@@ -1051,13 +1145,8 @@ impl PluginManager {
                 Err(_) => {
                     warn!(
                         timeout_ms = self.runtime.call_timeout_ms,
-                        "plugin event deadline exceeded"
+                        "plugin event deadline exceeded; per-plugin watchdogs decide quarantine"
                     );
-                    for slot in &slots {
-                        if slot.inflight.load(Ordering::Acquire) > 0 {
-                            slot.quarantine();
-                        }
-                    }
                     tasks.abort_all();
                     break;
                 }
@@ -1095,7 +1184,7 @@ impl PluginManager {
         let mut task = tokio::task::spawn_blocking(move || {
             let execution_deadline = std::time::Instant::now() + execution_timeout;
             let _execution = call_slot
-                .wait_for_execution_until(execution_deadline)
+                .wait_for_execution_until(execution_deadline, None)
                 .map_err(|err| format!("{err:?}"))?;
             // The host mutex serializes API calls and the execution permit
             // admits a single in-flight call per plugin (see
@@ -1511,6 +1600,118 @@ mod tests {
         }
     }
 
+    /// Healthy host whose first call is held by the test until after the
+    /// event-wide deadline has expired. It never exceeds its own per-call
+    /// deadline, so it must not be quarantined when another plugin hangs.
+    struct GatedHost {
+        meta: PluginMeta,
+        calls: Arc<AtomicUsize>,
+        entered: Arc<AtomicUsize>,
+        gate: Arc<(std::sync::Mutex<bool>, std::sync::Condvar)>,
+    }
+
+    impl PluginHost for GatedHost {
+        fn meta(&self) -> &PluginMeta {
+            &self.meta
+        }
+        fn meta_mut(&mut self) -> &mut PluginMeta {
+            &mut self.meta
+        }
+        fn init(&mut self) -> Result<(), String> {
+            Ok(())
+        }
+        fn cleanup(&mut self) {}
+        fn trigger_event(&mut self, _event: &PluginEvent) -> Result<Vec<String>, String> {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            self.entered.fetch_add(1, Ordering::SeqCst);
+            let (lock, condvar) = &*self.gate;
+            let mut released = lock.lock().unwrap_or_else(|e| e.into_inner());
+            while !*released {
+                released = condvar.wait(released).unwrap_or_else(|e| e.into_inner());
+            }
+            Ok(vec!["healthy".to_string()])
+        }
+        fn call_api(
+            &mut self,
+            _method: &str,
+            _args: &[serde_json::Value],
+        ) -> Result<serde_json::Value, String> {
+            Ok(serde_json::Value::Null)
+        }
+    }
+
+    fn gated_slot(
+        name: &str,
+        calls: &Arc<AtomicUsize>,
+        entered: &Arc<AtomicUsize>,
+        gate: &Arc<(std::sync::Mutex<bool>, std::sync::Condvar)>,
+    ) -> PluginSlot {
+        let meta = PluginMeta {
+            info: PluginInfo::new(name, "0.1.0", "test", "gated host"),
+            path: format!("{name}.wasm"),
+            state: PluginState::Enabled,
+            enabled: true,
+        };
+        PluginSlotInner::new(
+            Box::new(GatedHost {
+                meta,
+                calls: Arc::clone(calls),
+                entered: Arc::clone(entered),
+                gate: Arc::clone(gate),
+            }),
+            format!("{name}@1"),
+        )
+    }
+
+    /// Healthy but deliberately slow host used to stagger event concurrency so
+    /// the gated plugin starts after the first task has already completed.
+    struct SlowHost {
+        meta: PluginMeta,
+        calls: Arc<AtomicUsize>,
+        delay: std::time::Duration,
+    }
+
+    impl PluginHost for SlowHost {
+        fn meta(&self) -> &PluginMeta {
+            &self.meta
+        }
+        fn meta_mut(&mut self) -> &mut PluginMeta {
+            &mut self.meta
+        }
+        fn init(&mut self) -> Result<(), String> {
+            Ok(())
+        }
+        fn cleanup(&mut self) {}
+        fn trigger_event(&mut self, _event: &PluginEvent) -> Result<Vec<String>, String> {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            std::thread::sleep(self.delay);
+            Ok(vec!["slow-but-healthy".to_string()])
+        }
+    }
+
+    fn slow_slot(name: &str, delay: std::time::Duration, calls: &Arc<AtomicUsize>) -> PluginSlot {
+        let meta = PluginMeta {
+            info: PluginInfo::new(name, "0.1.0", "test", "slow healthy host"),
+            path: format!("{name}.wasm"),
+            state: PluginState::Enabled,
+            enabled: true,
+        };
+        PluginSlotInner::new(
+            Box::new(SlowHost {
+                meta,
+                calls: Arc::clone(calls),
+                delay,
+            }),
+            format!("{name}@1"),
+        )
+    }
+
+    fn release_gate(gate: &Arc<(std::sync::Mutex<bool>, std::sync::Condvar)>) {
+        let (lock, condvar) = &**gate;
+        *lock.lock().unwrap_or_else(|e| e.into_inner()) = true;
+        condvar.notify_all();
+    }
+
     fn blocking_slot(
         cancelled: &Arc<AtomicBool>,
         calls: &Arc<AtomicUsize>,
@@ -1598,6 +1799,114 @@ mod tests {
             calls.load(Ordering::SeqCst),
             calls_after_timeout,
             "quarantined plugin must not receive later events"
+        );
+    }
+
+    /// P2-4 negative control: when one plugin hangs, the event-wide deadline
+    /// must not quarantine unrelated plugins that are still executing inside
+    /// their own per-call deadline. Only the timed-out slot is interrupted;
+    /// healthy plugins keep serving later events.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn event_deadline_quarantines_only_the_plugin_that_timed_out() {
+        let runtime = WasmRuntimeConfig {
+            call_timeout_ms: 1_000,
+            max_event_concurrency: 2,
+            ..WasmRuntimeConfig::default()
+        };
+        let manager = PluginManager::new(
+            "",
+            Arc::new(crate::extensions::ExtensionManager::new_in_memory()),
+            runtime,
+        );
+
+        // A: hangs until its own watchdog interrupts it.
+        let a_cancelled = Arc::new(AtomicBool::new(false));
+        let a_calls = Arc::new(AtomicUsize::new(0));
+        let a_finished = Arc::new(AtomicBool::new(false));
+        let a = blocking_slot(&a_cancelled, &a_calls, &a_finished);
+
+        // B: finishes 500 ms into the event and lets C start afterwards.
+        let b_calls = Arc::new(AtomicUsize::new(0));
+        let b = slow_slot("healthy-b", std::time::Duration::from_millis(500), &b_calls);
+
+        // C: healthy but gated, so it is still running at the event-wide
+        // deadline while staying well inside its own per-call deadline.
+        let c_calls = Arc::new(AtomicUsize::new(0));
+        let c_entered = Arc::new(AtomicUsize::new(0));
+        let gate = Arc::new((std::sync::Mutex::new(false), std::sync::Condvar::new()));
+        let c = gated_slot("healthy-c", &c_calls, &c_entered, &gate);
+
+        manager
+            .plugins
+            .write()
+            .await
+            .extend([Arc::clone(&a), Arc::clone(&b), Arc::clone(&c)]);
+
+        let event = PluginEvent::UserConnect {
+            user_id: 1,
+            user_name: "test".to_string(),
+            user_ip: "127.0.0.1".to_string(),
+        };
+
+        let results =
+            tokio::time::timeout(std::time::Duration::from_secs(5), manager.trigger(&event))
+                .await
+                .expect("the event must return at its deadline");
+        assert!(
+            results
+                .iter()
+                .any(|result| result.plugin_name == "healthy-b"),
+            "the fast healthy plugin must have completed"
+        );
+        for _ in 0..100 {
+            if a.is_quarantined() {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        assert!(a.is_quarantined(), "the hung plugin must be quarantined");
+        assert!(
+            !c.is_quarantined(),
+            "a healthy plugin still inside its own deadline must not be quarantined"
+        );
+
+        // Release C's first call: it finishes normally before its watchdog.
+        release_gate(&gate);
+        for _ in 0..200 {
+            if c_calls.load(Ordering::SeqCst) == 1 && c.inflight.load(Ordering::Acquire) == 0 {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        assert_eq!(
+            c_calls.load(Ordering::SeqCst),
+            1,
+            "the gated plugin must have executed exactly once"
+        );
+        assert!(
+            !c.is_quarantined(),
+            "finishing after the event-wide deadline but within its own deadline must stay healthy"
+        );
+
+        let results =
+            tokio::time::timeout(std::time::Duration::from_secs(5), manager.trigger(&event))
+                .await
+                .expect("the follow-up event must complete");
+        assert!(
+            results
+                .iter()
+                .any(|result| result.plugin_name == "healthy-c"),
+            "the healthy plugin must still serve later events"
+        );
+        assert_eq!(
+            c_calls.load(Ordering::SeqCst),
+            2,
+            "the healthy plugin's later call must execute"
+        );
+        assert_eq!(
+            a_calls.load(Ordering::SeqCst),
+            1,
+            "the quarantined plugin must not receive another event"
         );
     }
 }

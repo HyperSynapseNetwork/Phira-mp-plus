@@ -192,6 +192,12 @@ static NEXT_SUPERVISOR_GENERATION: AtomicU64 = AtomicU64::new(1);
 static NEXT_TASK_ID: AtomicU64 = AtomicU64::new(1);
 static SHUTDOWN_PHASE: AtomicBool = AtomicBool::new(false);
 static CRITICAL_FAILURES: AtomicU64 = AtomicU64::new(0);
+/// Subsystem degradations that may clear themselves once the dependency
+/// recovers (for example the server-instance heartbeat). This is deliberately
+/// separate from [`CRITICAL_FAILURES`]: a critical task exit is permanent,
+/// while a transient dependency outage must not lock readiness forever.
+static RECOVERABLE_DEGRADATIONS: once_cell::sync::Lazy<std::sync::RwLock<HashMap<String, String>>> =
+    once_cell::sync::Lazy::new(|| std::sync::RwLock::new(HashMap::new()));
 
 fn current_sender() -> Option<mpsc::Sender<SupervisorCmd>> {
     SUPERVISOR
@@ -237,6 +243,10 @@ pub fn init() {
     });
     SHUTDOWN_PHASE.store(false, Ordering::Release);
     CRITICAL_FAILURES.store(0, Ordering::Release);
+    RECOVERABLE_DEGRADATIONS
+        .write()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .clear();
     drop(guard);
 
     tokio::spawn(async move {
@@ -258,6 +268,107 @@ pub fn critical_failure_count() -> u64 {
 
 pub fn is_degraded() -> bool {
     critical_failure_count() > 0
+        || !RECOVERABLE_DEGRADATIONS
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .is_empty()
+}
+
+/// Record a degradation that can heal once its dependency recovers.
+///
+/// Unlike [`report_critical_failure`], the signal is not folded into the
+/// permanent critical counter: callers that observe a later success must use
+/// [`clear_recoverable_degraded`] so readiness can return to `ready` without a
+/// process restart.
+pub fn mark_recoverable_degraded(task: impl Into<String>, outcome: impl Into<String>) {
+    let task = task.into();
+    let outcome = outcome.into();
+    warn!(
+        task = %task,
+        outcome = %outcome,
+        "recoverable subsystem degradation reported"
+    );
+    RECOVERABLE_DEGRADATIONS
+        .write()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .insert(task, outcome);
+}
+
+/// Clear a previously reported recoverable degradation.
+///
+/// Returns `true` when the subsystem was degraded, which lets the caller log
+/// the recovery exactly once.
+pub fn clear_recoverable_degraded(task: &str) -> bool {
+    let removed = RECOVERABLE_DEGRADATIONS
+        .write()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .remove(task)
+        .is_some();
+    if removed {
+        info!(task = %task, "recoverable subsystem degradation cleared");
+    }
+    removed
+}
+
+/// Active recoverable degradation names, sorted for stable diagnostics.
+pub fn recoverable_degradations() -> Vec<String> {
+    let guard = RECOVERABLE_DEGRADATIONS
+        .read()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let mut names: Vec<String> = guard.keys().cloned().collect();
+    names.sort_unstable();
+    names
+}
+
+/// Consecutive-failure tracker for a subsystem whose degradation is
+/// recoverable.
+///
+/// The first [`Self::FAILURE_THRESHOLD`] consecutive failures only log a
+/// warning; crossing the threshold reports one degradation. A subsequent
+/// success reports exactly one recovery and resets the counter, so a healthy
+/// heartbeat removes the readiness block instead of leaving it latched until
+/// the process restarts.
+#[derive(Debug, Default)]
+pub struct RecoverableFailureTracker {
+    consecutive_failures: u32,
+    degraded: bool,
+}
+
+impl RecoverableFailureTracker {
+    pub const FAILURE_THRESHOLD: u32 = 3;
+
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Record one failure. Returns the consecutive-failure count exactly when
+    /// the tracker first crosses the degradation threshold.
+    pub fn record_failure(&mut self) -> Option<u32> {
+        self.consecutive_failures = self.consecutive_failures.saturating_add(1);
+        if !self.degraded && self.consecutive_failures >= Self::FAILURE_THRESHOLD {
+            self.degraded = true;
+            Some(self.consecutive_failures)
+        } else {
+            None
+        }
+    }
+
+    /// Record one success. Returns `true` when the subsystem was degraded and
+    /// readiness can recover.
+    pub fn record_success(&mut self) -> bool {
+        let recovered = self.degraded;
+        self.consecutive_failures = 0;
+        self.degraded = false;
+        recovered
+    }
+
+    pub fn consecutive_failures(&self) -> u32 {
+        self.consecutive_failures
+    }
+
+    pub fn is_degraded(&self) -> bool {
+        self.degraded
+    }
 }
 
 async fn run_supervisor(mut rx: mpsc::Receiver<SupervisorCmd>) {

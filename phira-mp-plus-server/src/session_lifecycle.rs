@@ -454,13 +454,18 @@ impl User {
         }
 
         if let Some(room) = room.as_ref() {
-            let is_playing = room
+            // Capture the round incarnation that was open when the disconnect
+            // started. The grace expiry must never abort a later round that
+            // started while the player was still inside the grace window.
+            let playing_snapshot = room
                 .server
                 .upgrade()
                 .and_then(|s| s.room_snapshot(&room.id.to_string()))
-                .map(|snap| matches!(snap.stripped, phira_mp_common::StrippedRoomState::Playing))
-                .unwrap_or(false);
-            if is_playing {
+                .filter(|snap| {
+                    matches!(snap.stripped, phira_mp_common::StrippedRoomState::Playing)
+                });
+            if let Some(playing_snapshot) = playing_snapshot {
+                let grace_round_id = playing_snapshot.round_id;
                 let grace_secs = self.server.config.idle.playing_reconnect_grace_secs;
                 if grace_secs > 0 {
                     warn!(
@@ -514,25 +519,29 @@ impl User {
                             if let Some(room) = room {
                                 let room_id = room.id.clone();
                                 if let Some(server) = room.server.upgrade() {
-                                    // Grace expiry aborts the round the user was
-                                    // actually in; pin the incarnation so a fast
-                                    // A->B cycle is not aborted by this stale
-                                    // disconnect cleanup.
-                                    let round_id = server
+                                    // Abort only the round that was open when
+                                    // the grace began. If A ended and B started
+                                    // meanwhile, B must be left untouched; a
+                                    // missing/ended round needs no abort either.
+                                    let current_round_id = server
                                         .room_commands
                                         .room_snapshot(&room_id.to_string())
                                         .and_then(|snapshot| snapshot.round_id);
-                                    let _ = server
-                                        .room_commands
-                                        .abort_round(
-                                            &server,
-                                            &room_id.to_string(),
-                                            self_.id,
-                                            round_id,
-                                            None,
-                                            None,
-                                        )
-                                        .await;
+                                    if let Some(round_id) =
+                                        playing_grace_abort_round(grace_round_id, current_round_id)
+                                    {
+                                        let _ = server
+                                            .room_commands
+                                            .abort_round(
+                                                &server,
+                                                &room_id.to_string(),
+                                                self_.id,
+                                                Some(round_id),
+                                                None,
+                                                None,
+                                            )
+                                            .await;
+                                    }
                                 }
                                 let _ = self_
                                     .server
@@ -750,6 +759,20 @@ impl User {
     }
 }
 
+/// Decide whether a playing-reconnect grace expiry may abort the current
+/// round.
+///
+/// The round incarnation is captured when the grace starts. Only that same
+/// incarnation may be aborted: if round A ended and round B started while the
+/// player was dangling, aborting B would mutate a round the disconnected
+/// player never joined. A missing/ended round is also a no-op.
+fn playing_grace_abort_round(captured: Option<Uuid>, current: Option<Uuid>) -> Option<Uuid> {
+    match (captured, current) {
+        (Some(captured), Some(current)) if captured == current => Some(captured),
+        _ => None,
+    }
+}
+
 /// Expire a dangle grace marker: remove the user from the room and the
 /// registration map, then persist the final offline event. Shared by the
 /// initial disconnect grace and the failed-reconnect re-arm.
@@ -822,5 +845,41 @@ async fn expire_dangle_grace(user: Arc<User>, disconnected_session_id: Uuid, dan
         .await
     {
         warn!(user = user.id, kind = %e.kind(), "UserOffline enqueue failed in dangle grace");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::playing_grace_abort_round;
+    use uuid::Uuid;
+
+    /// P2-0 negative control: the playing-reconnect grace captures the round
+    /// that was open at disconnect. If round A ends and round B starts before
+    /// the grace expires, the stale cleanup must not abort B.
+    #[test]
+    fn playing_grace_aborts_only_the_round_captured_at_disconnect() {
+        let round_a = Uuid::new_v4();
+        let round_b = Uuid::new_v4();
+
+        assert_eq!(
+            playing_grace_abort_round(Some(round_a), Some(round_a)),
+            Some(round_a),
+            "the same round must still be abortable when the grace expires"
+        );
+        assert_eq!(
+            playing_grace_abort_round(Some(round_a), Some(round_b)),
+            None,
+            "a later round B must never be aborted by round A's grace expiry"
+        );
+        assert_eq!(
+            playing_grace_abort_round(Some(round_a), None),
+            None,
+            "an already-ended round needs no abort"
+        );
+        assert_eq!(
+            playing_grace_abort_round(None, Some(round_b)),
+            None,
+            "without a captured incarnation the current round is left alone"
+        );
     }
 }
