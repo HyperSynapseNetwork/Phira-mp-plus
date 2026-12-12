@@ -506,8 +506,8 @@ Wants=network-online.target
 Type=simple
 User=${SERVICE_USER}
 Group=${SERVICE_USER}
-WorkingDirectory="${DATA_DIR}"
-ExecStart="${PREFIX}/phira-mp-plus-server" --config "${ETC_DIR}/server_config.yml" --no-cli
+WorkingDirectory=${DATA_DIR}
+ExecStart=${PREFIX}/phira-mp-plus-server --config ${ETC_DIR}/server_config.yml --no-cli
 Restart=on-failure
 RestartSec=5
 KillSignal=SIGTERM
@@ -518,7 +518,7 @@ NoNewPrivileges=true
 ProtectSystem=strict
 ProtectHome=true
 PrivateTmp=true
-ReadWritePaths="${DATA_DIR}" "${DATA_DIR}/plugins" "${LOG_DIR}"
+ReadWritePaths=${DATA_DIR} ${DATA_DIR}/plugins ${LOG_DIR}
 # Wasmtime's Cranelift JIT requires writable+executable pages: do not add
 # MemoryDenyWriteExecute=true here.
 
@@ -1584,7 +1584,7 @@ self_test() {
 
   unit=$(render_unit)
   printf '%s' "$unit" | grep -Fq 'TimeoutStopSec=30' || fail 1 "unit stop timeout"
-  printf '%s' "$unit" | grep -Fq "ReadWritePaths=\"${DATA_DIR}\"" || fail 1 "unit readwrite paths"
+  printf '%s' "$unit" | grep -Fq "ReadWritePaths=${DATA_DIR}" || fail 1 "unit readwrite paths"
   if printf '%s' "$unit" | grep -Fq '^MemoryDenyWriteExecute='; then fail 1 "unit MDWE"; fi
 
   # Config must never be overwritten silently.
