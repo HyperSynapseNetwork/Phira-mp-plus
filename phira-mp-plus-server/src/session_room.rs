@@ -1518,6 +1518,15 @@ pub async fn abort(user: Arc<User>, deadline: Instant, origin: &CommandOrigin) -
     Ok(())
 }
 
+/// Whether a room may appear in player-facing room listings.
+///
+/// Hidden rooms are administrative-only: they remain reachable through the
+/// console and the local control socket, but must not be exposed through
+/// `QueryRoomInfo` (neither in the room map nor in the user to room index).
+fn room_listing_visible(hidden: bool) -> bool {
+    !hidden
+}
+
 pub async fn query_room_info(user: Arc<User>) -> Result<ServerCommand> {
     let rooms: Vec<(phira_mp_common::RoomId, Arc<crate::room::Room>)> = {
         let rooms_guard = user.server.rooms.read().await;
@@ -1529,6 +1538,9 @@ pub async fn query_room_info(user: Arc<User>) -> Result<ServerCommand> {
     let mut info: HashMap<phira_mp_common::RoomId, phira_mp_common::RoomData> = HashMap::new();
     let mut user_room_map: HashMap<i32, phira_mp_common::RoomId> = HashMap::new();
     for (id, room) in rooms {
+        if !room_listing_visible(room.control_snapshot().hidden) {
+            continue;
+        }
         for u in room.users().await {
             user_room_map.insert(u.id, id.clone());
         }
@@ -1588,5 +1600,20 @@ mod monitor_admission_tests {
                 "{category:?} must not join as a player"
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod room_listing_visibility_tests {
+    use super::room_listing_visible;
+
+    #[test]
+    fn hidden_room_is_not_listed() {
+        assert!(!room_listing_visible(true));
+    }
+
+    #[test]
+    fn normal_room_is_listed() {
+        assert!(room_listing_visible(false));
     }
 }

@@ -9,12 +9,13 @@ use crate::plugin_tcp::quota::{
 use crate::plugin_tcp::{
     lock, ConnectionMap, HandleReadBytesMap, PluginEventChannel, PluginTcpInternal, ReadBufMap,
 };
+use crate::server::accept::AcceptBackoff;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use tokio::io::AsyncReadExt;
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{mpsc, oneshot};
-use tracing::{error, info};
+use tracing::{error, info, warn};
 
 pub(crate) async fn tcp_connect(
     addr: &str,
@@ -165,11 +166,13 @@ async fn tcp_accept_loop(
     event_channel: Arc<PluginEventChannel>,
 ) {
     let mut next_conn: u64 = 1;
+    let mut accept_backoff = AcceptBackoff::new();
     loop {
         tokio::select! {
             accept = listener.accept() => {
                 match accept {
                     Ok((stream, addr)) => {
+                        accept_backoff.record_success();
                         let peer = addr.to_string();
                         let conn_handle = (listener_handle << 32) | next_conn;
                         next_conn += 1;
@@ -200,8 +203,24 @@ async fn tcp_accept_loop(
                         });
                     }
                     Err(e) => {
-                        error!(error = %e, "accept failed");
-                        continue;
+                        if let Some(pause) = accept_backoff.record_failure(&e) {
+                            if pause.log {
+                                warn!(
+                                    error = %e,
+                                    retry_delay_ms = pause.delay.as_millis(),
+                                    "plugin tcp accept failed: resources exhausted; backing off"
+                                );
+                            }
+                            tokio::select! {
+                                _ = tokio::time::sleep(pause.delay) => {}
+                                _ = &mut close_rx => {
+                                    info!(%listener_handle, "tcp listener shutting down");
+                                    break;
+                                }
+                            }
+                        } else {
+                            error!(error = %e, "accept failed");
+                        }
                     }
                 }
             }
