@@ -401,7 +401,7 @@ async fn main() -> Result<()> {
                 match result {
                     Ok(()) => accept_backoff.record_success(),
                     Err(err) => {
-                        let failure = accept_backoff.record_failure(&err);
+                        let failure = accept_backoff.record_failure_anyhow(&err);
                         match failure {
                             Some(pause) if pause.log => {
                                 warn!(

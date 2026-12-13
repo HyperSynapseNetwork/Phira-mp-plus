@@ -440,6 +440,15 @@ impl AcceptBackoff {
         })
     }
 
+    /// Record a failed `accept` call whose error type is `anyhow::Error`.
+    ///
+    /// The listener API wraps the underlying I/O error, so classify the
+    /// downcast error and report `None` for non-I/O failures.
+    pub fn record_failure_anyhow(&mut self, err: &anyhow::Error) -> Option<AcceptPause> {
+        err.downcast_ref::<std::io::Error>()
+            .and_then(|io_error| self.record_failure(io_error))
+    }
+
     /// Reset the backoff after a successful accept.
     pub fn record_success(&mut self) {
         self.next_delay = None;
@@ -518,7 +527,10 @@ mod tests {
         assert!(backoff.record_failure(&resource_error(11)).is_none());
         // An unrelated failure must not advance the exponential sequence.
         assert_eq!(
-            backoff.record_failure(&resource_error(24)).expect("pause").delay,
+            backoff
+                .record_failure(&resource_error(24))
+                .expect("pause")
+                .delay,
             ACCEPT_BACKOFF_INITIAL
         );
     }
@@ -534,5 +546,20 @@ mod tests {
             logged,
             vec![true, false, false, false, false, false, false, true, false]
         );
+    }
+
+    #[test]
+    fn anyhow_wrapped_io_errors_are_classified() {
+        let mut backoff = AcceptBackoff::new();
+        let wrapped = anyhow::Error::from(resource_error(24));
+        assert_eq!(
+            backoff
+                .record_failure_anyhow(&wrapped)
+                .expect("pause")
+                .delay,
+            ACCEPT_BACKOFF_INITIAL
+        );
+        let unrelated = anyhow::anyhow!("accept failed for another reason");
+        assert!(backoff.record_failure_anyhow(&unrelated).is_none());
     }
 }

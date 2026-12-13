@@ -530,7 +530,8 @@ mod tests {
             .read::<Vec<u8>>()
             .expect_err("oversized array length must be rejected");
         assert!(
-            err.to_string().contains(&(MAX_ARRAY_ELEMENTS + 1).to_string()),
+            err.to_string()
+                .contains(&(MAX_ARRAY_ELEMENTS + 1).to_string()),
             "error must name the declared length: {err}"
         );
     }
@@ -542,7 +543,9 @@ mod tests {
             let mut writer = BinaryWriter::new(&mut bytes);
             writer.uleb(MAX_ARRAY_ELEMENTS).expect("write length");
             for value in 0..MAX_ARRAY_ELEMENTS {
-                (value as u8).write_binary(&mut writer).expect("write element");
+                (value as u8)
+                    .write_binary(&mut writer)
+                    .expect("write element");
             }
         }
         let mut reader = BinaryReader::new(&bytes);
