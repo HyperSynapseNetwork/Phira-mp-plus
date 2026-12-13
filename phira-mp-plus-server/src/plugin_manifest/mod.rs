@@ -405,7 +405,7 @@ mod tests {
     #[test]
     fn rejects_invalid_names() {
         for name in ["", "..", "plugins/evil", "bad name", "名字"] {
-            let mut manifest = PluginManifestV2::from_legacy(name.to_string(), Vec::new());
+            let manifest = PluginManifestV2::from_legacy(name.to_string(), Vec::new());
             assert!(
                 manifest.validate().is_err(),
                 "name '{name}' must be rejected"
