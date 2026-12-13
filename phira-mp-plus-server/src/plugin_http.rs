@@ -334,17 +334,21 @@ impl PluginHttpServer {
                     .layer(crate::trusted_forwarded_http::TrustForwardedForLayer::new(
                         server.config.proxy_allow_cidr.clone(),
                     ));
-            tokio::spawn(async move {
-                info!(%proxy_addr, "HTTP server started (trusted X-Forwarded-For compatibility port)");
-                if let Err(err) = axum::serve(
-                    proxy_listener,
-                    proxy_app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
-                )
-                .await
-                {
-                    error!(?err, "trusted-forwarded-header HTTP server stopped");
-                }
-            });
+            crate::supervisor_actor::spawn_with_order(
+                "trusted-forwarded-http",
+                crate::supervisor_actor::ShutdownOrder::Listeners,
+                async move {
+                    info!(%proxy_addr, "HTTP server started (trusted X-Forwarded-For compatibility port)");
+                    if let Err(err) = axum::serve(
+                        proxy_listener,
+                        proxy_app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+                    )
+                    .await
+                    {
+                        error!(?err, "trusted-forwarded-header HTTP server stopped");
+                    }
+                },
+            );
         }
 
         axum::serve(listener, app.into_make_service())

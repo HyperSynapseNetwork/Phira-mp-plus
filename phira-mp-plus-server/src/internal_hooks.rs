@@ -102,7 +102,7 @@ pub async fn init_internal_hooks(
     // Spawn periodic playtime cache refresh（10s：欢迎语排行榜与数据库差异
     // 控制在 ≤10s，避免 60s 缓存让欢迎语排行榜明显滞后于实时游玩时长）。
     let hide = state.config.filtered_player_ids.clone();
-    tokio::spawn(async move {
+    crate::supervisor_actor::spawn_named("playtime-cache-refresh", async move {
         loop {
             tokio::time::sleep(std::time::Duration::from_secs(10)).await;
             refresh_playtime_cache(&hide).await;
@@ -112,7 +112,7 @@ pub async fn init_internal_hooks(
     // Periodic login_count reconciliation against mp_user_visits (hourly).
     // Keeps the aggregate counter aligned with the idempotent visit ledger.
     let reconcile_db = state.db_manager.clone();
-    tokio::spawn(async move {
+    crate::supervisor_actor::spawn_named("login-count-reconcile", async move {
         loop {
             tokio::time::sleep(std::time::Duration::from_secs(3600)).await;
             match reconcile_db.reconcile_login_counts().await {
