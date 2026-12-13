@@ -139,6 +139,46 @@ pub async fn dispatch_command(
     }
 }
 
+
+/// Read a required integer parameter that must fit in `i32`.
+///
+/// JSON numbers arrive as `i64`/`u64`; casting them with `as i32` silently
+/// wraps out-of-range values into a different id. Parameter parsing therefore
+/// rejects anything that does not fit instead of truncating.
+fn param_i32(params: &Value, key: &str) -> Result<i32, String> {
+    let value = params.get(key).ok_or_else(|| format!("{key} required"))?;
+    let raw = value
+        .as_i64()
+        .ok_or_else(|| format!("{key} must be an integer"))?;
+    i32::try_from(raw).map_err(|_| format!("{key} is out of range: {raw}"))
+}
+
+/// Read an optional integer parameter. `null` or an absent key means "not
+/// provided"; a present but non-integer or out-of-range value is a parameter
+/// error rather than a silent fallback.
+fn param_i32_opt(params: &Value, key: &str) -> Result<Option<i32>, String> {
+    match params.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(_) => param_i32(params, key).map(Some),
+    }
+}
+
+/// Read an optional list of `i32` parameters, rejecting out-of-range entries.
+fn param_i32_list(params: &Value, key: &str) -> Result<Vec<i32>, String> {
+    let Some(values) = params.get(key).and_then(Value::as_array) else {
+        return Ok(Vec::new());
+    };
+    values
+        .iter()
+        .map(|value| {
+            let raw = value
+                .as_i64()
+                .ok_or_else(|| format!("{key} entries must be integers"))?;
+            i32::try_from(raw).map_err(|_| format!("{key} entry is out of range: {raw}"))
+        })
+        .collect()
+}
+
 // ════════════════════════════════════════════════════════════════════
 // Room Commands
 // ════════════════════════════════════════════════════════════════════
@@ -191,11 +231,7 @@ async fn cmd_room_ready(state: &Arc<PlusServerState>, params: &Value) -> Result<
         .get("room_id")
         .and_then(Value::as_str)
         .ok_or_else(|| "room_id required".to_string())?;
-    let user_id = params
-        .get("user_id")
-        .and_then(Value::as_i64)
-        .map(|v| v as i32)
-        .ok_or_else(|| "user_id required".to_string())?;
+    let user_id = param_i32(params, "user_id")?;
     let admin_deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
     state
         .room_commands
@@ -262,11 +298,7 @@ async fn cmd_room_set_chart(state: &Arc<PlusServerState>, params: &Value) -> Res
         .get("room_id")
         .and_then(Value::as_str)
         .ok_or_else(|| "room_id required".to_string())?;
-    let chart_id = params
-        .get("chart_id")
-        .and_then(Value::as_i64)
-        .map(|v| v as i32)
-        .ok_or_else(|| "chart_id (int) required".to_string())?;
+    let chart_id = param_i32(params, "chart_id")?;
     // chart_name 可选；缺省时从 Phira API 拉取（与 CLI room set chart-id 一致）。
     let chart_name = match params.get("chart_name").and_then(Value::as_str) {
         Some(name) if !name.is_empty() => name.to_string(),
@@ -299,10 +331,7 @@ async fn cmd_room_set_host(state: &Arc<PlusServerState>, params: &Value) -> Resu
         .get("room_id")
         .and_then(Value::as_str)
         .ok_or_else(|| "room_id required".to_string())?;
-    let host_id = params
-        .get("host_id")
-        .and_then(Value::as_i64)
-        .map(|v| v as i32);
+    let host_id = param_i32_opt(params, "host_id")?;
     state.room_commands.set_host(state, room_id, host_id).await
 }
 
@@ -311,11 +340,7 @@ async fn cmd_room_kick(state: &Arc<PlusServerState>, params: &Value) -> Result<V
         .get("room_id")
         .and_then(Value::as_str)
         .ok_or_else(|| "room_id required".to_string())?;
-    let user_id = params
-        .get("user_id")
-        .and_then(Value::as_i64)
-        .map(|v| v as i32)
-        .ok_or_else(|| "user_id required".to_string())?;
+    let user_id = param_i32(params, "user_id")?;
     state.room_commands.kick_user(state, room_id, user_id).await
 }
 
@@ -327,11 +352,7 @@ async fn cmd_room_force_move(
         .get("room_id")
         .and_then(Value::as_str)
         .ok_or_else(|| "room_id required".to_string())?;
-    let user_id = params
-        .get("user_id")
-        .and_then(Value::as_i64)
-        .map(|v| v as i32)
-        .ok_or_else(|| "user_id required".to_string())?;
+    let user_id = param_i32(params, "user_id")?;
     let monitor = params
         .get("monitor")
         .and_then(Value::as_bool)
@@ -482,11 +503,7 @@ async fn cmd_room_chat_send(state: &Arc<PlusServerState>, params: &Value) -> Res
         .get("room_id")
         .and_then(Value::as_str)
         .ok_or_else(|| "room_id required".to_string())?;
-    let user_id = params
-        .get("user_id")
-        .and_then(Value::as_i64)
-        .map(|v| v as i32)
-        .ok_or_else(|| "user_id required".to_string())?;
+    let user_id = param_i32(params, "user_id")?;
     let content = params
         .get("content")
         .and_then(Value::as_str)
@@ -702,11 +719,7 @@ async fn cmd_room_ban(state: &Arc<PlusServerState>, params: &Value) -> Result<Va
         .get("room_id")
         .and_then(Value::as_str)
         .ok_or_else(|| "room_id required".to_string())?;
-    let user_id = params
-        .get("user_id")
-        .and_then(Value::as_i64)
-        .map(|v| v as i32)
-        .ok_or_else(|| "user_id required".to_string())?;
+    let user_id = param_i32(params, "user_id")?;
     let reason = params
         .get("reason")
         .and_then(Value::as_str)
@@ -732,11 +745,7 @@ async fn cmd_room_unban(state: &Arc<PlusServerState>, params: &Value) -> Result<
         .get("room_id")
         .and_then(Value::as_str)
         .ok_or_else(|| "room_id required".to_string())?;
-    let user_id = params
-        .get("user_id")
-        .and_then(Value::as_i64)
-        .map(|v| v as i32)
-        .ok_or_else(|| "user_id required".to_string())?;
+    let user_id = param_i32(params, "user_id")?;
     let room = resolve_room(state, room_id).await?;
     state
         .ban_manager
@@ -789,11 +798,7 @@ async fn cmd_room_whitelist_add(
         .get("room_id")
         .and_then(Value::as_str)
         .ok_or_else(|| "room_id required".to_string())?;
-    let user_id = params
-        .get("user_id")
-        .and_then(Value::as_i64)
-        .map(|v| v as i32)
-        .ok_or_else(|| "user_id required".to_string())?;
+    let user_id = param_i32(params, "user_id")?;
     let room = resolve_room(state, room_id).await?;
     state
         .ban_manager
@@ -811,11 +816,7 @@ async fn cmd_room_whitelist_remove(
         .get("room_id")
         .and_then(Value::as_str)
         .ok_or_else(|| "room_id required".to_string())?;
-    let user_id = params
-        .get("user_id")
-        .and_then(Value::as_i64)
-        .map(|v| v as i32)
-        .ok_or_else(|| "user_id required".to_string())?;
+    let user_id = param_i32(params, "user_id")?;
     let room = resolve_room(state, room_id).await?;
     state
         .ban_manager
@@ -862,11 +863,7 @@ async fn cmd_room_list(state: &Arc<PlusServerState>, _params: &Value) -> Result<
 // ════════════════════════════════════════════════════════════════════
 
 async fn cmd_player_ban(state: &Arc<PlusServerState>, params: &Value) -> Result<Value, String> {
-    let user_id = params
-        .get("user_id")
-        .and_then(Value::as_i64)
-        .map(|v| v as i32)
-        .ok_or_else(|| "user_id required".to_string())?;
+    let user_id = param_i32(params, "user_id")?;
     let reason = params
         .get("reason")
         .and_then(Value::as_str)
@@ -877,11 +874,7 @@ async fn cmd_player_ban(state: &Arc<PlusServerState>, params: &Value) -> Result<
 }
 
 async fn cmd_player_unban(state: &Arc<PlusServerState>, params: &Value) -> Result<Value, String> {
-    let user_id = params
-        .get("user_id")
-        .and_then(Value::as_i64)
-        .map(|v| v as i32)
-        .ok_or_else(|| "user_id required".to_string())?;
+    let user_id = param_i32(params, "user_id")?;
     state.ban_manager.unban_user(user_id).await?;
     Ok(serde_json::json!({"user_id": user_id}))
 }
@@ -947,11 +940,7 @@ async fn cmd_player_ip_history(
     state: &Arc<PlusServerState>,
     params: &Value,
 ) -> Result<Value, String> {
-    let user_id = params
-        .get("user_id")
-        .and_then(Value::as_i64)
-        .map(|v| v as i32)
-        .ok_or_else(|| "user_id required".to_string())?;
+    let user_id = param_i32(params, "user_id")?;
     let db = &state.db_manager;
     let crate::db::DbManager::Pg(pool) = db;
     let history = state.ban_manager.user_ip_history(user_id, pool).await;
@@ -959,11 +948,7 @@ async fn cmd_player_ip_history(
 }
 
 async fn cmd_player_info(state: &Arc<PlusServerState>, params: &Value) -> Result<Value, String> {
-    let user_id = params
-        .get("user_id")
-        .and_then(Value::as_i64)
-        .map(|v| v as i32)
-        .ok_or_else(|| "user_id required".to_string())?;
+    let user_id = param_i32(params, "user_id")?;
 
     let users = state.users.read().await;
     let user = users.get(&user_id).map(Arc::clone);
@@ -993,11 +978,7 @@ async fn cmd_player_info(state: &Arc<PlusServerState>, params: &Value) -> Result
 }
 
 async fn cmd_player_kick(state: &Arc<PlusServerState>, params: &Value) -> Result<Value, String> {
-    let user_id = params
-        .get("user_id")
-        .and_then(Value::as_i64)
-        .map(|v| v as i32)
-        .ok_or_else(|| "user_id required".to_string())?;
+    let user_id = param_i32(params, "user_id")?;
     let reason = params
         .get("reason")
         .and_then(Value::as_str)
@@ -1014,11 +995,7 @@ async fn cmd_admin_id_list(state: &Arc<PlusServerState>, _params: &Value) -> Res
 
 /// `admin.id_add` — 添加管理员 ID。
 async fn cmd_admin_id_add(state: &Arc<PlusServerState>, params: &Value) -> Result<Value, String> {
-    let user_id = params
-        .get("user_id")
-        .and_then(Value::as_i64)
-        .map(|v| v as i32)
-        .ok_or_else(|| "user_id required".to_string())?;
+    let user_id = param_i32(params, "user_id")?;
     let ids = state.add_admin_id(user_id).await;
     Ok(serde_json::json!({ "admin_ids": ids }))
 }
@@ -1028,26 +1005,14 @@ async fn cmd_admin_id_remove(
     state: &Arc<PlusServerState>,
     params: &Value,
 ) -> Result<Value, String> {
-    let user_id = params
-        .get("user_id")
-        .and_then(Value::as_i64)
-        .map(|v| v as i32)
-        .ok_or_else(|| "user_id required".to_string())?;
+    let user_id = param_i32(params, "user_id")?;
     let ids = state.remove_admin_id(user_id).await;
     Ok(serde_json::json!({ "admin_ids": ids }))
 }
 
 /// `admin.id_set` — 整体设置管理员 ID 列表。
 async fn cmd_admin_id_set(state: &Arc<PlusServerState>, params: &Value) -> Result<Value, String> {
-    let ids: Vec<i32> = params
-        .get("user_ids")
-        .and_then(Value::as_array)
-        .map(|arr| {
-            arr.iter()
-                .filter_map(|v| v.as_i64().map(|x| x as i32))
-                .collect()
-        })
-        .unwrap_or_default();
+    let ids: Vec<i32> = param_i32_list(params, "user_ids")?;
     let ids = state.set_admin_ids(ids).await;
     Ok(serde_json::json!({ "admin_ids": ids }))
 }
@@ -1203,11 +1168,7 @@ async fn cmd_broadcast_room(state: &Arc<PlusServerState>, params: &Value) -> Res
 }
 
 async fn cmd_broadcast_user(state: &Arc<PlusServerState>, params: &Value) -> Result<Value, String> {
-    let user_id = params
-        .get("user_id")
-        .and_then(Value::as_i64)
-        .map(|v| v as i32)
-        .ok_or_else(|| "user_id required".to_string())?;
+    let user_id = param_i32(params, "user_id")?;
     let message = params
         .get("message")
         .and_then(Value::as_str)
@@ -1280,6 +1241,20 @@ async fn cmd_plugin_reload(state: &Arc<PlusServerState>) -> Result<Value, String
     Ok(serde_json::json!({"loaded": count}))
 }
 
+/// Stable label for a plugin lifecycle state.
+///
+/// The diagnostic `Debug` rendering of `PluginState::Error` embeds the load
+/// error, which can contain host paths; only the fixed label is echoed.
+fn plugin_state_label(state: &crate::plugin::PluginState) -> &'static str {
+    use crate::plugin::PluginState;
+    match state {
+        PluginState::Loaded => "loaded",
+        PluginState::Enabled => "enabled",
+        PluginState::Disabled => "disabled",
+        PluginState::Error(_) => "error",
+    }
+}
+
 async fn cmd_plugin_info(state: &Arc<PlusServerState>, params: &Value) -> Result<Value, String> {
     let name = params
         .get("name")
@@ -1290,14 +1265,15 @@ async fn cmd_plugin_info(state: &Arc<PlusServerState>, params: &Value) -> Result
         .iter()
         .find(|p| p.info.name == name)
         .ok_or_else(|| format!("plugin '{name}' not found"))?;
+    // Echo only the manifest metadata and a fixed lifecycle label; the
+    // on-disk path and raw error text stay server-side.
     Ok(serde_json::json!({
         "name": plugin.info.name,
         "version": plugin.info.version,
         "author": plugin.info.author,
         "description": plugin.info.description,
         "enabled": plugin.enabled,
-        "state": format!("{:?}", plugin.state),
-        "path": plugin.path,
+        "state": plugin_state_label(&plugin.state),
     }))
 }
 
@@ -1415,10 +1391,7 @@ async fn cmd_persist_touches(
         .get("round_uuid")
         .and_then(Value::as_str)
         .map(str::to_string);
-    let player = params
-        .get("player_id")
-        .and_then(Value::as_i64)
-        .map(|v| v as i32);
+    let player = param_i32_opt(params, "player_id")?;
     let args = vec![
         serde_json::json!(since),
         serde_json::json!(limit),
@@ -1444,10 +1417,7 @@ async fn cmd_persist_judges(state: &Arc<PlusServerState>, params: &Value) -> Res
         .get("round_uuid")
         .and_then(Value::as_str)
         .map(str::to_string);
-    let player = params
-        .get("player_id")
-        .and_then(Value::as_i64)
-        .map(|v| v as i32);
+    let player = param_i32_opt(params, "player_id")?;
     let args = vec![
         serde_json::json!(since),
         serde_json::json!(limit),
@@ -1467,10 +1437,7 @@ async fn cmd_persist_rounds(state: &Arc<PlusServerState>, params: &Value) -> Res
         .clamp(1, 1000) as usize;
     let offset = params.get("offset").and_then(Value::as_u64).unwrap_or(0) as usize;
     let round_uuid = params.get("round_uuid").and_then(Value::as_str);
-    let player_id = params
-        .get("player_id")
-        .and_then(Value::as_i64)
-        .map(|v| v as i32);
+    let player_id = param_i32_opt(params, "player_id")?;
 
     let filtered = state
         .round_store
@@ -1492,4 +1459,62 @@ async fn cmd_persist_rounds(state: &Arc<PlusServerState>, params: &Value) -> Res
         "items": rounds, "count": count, "total": total,
         "offset": offset, "next_offset": next_offset
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{param_i32, param_i32_list, param_i32_opt, plugin_state_label};
+    use crate::plugin::PluginState;
+    use serde_json::json;
+
+    #[test]
+    fn param_i32_accepts_in_range_ids() {
+        assert_eq!(param_i32(&json!({"user_id": 7}), "user_id"), Ok(7));
+        assert_eq!(param_i32(&json!({"user_id": -1}), "user_id"), Ok(-1));
+        assert_eq!(param_i32(&json!({"user_id": i32::MAX}), "user_id"), Ok(i32::MAX));
+        assert_eq!(param_i32(&json!({"user_id": i32::MIN}), "user_id"), Ok(i32::MIN));
+    }
+
+    #[test]
+    fn param_i32_rejects_missing_and_non_integer_values() {
+        assert!(param_i32(&json!({}), "user_id").is_err());
+        assert!(param_i32(&json!({"user_id": "7"}), "user_id").is_err());
+        assert!(param_i32(&json!({"user_id": 1.5}), "user_id").is_err());
+    }
+
+    #[test]
+    fn param_i32_rejects_out_of_range_values() {
+        // `as i32` would wrap both of these into a different existing id.
+        let too_large = json!({"user_id": i64::from(i32::MAX) + 1});
+        assert!(param_i32(&too_large, "user_id").is_err());
+        let too_small = json!({"user_id": i64::from(i32::MIN) - 1});
+        assert!(param_i32(&too_small, "user_id").is_err());
+    }
+
+    #[test]
+    fn param_i32_opt_only_defaults_when_absent() {
+        assert_eq!(param_i32_opt(&json!({}), "host_id"), Ok(None));
+        assert_eq!(param_i32_opt(&json!({"host_id": null}), "host_id"), Ok(None));
+        assert_eq!(param_i32_opt(&json!({"host_id": 3}), "host_id"), Ok(Some(3)));
+        let out_of_range = json!({"host_id": i64::from(i32::MAX) + 1});
+        assert!(param_i32_opt(&out_of_range, "host_id").is_err());
+    }
+
+    #[test]
+    fn param_i32_list_rejects_out_of_range_entries() {
+        assert_eq!(param_i32_list(&json!({}), "user_ids"), Ok(Vec::new()));
+        assert_eq!(param_i32_list(&json!({"user_ids": [1, 2]}), "user_ids"), Ok(vec![1, 2]));
+        assert!(param_i32_list(&json!({"user_ids": ["x"]}), "user_ids").is_err());
+        let out_of_range = json!({"user_ids": [1, i64::from(i32::MAX) + 1]});
+        assert!(param_i32_list(&out_of_range, "user_ids").is_err());
+    }
+
+    #[test]
+    fn plugin_state_label_does_not_echo_error_text() {
+        assert_eq!(plugin_state_label(&PluginState::Loaded), "loaded");
+        assert_eq!(plugin_state_label(&PluginState::Enabled), "enabled");
+        assert_eq!(plugin_state_label(&PluginState::Disabled), "disabled");
+        let error_state = PluginState::Error("/host/secret/path: load failed".to_string());
+        assert_eq!(plugin_state_label(&error_state), "error");
+    }
 }

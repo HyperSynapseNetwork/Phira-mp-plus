@@ -202,24 +202,57 @@ impl Session {
 }
 
 /// Writer task: reads from the mpsc receiver and writes frames to the UDS stream.
+///
+/// A frame that exceeds the protocol limit is reported back to the requesting
+/// client as a `RESPONSE_TOO_LARGE` error carrying the original request id.
+/// Dropping it silently would leave the client waiting for a response that can
+/// never arrive.
 pub async fn session_writer(
     mut write_half: tokio::net::unix::OwnedWriteHalf,
     mut rx: mpsc::Receiver<Value>,
 ) {
     while let Some(value) = rx.recv().await {
-        match protocol::encode(&value) {
-            Ok(buf) => {
-                if let Err(e) = write_half.write_all(&buf).await {
-                    tracing::debug!("session_writer: write error: {e}");
-                    break;
+        let Some(buf) = encode_outbound_frame(&value) else {
+            continue;
+        };
+        if let Err(e) = write_half.write_all(&buf).await {
+            tracing::debug!("session_writer: write error: {e}");
+            break;
+        }
+        if let Err(e) = write_half.flush().await {
+            tracing::debug!("session_writer: flush error: {e}");
+            break;
+        }
+    }
+}
+
+/// Encode an outbound frame, replacing an oversized payload with a correlated
+/// error response.
+///
+/// Returns `None` when the frame cannot be encoded and no fallback frame can be
+/// produced either; the writer then skips this frame and keeps the session
+/// alive.
+fn encode_outbound_frame(value: &Value) -> Option<Vec<u8>> {
+    match protocol::encode(value) {
+        Ok(buf) => Some(buf),
+        Err(error) => {
+            tracing::warn!("session_writer: encode error: {error}");
+            let protocol::ProtocolError::PayloadTooLarge(_) = error else {
+                return None;
+            };
+            let response = Session::error_response(
+                value.get("id").and_then(Value::as_str),
+                "RESPONSE_TOO_LARGE",
+                "response exceeds the maximum frame size",
+            );
+            match protocol::encode(&response) {
+                Ok(buf) => Some(buf),
+                Err(fallback_error) => {
+                    tracing::warn!(
+                        "session_writer: oversized-response fallback failed: {fallback_error}"
+                    );
+                    None
                 }
-                if let Err(e) = write_half.flush().await {
-                    tracing::debug!("session_writer: flush error: {e}");
-                    break;
-                }
-            }
-            Err(e) => {
-                tracing::warn!("session_writer: encode error: {e}");
             }
         }
     }
@@ -227,7 +260,10 @@ pub async fn session_writer(
 
 #[cfg(test)]
 mod tests {
-    use super::Session;
+    use super::{encode_outbound_frame, session_writer, Session};
+    use crate::openuds::protocol;
+    use serde_json::Value;
+    use tokio::sync::mpsc;
 
     #[test]
     fn try_send_drops_when_channel_is_full() {
@@ -239,5 +275,75 @@ mod tests {
             !session.try_send(serde_json::json!(null)),
             "a full channel must drop the event instead of blocking"
         );
+    }
+
+    #[test]
+    fn oversized_frame_without_id_still_reports_error() {
+        let oversized = "x".repeat(protocol::MAX_PAYLOAD_SIZE as usize + 1);
+        let frame = serde_json::json!({"type": "event", "data": oversized});
+        let buf = encode_outbound_frame(&frame).expect("fallback frame must be encodable");
+        let payload: Value =
+            serde_json::from_slice(&buf[4..]).expect("fallback frame payload is JSON");
+        assert_eq!(payload["type"], "response");
+        assert_eq!(payload["ok"], false);
+        assert_eq!(payload["error"]["code"], "RESPONSE_TOO_LARGE");
+        assert!(
+            payload.get("id").is_none(),
+            "a frame without a request id cannot echo one"
+        );
+    }
+
+    #[tokio::test]
+    async fn oversized_response_reports_error_with_original_id() {
+        use tokio::io::AsyncReadExt;
+
+        async fn read_frame(stream: &mut tokio::net::UnixStream) -> Value {
+            let mut length = [0u8; 4];
+            stream
+                .read_exact(&mut length)
+                .await
+                .expect("read frame length");
+            let payload_len = u32::from_le_bytes(length) as usize;
+            let mut payload = vec![0u8; payload_len];
+            stream
+                .read_exact(&mut payload)
+                .await
+                .expect("read frame payload");
+            serde_json::from_slice(&payload).expect("frame payload is JSON")
+        }
+
+        let (mut client, server) = tokio::net::UnixStream::pair().expect("socket pair");
+        let (_read_half, write_half) = server.into_split();
+        let (tx, rx) = mpsc::channel(4);
+        let writer = tokio::spawn(session_writer(write_half, rx));
+
+        let oversized = "x".repeat(protocol::MAX_PAYLOAD_SIZE as usize + 1);
+        tx.send(serde_json::json!({
+            "type": "response",
+            "id": "req-large",
+            "ok": true,
+            "data": oversized,
+        }))
+        .await
+        .expect("queue oversized frame");
+
+        let response = read_frame(&mut client).await;
+        assert_eq!(response["type"], "response");
+        assert_eq!(response["ok"], false);
+        assert_eq!(response["error"]["code"], "RESPONSE_TOO_LARGE");
+        assert_eq!(response["id"], "req-large");
+
+        // The writer must stay usable after reporting the oversized frame.
+        tx.send(
+            serde_json::json!({"type": "response", "id": "req-small", "ok": true, "data": null}),
+        )
+        .await
+        .expect("queue small frame");
+        let response = read_frame(&mut client).await;
+        assert_eq!(response["id"], "req-small");
+        assert_eq!(response["ok"], true);
+
+        drop(tx);
+        writer.await.expect("writer task must not panic");
     }
 }
