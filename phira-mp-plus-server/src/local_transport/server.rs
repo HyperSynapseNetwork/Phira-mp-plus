@@ -193,15 +193,20 @@ mod tests {
     }
 
     fn private_test_dir(tag: &str) -> PathBuf {
-        let dir =
-            std::env::temp_dir().join(format!("pmp-control-{tag}-{}", uuid::Uuid::new_v4()));
+        let dir = std::env::temp_dir().join(format!("pmp-control-{tag}-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).expect("create test directory");
         std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700))
             .expect("chmod test directory");
         dir
     }
 
-    async fn spawn_channel(dir: &Path) -> (PathBuf, watch::Sender<bool>, tokio::task::JoinHandle<io::Result<()>>) {
+    async fn spawn_channel(
+        dir: &Path,
+    ) -> (
+        PathBuf,
+        watch::Sender<bool>,
+        tokio::task::JoinHandle<io::Result<()>>,
+    ) {
         let socket_path = dir.join("control.sock");
         let listener = ControlListener::bind(&socket_path).expect("bind control socket");
         let mut registry = CoreRegistry::new();
@@ -250,8 +255,13 @@ mod tests {
         }
 
         shutdown_tx.send(true).expect("signal shutdown");
-        task.await.expect("join serve task").expect("serve exits cleanly");
-        assert!(!socket_path.exists(), "shutdown must remove the socket file");
+        task.await
+            .expect("join serve task")
+            .expect("serve exits cleanly");
+        assert!(
+            !socket_path.exists(),
+            "shutdown must remove the socket file"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -283,7 +293,9 @@ mod tests {
         );
 
         shutdown_tx.send(true).expect("signal shutdown");
-        task.await.expect("join serve task").expect("serve exits cleanly");
+        task.await
+            .expect("join serve task")
+            .expect("serve exits cleanly");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

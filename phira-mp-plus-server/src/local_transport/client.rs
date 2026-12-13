@@ -60,15 +60,17 @@ impl ControlClient {
     /// Connect to the control socket at `path`.
     pub async fn connect(path: impl AsRef<Path>) -> Result<Self, ClientError> {
         let path = path.as_ref().to_path_buf();
-        let stream = UnixStream::connect(&path).await.map_err(|error| match error.kind() {
-            io::ErrorKind::NotFound => ClientError::NotFound { path },
-            io::ErrorKind::PermissionDenied => ClientError::PermissionDenied { path },
-            io::ErrorKind::ConnectionRefused => ClientError::NotListening { path },
-            _ => ClientError::Connect {
-                path,
-                source: error,
-            },
-        })?;
+        let stream = UnixStream::connect(&path)
+            .await
+            .map_err(|error| match error.kind() {
+                io::ErrorKind::NotFound => ClientError::NotFound { path },
+                io::ErrorKind::PermissionDenied => ClientError::PermissionDenied { path },
+                io::ErrorKind::ConnectionRefused => ClientError::NotListening { path },
+                _ => ClientError::Connect {
+                    path,
+                    source: error,
+                },
+            })?;
         let (reader, writer) = stream.into_split();
         Ok(Self {
             reader,
@@ -78,11 +80,7 @@ impl ControlClient {
     }
 
     /// Send one query and return its result.
-    pub async fn request(
-        &mut self,
-        method: &str,
-        args: &[Value],
-    ) -> Result<Value, ClientError> {
+    pub async fn request(&mut self, method: &str, args: &[Value]) -> Result<Value, ClientError> {
         let id = Value::from(self.next_id);
         self.next_id += 1;
         let request = Request::new(id.clone(), method, args.to_vec());

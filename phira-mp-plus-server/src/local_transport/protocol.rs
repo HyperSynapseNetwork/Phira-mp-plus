@@ -241,7 +241,10 @@ mod tests {
             .write_all(&10u32.to_be_bytes())
             .await
             .expect("write prefix");
-        writer.write_all(b"abc").await.expect("write partial payload");
+        writer
+            .write_all(b"abc")
+            .await
+            .expect("write partial payload");
         drop(writer);
         let error = read_frame(&mut reader)
             .await
@@ -252,7 +255,10 @@ mod tests {
     #[tokio::test]
     async fn truncated_length_prefix_is_reported() {
         let (mut writer, mut reader) = tokio::io::duplex(64);
-        writer.write_all(&[0u8, 0]).await.expect("write partial prefix");
+        writer
+            .write_all(&[0u8, 0])
+            .await
+            .expect("write partial prefix");
         drop(writer);
         let error = read_frame(&mut reader)
             .await

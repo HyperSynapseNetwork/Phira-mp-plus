@@ -34,6 +34,7 @@ fn permission_denied(message: impl Into<String>) -> io::Error {
 }
 
 /// Effective uid of this process.
+#[allow(clippy::unnecessary_cast)]
 pub fn current_uid() -> u32 {
     // SAFETY: `geteuid` takes no arguments and does not touch process memory.
     unsafe { libc::geteuid() as u32 }
@@ -164,11 +165,8 @@ pub fn clean_stale(socket_path: &Path) -> io::Result<()> {
 /// never visible with weaker permissions, even for a moment.
 pub fn temp_socket_path(socket_path: &Path) -> PathBuf {
     let mut name = socket_path.as_os_str().to_os_string();
-    name.push(format!(
-        ".tmp.{}.{}",
-        std::process::id(),
-        uuid::Uuid::new_v4()
-    ));
+    let nonce = uuid::Uuid::new_v4().as_u128() as u32;
+    name.push(format!(".tmp.{}.{nonce:08x}", std::process::id()));
     PathBuf::from(name)
 }
 
@@ -215,10 +213,7 @@ mod tests {
     use super::*;
 
     fn private_test_dir(tag: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!(
-            "pmp-control-{tag}-{}",
-            uuid::Uuid::new_v4()
-        ));
+        let dir = std::env::temp_dir().join(format!("pmp-control-{tag}-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).expect("create test directory");
         std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(DIRECTORY_MODE))
             .expect("chmod test directory");
@@ -242,10 +237,7 @@ mod tests {
     #[test]
     fn socket_is_0600_and_its_directory_is_0700() {
         // The directory does not exist yet: binding must create it private.
-        let dir = std::env::temp_dir().join(format!(
-            "pmp-control-perms-{}",
-            uuid::Uuid::new_v4()
-        ));
+        let dir = std::env::temp_dir().join(format!("pmp-control-perms-{}", uuid::Uuid::new_v4()));
         let socket_path = dir.join("control.sock");
 
         let listener = bind_private_listener(&socket_path).expect("bind socket");
@@ -272,8 +264,8 @@ mod tests {
         let dir = private_test_dir("stale");
         let socket_path = dir.join("control.sock");
         {
-            let stale = std::os::unix::net::UnixListener::bind(&socket_path)
-                .expect("create stale socket");
+            let stale =
+                std::os::unix::net::UnixListener::bind(&socket_path).expect("create stale socket");
             drop(stale);
         }
         assert!(std::fs::symlink_metadata(&socket_path)
@@ -328,10 +320,7 @@ mod tests {
 
     #[test]
     fn world_accessible_directory_is_rejected_instead_of_chmod_ed() {
-        let dir = std::env::temp_dir().join(format!(
-            "pmp-control-public-{}",
-            uuid::Uuid::new_v4()
-        ));
+        let dir = std::env::temp_dir().join(format!("pmp-control-public-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).expect("create test directory");
         std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755))
             .expect("make directory public");
@@ -344,7 +333,10 @@ mod tests {
             .permissions()
             .mode()
             & 0o777;
-        assert_eq!(mode, 0o755, "existing directory permissions must not change");
+        assert_eq!(
+            mode, 0o755,
+            "existing directory permissions must not change"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

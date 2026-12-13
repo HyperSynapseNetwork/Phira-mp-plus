@@ -62,7 +62,7 @@ fn count(value: Option<&serde_json::Value>) -> u64 {
 }
 
 #[cfg(unix)]
-fn room_field(room: &serde_json::Value, key: &str) -> Option<&serde_json::Value> {
+fn room_field<'a>(room: &'a serde_json::Value, key: &str) -> Option<&'a serde_json::Value> {
     room.get("data").and_then(|data| data.get(key))
 }
 
@@ -107,27 +107,15 @@ fn render_dashboard(
     let mut output = String::new();
     output.push_str("Phira-mp+ local dashboard\n");
     output.push_str(&format!("  socket   : {}\n", socket_path.display()));
-    output.push_str(&format!(
-        "  server   : {}\n",
-        text(status.get("server"))
-    ));
-    output.push_str(&format!(
-        "  version  : {}\n",
-        text(status.get("version"))
-    ));
+    output.push_str(&format!("  server   : {}\n", text(status.get("server"))));
+    output.push_str(&format!("  version  : {}\n", text(status.get("version"))));
     output.push_str(&format!("  uptime   : {uptime}\n"));
     output.push_str(&format!("  state    : {state}\n"));
-    output.push_str(&format!(
-        "  sessions : {}\n",
-        count(status.get("sessions"))
-    ));
+    output.push_str(&format!("  sessions : {}\n", count(status.get("sessions"))));
     output.push_str(&format!("  rooms    : {}\n", count(status.get("rooms"))));
 
     output.push_str("\nRooms\n");
-    let empty = rooms
-        .as_array()
-        .map(Vec::is_empty)
-        .unwrap_or(true);
+    let empty = rooms.as_array().is_none_or(Vec::is_empty);
     if empty {
         output.push_str("  (no rooms)\n");
         return output;

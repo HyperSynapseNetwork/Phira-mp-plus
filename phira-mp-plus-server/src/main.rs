@@ -194,9 +194,7 @@ async fn main() -> Result<()> {
     #[cfg(not(unix))]
     {
         if serve_mode {
-            return Err(anyhow!(
-                "local control channel is only supported on Unix"
-            ));
+            return Err(anyhow!("local control channel is only supported on Unix"));
         }
     }
 

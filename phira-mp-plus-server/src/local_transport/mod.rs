@@ -42,7 +42,7 @@ use crate::core_service::CoreService;
 use crate::server::PlusServerState;
 
 pub use client::{ClientError, ControlClient};
-pub use protocol::{MAX_FRAME_SIZE, Request, Response, ResponseError};
+pub use protocol::{Request, Response, ResponseError, MAX_FRAME_SIZE};
 pub use server::{serve_control, ControlListener};
 
 /// A spawned local control channel, shut down explicitly by the server.

@@ -5,8 +5,8 @@
 //! [`CoreService::query`](crate::core_service::CoreService::query), so a
 //! connection to this channel can never change server state.
 
-use std::sync::Arc;
 use std::sync::atomic::Ordering;
+use std::sync::Arc;
 
 use async_trait::async_trait;
 use serde_json::Value;
