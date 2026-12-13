@@ -408,7 +408,10 @@ mod tests {
         let methods = registry.registered_methods().collect::<Vec<_>>();
         assert_eq!(
             methods,
-            vec![("test.a", MethodKind::Command), ("test.b", MethodKind::Query)]
+            vec![
+                ("test.a", MethodKind::Command),
+                ("test.b", MethodKind::Query)
+            ]
         );
     }
 }

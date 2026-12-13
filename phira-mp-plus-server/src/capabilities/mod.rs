@@ -278,14 +278,8 @@ mod tests {
     const WIT_SOURCE: &str = include_str!("../../../wit/phira-plugin.wit");
 
     /// Low-privilege set granted when a plugin has no capability manifest.
-    const DEFAULT_CAPABILITIES: [&str; 6] = [
-        "state.read",
-        "send",
-        "ext",
-        "config",
-        "timer",
-        "room-state",
-    ];
+    const DEFAULT_CAPABILITIES: [&str; 6] =
+        ["state.read", "send", "ext", "config", "timer", "room-state"];
 
     /// Host functions that are exposed without a capability. `api-call` is
     /// checked per method by the host's method-to-capability map.
@@ -357,9 +351,7 @@ mod tests {
     #[test]
     fn catalog_json_is_parseable_sorted_and_stable() {
         let catalog = catalog_json();
-        let entries = catalog
-            .as_array()
-            .expect("catalog must be a JSON array");
+        let entries = catalog.as_array().expect("catalog must be a JSON array");
         assert_eq!(entries.len(), CAPABILITIES.len());
 
         let names = entries
@@ -413,7 +405,11 @@ mod tests {
     fn catalog_text_lists_every_capability() {
         let text = catalog_text();
         for spec in CAPABILITIES {
-            assert!(text.contains(spec.name), "catalog text misses {}", spec.name);
+            assert!(
+                text.contains(spec.name),
+                "catalog text misses {}",
+                spec.name
+            );
             assert!(
                 text.contains(spec.description),
                 "catalog text misses the description of {}",
