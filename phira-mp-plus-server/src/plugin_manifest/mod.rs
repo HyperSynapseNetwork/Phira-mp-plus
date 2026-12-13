@@ -82,7 +82,9 @@ pub enum ManifestError {
     InvalidField { field: &'static str, reason: String },
     #[error("duplicate capability '{0}'")]
     DuplicateCapability(String),
-    #[error("legacy capability sidecar must be a JSON array or an object with a 'capabilities' array")]
+    #[error(
+        "legacy capability sidecar must be a JSON array or an object with a 'capabilities' array"
+    )]
     LegacyCapabilityShape,
 }
 
@@ -207,9 +209,7 @@ fn validate_version(version: &str) -> Result<(), ManifestError> {
     let minor = parts.next().unwrap_or_default();
     let patch = parts.next().unwrap_or_default();
     if !(is_numeric(major) && is_numeric(minor) && is_numeric(patch)) {
-        return Err(invalid(
-            "must be major.minor.patch with numeric components",
-        ));
+        return Err(invalid("must be major.minor.patch with numeric components"));
     }
     if parts.next().is_some() {
         return Err(invalid("must not have more than three numeric components"));
@@ -354,9 +354,9 @@ mod tests {
         for version in ["1.2.3", "0.0.1-beta.2", "10.20.30+build.7"] {
             let mut manifest = PluginManifestV2::parse(&valid_manifest_json()).expect("parse");
             manifest.version = version.to_string();
-            manifest.validate().unwrap_or_else(|error| {
-                panic!("version '{version}' must be accepted: {error}")
-            });
+            manifest
+                .validate()
+                .unwrap_or_else(|error| panic!("version '{version}' must be accepted: {error}"));
         }
     }
 
@@ -460,7 +460,14 @@ mod tests {
     #[test]
     fn rejects_invalid_update_repository() {
         let mut manifest = PluginManifestV2::from_legacy("example", Vec::new());
-        for repository in ["", "owner", "owner/", "/repo", "owner/repo/extra", "own er/repo"] {
+        for repository in [
+            "",
+            "owner",
+            "owner/",
+            "/repo",
+            "owner/repo/extra",
+            "own er/repo",
+        ] {
             manifest.update = Some(PluginUpdateSource {
                 repository: repository.to_string(),
             });
@@ -509,7 +516,7 @@ mod tests {
     fn legacy_conversion_keeps_capabilities() {
         let manifest = PluginManifestV2::from_legacy(
             "example",
-            ["state.read".to_string(), "send".to_string()],
+            ["state.read".to_string(), "send".to_string()].to_vec(),
         );
         assert_eq!(manifest.name, "example");
         assert_eq!(

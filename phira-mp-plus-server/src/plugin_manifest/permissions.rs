@@ -52,9 +52,7 @@ impl PermissionDiff {
     /// Whether applying the change requires operator approval, i.e. the new
     /// version asks for at least one sensitive capability it did not have.
     pub fn requires_approval(&self, is_sensitive: impl Fn(&str) -> bool) -> bool {
-        self.added
-            .iter()
-            .any(|capability| is_sensitive(capability))
+        self.added.iter().any(|capability| is_sensitive(capability))
     }
 }
 
@@ -130,20 +128,16 @@ mod tests {
 
     #[test]
     fn removal_only_does_not_require_approval() {
-        let diff = PermissionDiff::between(
-            &capabilities(&["send", "admin"]),
-            &capabilities(&["send"]),
-        );
+        let diff =
+            PermissionDiff::between(&capabilities(&["send", "admin"]), &capabilities(&["send"]));
         assert_eq!(diff.removed, capabilities(&["admin"]));
         assert!(!diff.requires_approval(is_sensitive));
     }
 
     #[test]
     fn non_sensitive_addition_does_not_require_approval() {
-        let diff = PermissionDiff::between(
-            &capabilities(&["send"]),
-            &capabilities(&["send", "timer"]),
-        );
+        let diff =
+            PermissionDiff::between(&capabilities(&["send"]), &capabilities(&["send", "timer"]));
         assert!(!diff.requires_approval(is_sensitive));
         assert!(diff.sensitive_added(is_sensitive).is_empty());
     }
