@@ -505,15 +505,15 @@ async fn cmd_room_chat_send(state: &Arc<PlusServerState>, params: &Value) -> Res
     // 与真实玩家聊天路径一致：持久化 + send_as 广播 + 运行时事件。
     if let Err(e) = state
         .persistence_worker
-        .enqueue(crate::persistence::message::PersistenceEvent::ServerEvent {
-            kind: "chat.message".to_string(),
-            payload: Arc::new(serde_json::json!({
+        .enqueue(crate::persistence::message::PersistenceEvent::server_event(
+            "chat.message",
+            serde_json::json!({
                 "room_id": room.id.to_string(),
                 "user_id": user.id,
                 "user_name": user.name.clone(),
                 "message": content,
-            })),
-        })
+            }),
+        ))
         .await
     {
         tracing::warn!(user = user.id, kind = %e.kind(), "room.chat_send persistence enqueue failed");

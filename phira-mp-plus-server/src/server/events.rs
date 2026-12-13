@@ -123,22 +123,22 @@ impl PlusServerState {
         use crate::event_bus::MpEvent;
         match event {
             MpEvent::GameStarted { room_id, round_id } => {
-                Some(crate::persistence::message::PersistenceEvent::ServerEvent {
-                    kind: "game_started".to_string(),
-                    payload: Arc::new(serde_json::json!({
+                Some(crate::persistence::message::PersistenceEvent::server_event(
+                    "game_started",
+                    serde_json::json!({
                         "room_id": room_id.to_string(),
                         "round_id": round_id,
-                    })),
-                })
+                    }),
+                ))
             }
             MpEvent::RoomStateChanged { room_id, state } => {
-                Some(crate::persistence::message::PersistenceEvent::ServerEvent {
-                    kind: "room_state_changed".to_string(),
-                    payload: Arc::new(serde_json::json!({
+                Some(crate::persistence::message::PersistenceEvent::server_event(
+                    "room_state_changed",
+                    serde_json::json!({
                         "room_id": room_id.to_string(),
                         "state": state,
-                    })),
-                })
+                    }),
+                ))
             }
             MpEvent::RoomJoined { room_id, user_id } | MpEvent::RoomLeft { room_id, user_id } => {
                 let kind = if matches!(event, MpEvent::RoomJoined { .. }) {
@@ -146,13 +146,13 @@ impl PlusServerState {
                 } else {
                     "room_left"
                 };
-                Some(crate::persistence::message::PersistenceEvent::ServerEvent {
-                    kind: kind.to_string(),
-                    payload: Arc::new(serde_json::json!({
+                Some(crate::persistence::message::PersistenceEvent::server_event(
+                    kind,
+                    serde_json::json!({
                         "room_id": room_id.to_string(),
                         "user_id": user_id,
-                    })),
-                })
+                    }),
+                ))
             }
             MpEvent::BenchmarkCompleted { report } => Some(
                 crate::persistence::message::PersistenceEvent::BenchmarkReport {
@@ -271,10 +271,10 @@ impl PlusServerState {
         // Enqueue to PersistenceWorker (exclusive — no direct DB fallback)
         if let Err(e) = self
             .persistence_worker
-            .enqueue(crate::persistence::message::PersistenceEvent::ServerEvent {
-                kind: event.event_type().to_string(),
-                payload: Arc::new(event.clone().inner()),
-            })
+            .enqueue(crate::persistence::message::PersistenceEvent::server_event(
+                event.event_type(),
+                event.clone().inner(),
+            ))
             .await
         {
             warn!(kind = %e.kind(), "publish_room_event enqueue failed");

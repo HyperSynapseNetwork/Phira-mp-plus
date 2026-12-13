@@ -171,6 +171,54 @@ async fn round_batch_jsonb_appends_and_legacy_objects_stay_readable() {
         .expect("cleanup");
 }
 
+// ── Real PostgreSQL: server event idempotency ────────────────────────
+
+#[tokio::test]
+async fn duplicate_server_event_id_is_persisted_once() {
+    let Ok(url) = std::env::var("PM_TEST_DATABASE_URL") else {
+        if std::env::var("PM_REQUIRE_PG_TESTS").is_ok() {
+            panic!("PM_REQUIRE_PG_TESTS is set but PM_TEST_DATABASE_URL is missing");
+        }
+        // The regular check job has no PostgreSQL service; the db-tests job
+        // sets both variables and runs the real assertions.
+        return;
+    };
+    let manager = phira_mp_plus_server::db::DbManager::new(&url)
+        .await
+        .expect("run migrations");
+    let event_id = format!("event-{}", uuid::Uuid::new_v4());
+    let payload = serde_json::json!({
+        "event_id": event_id,
+        "room_id": "idempotent-room",
+    });
+    // A WAL/DLQ replay re-delivers the same logical event with the same key.
+    for _ in 0..2 {
+        assert!(
+            manager
+                .record_room_event(
+                    "room_joined",
+                    Some("idempotent-room".to_string()),
+                    Some(42),
+                    payload.clone(),
+                )
+                .await,
+            "duplicate event insert must be acknowledged, not fail"
+        );
+    }
+    let phira_mp_plus_server::db::DbManager::Pg(pool) = &manager;
+    let rows: i64 = sqlx::query_scalar("SELECT count(*) FROM mp_events WHERE event_id = $1")
+        .bind(&event_id)
+        .fetch_one(pool)
+        .await
+        .expect("count persisted events");
+    assert_eq!(rows, 1, "the same event id must be persisted exactly once");
+    sqlx::query("DELETE FROM mp_events WHERE event_id = $1")
+        .bind(&event_id)
+        .execute(pool)
+        .await
+        .expect("cleanup");
+}
+
 #[tokio::test]
 async fn old_database_with_duplicate_user_visits_upgrades_cleanly() {
     let Ok(base_url) = std::env::var("PM_TEST_DATABASE_URL") else {

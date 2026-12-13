@@ -1020,12 +1020,19 @@ fn reconstruct_event(
         }
         // For unknown kinds, attempt to reconstruct as a ServerEvent.
         // The event payload from dead_letter_payload() has the shape
-        // {"kind": ..., "payload": ...}.
+        // {"kind": ..., "event_id": ..., "payload": ...}.  Records written
+        // before the id field existed simply re-key the event on replay.
         _ => {
             let inner_kind = event.get("kind")?.as_str()?;
+            let event_id = event
+                .get("event_id")
+                .and_then(|v| v.as_str())
+                .unwrap_or_default()
+                .to_string();
             let payload = event.get("payload")?.clone();
             Some(PersistenceEvent::ServerEvent {
                 kind: inner_kind.to_string(),
+                event_id,
                 payload: Arc::new(payload),
             })
         }

@@ -1773,13 +1773,9 @@ async fn truncate_wal_file(path: &std::path::Path, offset: usize) -> Result<u64,
 mod tests {
     use super::*;
     use serde_json::json;
-    use std::sync::Arc;
 
     fn make_event(kind: &str) -> PersistenceEvent {
-        PersistenceEvent::ServerEvent {
-            kind: kind.into(),
-            payload: Arc::new(json!({"n": 1})),
-        }
+        PersistenceEvent::server_event(kind, json!({"n": 1}))
     }
 
     #[tokio::test]
