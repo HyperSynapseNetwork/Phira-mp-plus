@@ -63,6 +63,7 @@ pub mod play_history;
 pub mod plugin;
 pub mod plugin_abi;
 pub mod plugin_http;
+pub mod plugin_manifest;
 pub mod plugin_tcp;
 pub mod rate_limiter;
 pub mod room;
