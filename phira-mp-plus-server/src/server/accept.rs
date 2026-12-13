@@ -2,6 +2,7 @@
 
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
+use std::time::Duration;
 use tracing::{trace, warn};
 use uuid::Uuid;
 
@@ -368,5 +369,170 @@ impl PlusServer {
         });
 
         Ok(())
+    }
+}
+
+/// Initial delay after an `accept` call fails because the process or listener
+/// temporarily ran out of resources.
+pub const ACCEPT_BACKOFF_INITIAL: Duration = Duration::from_millis(100);
+
+/// Upper bound for the exponential `accept` retry delay.
+pub const ACCEPT_BACKOFF_MAX: Duration = Duration::from_secs(2);
+
+/// Returns `true` for accept failures caused by transient resource exhaustion
+/// (`EMFILE`, `ENFILE`, `ENOMEM`, `ENOBUFS`) rather than a fatal listener error.
+///
+/// Retrying immediately on these errors would spin at 100% CPU while the file
+/// descriptor table or kernel memory is exhausted, so callers must wait before
+/// calling `accept` again.
+pub fn is_resource_exhaustion(err: &std::io::Error) -> bool {
+    // 24 EMFILE, 23 ENFILE, 12 ENOMEM, 105 ENOBUFS (Linux).
+    if let Some(code) = err.raw_os_error() {
+        if matches!(code, 12 | 23 | 24 | 105) {
+            return true;
+        }
+    }
+    err.kind() == std::io::ErrorKind::OutOfMemory
+}
+
+/// One pending retry decision for an accept failure.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AcceptPause {
+    /// How long the caller must wait before calling `accept` again.
+    pub delay: Duration,
+    /// Whether this failure should be logged at `warn` level. Repeated
+    /// failures are summarized instead of logged on every retry.
+    pub log: bool,
+}
+
+/// Exponential backoff state for accept loops.
+///
+/// The delay doubles from [`ACCEPT_BACKOFF_INITIAL`] up to
+/// [`ACCEPT_BACKOFF_MAX`] and resets as soon as an accept succeeds.
+#[derive(Debug, Default)]
+pub struct AcceptBackoff {
+    next_delay: Option<Duration>,
+    failures: u64,
+}
+
+impl AcceptBackoff {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Record a failed `accept` call.
+    ///
+    /// Returns `None` when the error does not indicate resource exhaustion;
+    /// callers keep their previous error handling in that case.
+    pub fn record_failure(&mut self, err: &std::io::Error) -> Option<AcceptPause> {
+        if !is_resource_exhaustion(err) {
+            return None;
+        }
+        self.failures = self.failures.saturating_add(1);
+        let delay = match self.next_delay {
+            Some(current) => current.saturating_mul(2).min(ACCEPT_BACKOFF_MAX),
+            None => ACCEPT_BACKOFF_INITIAL,
+        };
+        self.next_delay = Some(delay);
+        Some(AcceptPause {
+            delay,
+            log: self.failures == 1 || self.failures % 8 == 0,
+        })
+    }
+
+    /// Reset the backoff after a successful accept.
+    pub fn record_success(&mut self) {
+        self.next_delay = None;
+        self.failures = 0;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn resource_error(code: i32) -> std::io::Error {
+        std::io::Error::from_raw_os_error(code)
+    }
+
+    #[test]
+    fn resource_exhaustion_codes_are_classified() {
+        for code in [23, 24, 12, 105] {
+            assert!(
+                is_resource_exhaustion(&resource_error(code)),
+                "error code {code} must be treated as resource exhaustion"
+            );
+        }
+        assert!(!is_resource_exhaustion(&resource_error(11))); // EAGAIN
+        assert!(!is_resource_exhaustion(&std::io::Error::new(
+            std::io::ErrorKind::ConnectionAborted,
+            "peer went away",
+        )));
+    }
+
+    #[test]
+    fn backoff_doubles_and_caps() {
+        let mut backoff = AcceptBackoff::new();
+        let err = resource_error(24);
+        let mut delays = Vec::new();
+        for _ in 0..8 {
+            delays.push(backoff.record_failure(&err).expect("pause").delay);
+        }
+        assert_eq!(
+            delays,
+            vec![
+                Duration::from_millis(100),
+                Duration::from_millis(200),
+                Duration::from_millis(400),
+                Duration::from_millis(800),
+                Duration::from_millis(1600),
+                Duration::from_millis(2000),
+                Duration::from_millis(2000),
+                Duration::from_millis(2000),
+            ]
+        );
+    }
+
+    #[test]
+    fn success_resets_backoff() {
+        let mut backoff = AcceptBackoff::new();
+        let err = resource_error(23);
+        assert_eq!(
+            backoff.record_failure(&err).expect("pause").delay,
+            ACCEPT_BACKOFF_INITIAL
+        );
+        assert_eq!(
+            backoff.record_failure(&err).expect("pause").delay,
+            Duration::from_millis(200)
+        );
+        backoff.record_success();
+        assert_eq!(
+            backoff.record_failure(&err).expect("pause").delay,
+            ACCEPT_BACKOFF_INITIAL
+        );
+    }
+
+    #[test]
+    fn non_resource_errors_do_not_back_off() {
+        let mut backoff = AcceptBackoff::new();
+        assert!(backoff.record_failure(&resource_error(11)).is_none());
+        // An unrelated failure must not advance the exponential sequence.
+        assert_eq!(
+            backoff.record_failure(&resource_error(24)).expect("pause").delay,
+            ACCEPT_BACKOFF_INITIAL
+        );
+    }
+
+    #[test]
+    fn repeated_failures_are_rate_limited_in_logs() {
+        let mut backoff = AcceptBackoff::new();
+        let err = resource_error(12);
+        let logged: Vec<bool> = (0..9)
+            .map(|_| backoff.record_failure(&err).expect("pause").log)
+            .collect();
+        assert_eq!(
+            logged,
+            vec![true, false, false, false, false, false, false, true, false]
+        );
     }
 }

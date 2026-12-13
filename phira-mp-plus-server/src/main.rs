@@ -8,6 +8,7 @@ use phira_mp_plus_server::benchmark::mode::{BenchmarkMode, ModeParams};
 use phira_mp_plus_server::benchmark::BenchmarkHarness;
 use phira_mp_plus_server::cli::CliHandler;
 use phira_mp_plus_server::cli_status::CliStatus;
+use phira_mp_plus_server::server::accept::AcceptBackoff;
 use phira_mp_plus_server::server::{PlusConfig, PlusConfigCli, PlusServer};
 use phira_mp_plus_server::terminal::{ConsoleMode, TerminalProfile};
 use std::io::IsTerminal;
@@ -382,6 +383,7 @@ async fn main() -> Result<()> {
     // and the branch simply never fires.
     #[cfg(unix)]
     let mut signal = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
+    let mut accept_backoff = AcceptBackoff::new();
     loop {
         let sigterm_fut = {
             #[cfg(unix)]
@@ -393,10 +395,26 @@ async fn main() -> Result<()> {
                 std::future::pending::<()>()
             }
         };
+        let mut pause = None;
         tokio::select! {
             result = server.accept() => {
-                if let Err(err) = result {
-                    warn!(?err, "accept failed");
+                match result {
+                    Ok(()) => accept_backoff.record_success(),
+                    Err(err) => {
+                        let failure = accept_backoff.record_failure(&err);
+                        match failure {
+                            Some(pause) if pause.log => {
+                                warn!(
+                                    ?err,
+                                    retry_delay_ms = pause.delay.as_millis(),
+                                    "accept failed: listener resources exhausted; backing off"
+                                );
+                            }
+                            Some(_) => {}
+                            None => warn!(?err, "accept failed"),
+                        }
+                        pause = failure;
+                    }
                 }
             }
             _ = server.state.shutdown.notified() => {
@@ -412,6 +430,39 @@ async fn main() -> Result<()> {
                 info!("SIGTERM received; starting graceful shutdown");
                 server.state.shutdown.notify_waiters();
                 break;
+            }
+        }
+
+        // Resource-exhaustion accept failures must not spin: wait with backoff
+        // while still observing shutdown requests. A signal that arrives during
+        // the wait is consumed here instead of after the full delay.
+        if let Some(pause) = pause {
+            let sigterm_fut = {
+                #[cfg(unix)]
+                {
+                    signal.recv()
+                }
+                #[cfg(not(unix))]
+                {
+                    std::future::pending::<()>()
+                }
+            };
+            tokio::select! {
+                _ = tokio::time::sleep(pause.delay) => {}
+                _ = server.state.shutdown.notified() => {
+                    info!("shutdown requested");
+                    break;
+                }
+                _ = tokio::signal::ctrl_c() => {
+                    info!("SIGINT received; starting graceful shutdown");
+                    server.state.shutdown.notify_waiters();
+                    break;
+                }
+                _ = sigterm_fut => {
+                    info!("SIGTERM received; starting graceful shutdown");
+                    server.state.shutdown.notify_waiters();
+                    break;
+                }
             }
         }
     }

@@ -12,6 +12,13 @@ pub trait BinaryData: Sized {
     fn write_binary(&self, w: &mut BinaryWriter<'_>) -> Result<()>;
 }
 
+/// Maximum number of elements accepted for a length-prefixed array or map.
+///
+/// The length prefix is attacker-controlled: without a bound, a huge declared
+/// count makes `Vec`/`HashMap` reserve memory before the first element is read,
+/// which can abort the process when the allocation fails.
+pub const MAX_ARRAY_ELEMENTS: u64 = 65_536;
+
 pub struct BinaryReader<'a>(&'a [u8], usize);
 
 impl<'a> BinaryReader<'a> {
@@ -19,8 +26,25 @@ impl<'a> BinaryReader<'a> {
         Self(data, 0)
     }
 
+    /// Read a ULEB128 collection length and reject counts above
+    /// [`MAX_ARRAY_ELEMENTS`] before any allocation happens.
+    fn collection_len(&mut self) -> Result<usize> {
+        let declared = self.uleb()?;
+        if declared > MAX_ARRAY_ELEMENTS {
+            return Err(anyhow!(
+                "collection length {declared} exceeds the maximum of {MAX_ARRAY_ELEMENTS}"
+            ));
+        }
+        Ok(declared as usize)
+    }
+
     pub fn array<T: BinaryData>(&mut self) -> Result<Vec<T>> {
-        (0..self.uleb()?).map(|_| self.read()).collect()
+        let len = self.collection_len()?;
+        let mut items = Vec::with_capacity(len);
+        for _ in 0..len {
+            items.push(self.read()?);
+        }
+        Ok(items)
     }
 
     pub fn byte(&mut self) -> Result<u8> {
@@ -323,7 +347,14 @@ impl<T: BinaryData> BinaryData for Vec<T> {
 
 impl<K: BinaryData + Eq + Hash, V: BinaryData> BinaryData for HashMap<K, V> {
     fn read_binary(r: &mut BinaryReader<'_>) -> Result<Self> {
-        (0..r.uleb()?).map(|_| r.read::<(K, V)>()).collect()
+        let len = r.collection_len()?;
+        let mut map = HashMap::with_capacity(len);
+        for _ in 0..len {
+            let key = r.read::<K>()?;
+            let value = r.read::<V>()?;
+            map.insert(key, value);
+        }
+        Ok(map)
     }
 
     fn write_binary(&self, w: &mut BinaryWriter<'_>) -> Result<()> {
@@ -480,5 +511,82 @@ impl BinaryData for Value {
 
     fn write_binary(&self, w: &mut BinaryWriter<'_>) -> Result<()> {
         write_value(self, w, 0)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn array_length_above_limit_is_rejected_before_allocating() {
+        let mut bytes = Vec::new();
+        {
+            let mut writer = BinaryWriter::new(&mut bytes);
+            writer.uleb(MAX_ARRAY_ELEMENTS + 1).expect("write length");
+        }
+        let mut reader = BinaryReader::new(&bytes);
+        let err = reader
+            .read::<Vec<u8>>()
+            .expect_err("oversized array length must be rejected");
+        assert!(
+            err.to_string().contains(&(MAX_ARRAY_ELEMENTS + 1).to_string()),
+            "error must name the declared length: {err}"
+        );
+    }
+
+    #[test]
+    fn array_at_limit_is_accepted() {
+        let mut bytes = Vec::new();
+        {
+            let mut writer = BinaryWriter::new(&mut bytes);
+            writer.uleb(MAX_ARRAY_ELEMENTS).expect("write length");
+            for value in 0..MAX_ARRAY_ELEMENTS {
+                (value as u8).write_binary(&mut writer).expect("write element");
+            }
+        }
+        let mut reader = BinaryReader::new(&bytes);
+        let values = reader.read::<Vec<u8>>().expect("boundary length must pass");
+        assert_eq!(values.len() as u64, MAX_ARRAY_ELEMENTS);
+        assert_eq!(values[0], 0);
+        assert_eq!(values[MAX_ARRAY_ELEMENTS as usize - 1], 255);
+    }
+
+    #[test]
+    fn array_round_trip_is_unchanged() {
+        let values = vec![1u16, 2, 300, 65_535];
+        let mut bytes = Vec::new();
+        values
+            .write_binary(&mut BinaryWriter::new(&mut bytes))
+            .expect("encode");
+        let mut reader = BinaryReader::new(&bytes);
+        assert_eq!(reader.read::<Vec<u16>>().expect("decode"), values);
+    }
+
+    #[test]
+    fn hash_map_length_above_limit_is_rejected() {
+        let mut bytes = Vec::new();
+        {
+            let mut writer = BinaryWriter::new(&mut bytes);
+            writer.uleb(MAX_ARRAY_ELEMENTS + 1).expect("write length");
+        }
+        let mut reader = BinaryReader::new(&bytes);
+        let err = reader
+            .read::<HashMap<u8, u8>>()
+            .expect_err("oversized map length must be rejected");
+        assert!(err.to_string().contains("65537"), "actual error: {err}");
+    }
+
+    #[test]
+    fn hash_map_round_trip_is_unchanged() {
+        let mut values = HashMap::new();
+        values.insert(1u8, 2u16);
+        values.insert(3, 4);
+        let mut bytes = Vec::new();
+        values
+            .write_binary(&mut BinaryWriter::new(&mut bytes))
+            .expect("encode");
+        let mut reader = BinaryReader::new(&bytes);
+        assert_eq!(reader.read::<HashMap<u8, u16>>().expect("decode"), values);
     }
 }
