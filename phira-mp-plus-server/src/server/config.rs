@@ -492,6 +492,24 @@ pub struct PlusConfig {
     pub chat_enabled: bool,
     #[serde(default)]
     pub database_url: String,
+    /// PostgreSQL `statement_timeout` applied to every pooled connection, in
+    /// milliseconds. `0` disables the timeout.
+    #[serde(default = "default_db_statement_timeout_ms")]
+    pub db_statement_timeout_ms: u64,
+    /// PostgreSQL `lock_timeout` applied to every pooled connection, in
+    /// milliseconds. `0` disables the timeout.
+    #[serde(default = "default_db_lock_timeout_ms")]
+    pub db_lock_timeout_ms: u64,
+    /// PostgreSQL `idle_in_transaction_session_timeout` applied to every
+    /// pooled connection, in milliseconds. `0` disables the timeout.
+    #[serde(default = "default_db_idle_in_transaction_timeout_ms")]
+    pub db_idle_in_transaction_timeout_ms: u64,
+    /// Maximum number of PostgreSQL pool connections.
+    #[serde(default = "default_db_max_connections")]
+    pub db_max_connections: u32,
+    /// Maximum time to wait for a pooled connection, in milliseconds.
+    #[serde(default = "default_db_acquire_timeout_ms")]
+    pub db_acquire_timeout_ms: u64,
     /// 每表保留策略（行数上限 和/或 保留天数）。键为任意 PMP PostgreSQL 表名，
     /// 值为 `{ max_rows?, days?, time_col? }`。time_col 为表的时间列
     /// （BIGINT 毫秒），缺省时该表的裁剪跳过。替换旧全局
@@ -562,6 +580,11 @@ impl Default for PlusConfig {
             phira_api_endpoint: "https://phira.5wyxi.com".to_string(),
             chat_enabled: true,
             database_url: String::new(),
+            db_statement_timeout_ms: default_db_statement_timeout_ms(),
+            db_lock_timeout_ms: default_db_lock_timeout_ms(),
+            db_idle_in_transaction_timeout_ms: default_db_idle_in_transaction_timeout_ms(),
+            db_max_connections: default_db_max_connections(),
+            db_acquire_timeout_ms: default_db_acquire_timeout_ms(),
             table_retention: default_table_retention(),
             admin_phira_ids: Vec::new(),
             filtered_player_ids: Vec::new(),
@@ -602,6 +625,17 @@ impl PlusConfig {
         self.phira_api_endpoint = normalize_phira_api_endpoint(&self.phira_api_endpoint)
             .map_err(AppError::ConfigValidation)?;
         Ok(())
+    }
+
+    /// Database pool and per-session timeout policy derived from this config.
+    pub fn db_pool_config(&self) -> crate::db::DbPoolConfig {
+        crate::db::DbPoolConfig {
+            statement_timeout_ms: self.db_statement_timeout_ms,
+            lock_timeout_ms: self.db_lock_timeout_ms,
+            idle_in_transaction_timeout_ms: self.db_idle_in_transaction_timeout_ms,
+            max_connections: self.db_max_connections,
+            acquire_timeout_ms: self.db_acquire_timeout_ms,
+        }
     }
 
     /// Return a YAML representation of the config with secret fields masked.
@@ -803,6 +837,33 @@ impl PlusConfig {
         if self.database_url.trim().is_empty() {
             return Err(AppError::ConfigValidation(
                 "database_url 不能为空；必须指定 PostgreSQL 连接地址".into(),
+            ));
+        }
+        // 数据库连接池与会话超时。0 表示禁用对应 PostgreSQL 超时；连接数与
+        // 连接获取等待必须为正，避免池无法提供连接或无限等待。
+        if self.db_statement_timeout_ms > 600_000 {
+            return Err(AppError::ConfigValidation(
+                "db_statement_timeout_ms 不能超过 600000ms（0 表示禁用）".into(),
+            ));
+        }
+        if self.db_lock_timeout_ms > 600_000 {
+            return Err(AppError::ConfigValidation(
+                "db_lock_timeout_ms 不能超过 600000ms（0 表示禁用）".into(),
+            ));
+        }
+        if self.db_idle_in_transaction_timeout_ms > 3_600_000 {
+            return Err(AppError::ConfigValidation(
+                "db_idle_in_transaction_timeout_ms 不能超过 3600000ms（0 表示禁用）".into(),
+            ));
+        }
+        if !(1..=1_000).contains(&self.db_max_connections) {
+            return Err(AppError::ConfigValidation(
+                "db_max_connections 必须在 1..=1000 范围内".into(),
+            ));
+        }
+        if !(1..=60_000).contains(&self.db_acquire_timeout_ms) {
+            return Err(AppError::ConfigValidation(
+                "db_acquire_timeout_ms 必须在 1..=60000ms 范围内".into(),
             ));
         }
         if !(1..=10_000).contains(&self.connection_rate_limit) {
@@ -1185,6 +1246,26 @@ fn default_graceful_shutdown_timeout_secs() -> u64 {
     // 20s of internal drain budget, leaving headroom under the 30s systemd
     // TimeoutStopSec used by the shipped unit.
     20
+}
+
+fn default_db_statement_timeout_ms() -> u64 {
+    15_000
+}
+
+fn default_db_lock_timeout_ms() -> u64 {
+    5_000
+}
+
+fn default_db_idle_in_transaction_timeout_ms() -> u64 {
+    30_000
+}
+
+fn default_db_max_connections() -> u32 {
+    10
+}
+
+fn default_db_acquire_timeout_ms() -> u64 {
+    5_000
 }
 
 #[cfg(test)]
@@ -1901,6 +1982,112 @@ mod tests {
             },
             database_url: "postgres://localhost/db".to_string(),
             ..Default::default()
+        };
+        assert!(config.validate().is_ok());
+    }
+}
+
+#[cfg(test)]
+mod db_pool_config_tests {
+    use super::PlusConfig;
+
+    fn valid_config() -> PlusConfig {
+        PlusConfig {
+            database_url: "postgres://localhost/db".to_string(),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn db_pool_defaults_are_within_validation_bounds() {
+        let config = valid_config();
+        assert!(config.validate().is_ok());
+        assert_eq!(config.db_statement_timeout_ms, 15_000);
+        assert_eq!(config.db_lock_timeout_ms, 5_000);
+        assert_eq!(config.db_idle_in_transaction_timeout_ms, 30_000);
+        assert_eq!(config.db_max_connections, 10);
+        assert_eq!(config.db_acquire_timeout_ms, 5_000);
+
+        let pool = config.db_pool_config();
+        assert_eq!(pool.statement_timeout_ms, 15_000);
+        assert_eq!(pool.lock_timeout_ms, 5_000);
+        assert_eq!(pool.idle_in_transaction_timeout_ms, 30_000);
+        assert_eq!(pool.max_connections, 10);
+        assert_eq!(pool.acquire_timeout_ms, 5_000);
+    }
+
+    #[test]
+    fn db_pool_zero_timeouts_disable_the_session_budget() {
+        let config = PlusConfig {
+            db_statement_timeout_ms: 0,
+            db_lock_timeout_ms: 0,
+            db_idle_in_transaction_timeout_ms: 0,
+            ..valid_config()
+        };
+        assert!(config.validate().is_ok(), "0 disables a timeout");
+
+        let statements = config.db_pool_config().session_setup_statements();
+        assert_eq!(statements.len(), 3);
+        for statement in statements {
+            assert!(
+                statement.ends_with(" = 0"),
+                "disabled timeout must be set to 0, got: {statement}"
+            );
+        }
+    }
+
+    #[test]
+    fn db_pool_validation_rejects_zero_connection_limits() {
+        let config = PlusConfig {
+            db_max_connections: 0,
+            ..valid_config()
+        };
+        assert!(config.validate().is_err());
+        let config = PlusConfig {
+            db_acquire_timeout_ms: 0,
+            ..valid_config()
+        };
+        assert!(config.validate().is_err());
+        let config = PlusConfig {
+            db_max_connections: 1_001,
+            ..valid_config()
+        };
+        assert!(config.validate().is_err());
+        let config = PlusConfig {
+            db_acquire_timeout_ms: 60_001,
+            ..valid_config()
+        };
+        assert!(config.validate().is_err());
+    }
+
+    #[test]
+    fn db_pool_validation_rejects_excessive_session_timeouts() {
+        let config = PlusConfig {
+            db_statement_timeout_ms: 600_001,
+            ..valid_config()
+        };
+        assert!(config.validate().is_err());
+        let config = PlusConfig {
+            db_lock_timeout_ms: 600_001,
+            ..valid_config()
+        };
+        assert!(config.validate().is_err());
+        let config = PlusConfig {
+            db_idle_in_transaction_timeout_ms: 3_600_001,
+            ..valid_config()
+        };
+        assert!(config.validate().is_err());
+    }
+
+    #[test]
+    fn db_pool_upper_bounds_are_allowed() {
+        let config = PlusConfig {
+            db_statement_timeout_ms: 600_000,
+            db_lock_timeout_ms: 600_000,
+            db_idle_in_transaction_timeout_ms: 3_600_000,
+            db_max_connections: 1_000,
+            db_acquire_timeout_ms: 60_000,
+            ..valid_config()
         };
         assert!(config.validate().is_ok());
     }

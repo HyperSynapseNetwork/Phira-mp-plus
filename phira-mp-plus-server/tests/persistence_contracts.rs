@@ -171,6 +171,51 @@ async fn round_batch_jsonb_appends_and_legacy_objects_stay_readable() {
         .expect("cleanup");
 }
 
+// ── Real PostgreSQL: connection pool session policy ───────────────────
+
+#[tokio::test]
+async fn pooled_connections_apply_configured_timeouts() {
+    let Ok(url) = std::env::var("PM_TEST_DATABASE_URL") else {
+        if std::env::var("PM_REQUIRE_PG_TESTS").is_ok() {
+            panic!("PM_REQUIRE_PG_TESTS is set but PM_TEST_DATABASE_URL is missing");
+        }
+        // The regular check job has no PostgreSQL service; the db-tests job
+        // sets both variables and runs the real assertions.
+        return;
+    };
+    let pool_config = phira_mp_plus_server::db::DbPoolConfig {
+        statement_timeout_ms: 1_234,
+        lock_timeout_ms: 2_345,
+        idle_in_transaction_timeout_ms: 3_456,
+        max_connections: 2,
+        acquire_timeout_ms: 2_000,
+    };
+    let manager = phira_mp_plus_server::db::DbManager::new_with_pool_config(&url, pool_config)
+        .await
+        .expect("connect with explicit pool policy");
+    let phira_mp_plus_server::db::DbManager::Pg(pool) = &manager;
+    // Each new connection must carry the session budgets before any query.
+    for _ in 0..2 {
+        let mut connection = pool.acquire().await.expect("acquire pooled connection");
+        let statement_timeout: String = sqlx::query_scalar("SHOW statement_timeout")
+            .fetch_one(&mut *connection)
+            .await
+            .expect("read statement_timeout");
+        assert_eq!(statement_timeout, "1234ms");
+        let lock_timeout: String = sqlx::query_scalar("SHOW lock_timeout")
+            .fetch_one(&mut *connection)
+            .await
+            .expect("read lock_timeout");
+        assert_eq!(lock_timeout, "2345ms");
+        let idle_timeout: String =
+            sqlx::query_scalar("SHOW idle_in_transaction_session_timeout")
+                .fetch_one(&mut *connection)
+                .await
+                .expect("read idle_in_transaction_session_timeout");
+        assert_eq!(idle_timeout, "3456ms");
+    }
+}
+
 // ── Real PostgreSQL: server event idempotency ────────────────────────
 
 #[tokio::test]

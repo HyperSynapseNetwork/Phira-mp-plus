@@ -55,6 +55,50 @@ pub struct RuntimeTelemetryBatchRecord {
     pub payload: Value,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DbPoolConfig {
+    /// PostgreSQL `statement_timeout` in milliseconds (`0` disables it).
+    pub statement_timeout_ms: u64,
+    /// PostgreSQL `lock_timeout` in milliseconds (`0` disables it).
+    pub lock_timeout_ms: u64,
+    /// PostgreSQL `idle_in_transaction_session_timeout` in milliseconds
+    /// (`0` disables it).
+    pub idle_in_transaction_timeout_ms: u64,
+    /// Maximum number of connections in the pool.
+    pub max_connections: u32,
+    /// Maximum time to wait for a pooled connection, in milliseconds.
+    pub acquire_timeout_ms: u64,
+}
+
+impl Default for DbPoolConfig {
+    fn default() -> Self {
+        Self {
+            statement_timeout_ms: 15_000,
+            lock_timeout_ms: 5_000,
+            idle_in_transaction_timeout_ms: 30_000,
+            max_connections: 10,
+            acquire_timeout_ms: 5_000,
+        }
+    }
+}
+
+impl DbPoolConfig {
+    /// Session-level `SET` statements applied to every new pooled connection.
+    ///
+    /// A `0` value disables the corresponding PostgreSQL timeout instead of
+    /// setting a zero budget.
+    pub fn session_setup_statements(&self) -> Vec<String> {
+        vec![
+            format!("SET statement_timeout = {}", self.statement_timeout_ms),
+            format!("SET lock_timeout = {}", self.lock_timeout_ms),
+            format!(
+                "SET idle_in_transaction_session_timeout = {}",
+                self.idle_in_transaction_timeout_ms
+            ),
+        ]
+    }
+}
+
 #[derive(Debug, Clone)]
 pub enum DbManager {
     /// PostgreSQL 已连接
@@ -66,6 +110,14 @@ impl DbManager {
     ///
     /// PostgreSQL is required — `database_url` must not be empty.
     pub async fn new(database_url: &str) -> anyhow::Result<Self> {
+        Self::new_with_pool_config(database_url, DbPoolConfig::default()).await
+    }
+
+    /// Initialize the database with an explicit pool/session policy.
+    pub async fn new_with_pool_config(
+        database_url: &str,
+        pool_config: DbPoolConfig,
+    ) -> anyhow::Result<Self> {
         let url = database_url.trim();
 
         if url.is_empty() {
@@ -78,12 +130,24 @@ impl DbManager {
         #[cfg(feature = "postgres")]
         {
             let pool = sqlx::postgres::PgPoolOptions::new()
-                .max_connections(10)
-                .acquire_timeout(std::time::Duration::from_secs(5))
+                .max_connections(pool_config.max_connections.max(1))
+                .acquire_timeout(std::time::Duration::from_millis(
+                    pool_config.acquire_timeout_ms.max(1),
+                ))
                 // A COPY timeout/failure can leave a connection in an unknown
                 // protocol state; never hand it to the next query without a
                 // probe (sqlx discards the connection when the probe fails).
                 .test_before_acquire(true)
+                // Per-session budgets so a single slow statement, lock wait or
+                // abandoned transaction cannot pin a pool connection forever.
+                .after_connect(move |conn, _meta| {
+                    Box::pin(async move {
+                        for statement in pool_config.session_setup_statements() {
+                            sqlx::raw_sql(&statement).execute(&mut *conn).await?;
+                        }
+                        Ok(())
+                    })
+                })
                 .connect(url)
                 .await
                 .map_err(|e| {
@@ -101,6 +165,7 @@ impl DbManager {
 
         #[cfg(not(feature = "postgres"))]
         {
+            let _ = pool_config;
             anyhow::bail!("postgres feature 未启用，无法启动");
         }
     }
@@ -1036,6 +1101,39 @@ mod tests {
             content.contains("ALTER TABLE mp_users ADD COLUMN IF NOT EXISTS ip TEXT"),
             "migration must include backwards-compat ALTER for mp_users.ip"
         );
+    }
+
+    #[test]
+    fn pool_config_defaults_are_bounded() {
+        let config = super::DbPoolConfig::default();
+        assert_eq!(config.statement_timeout_ms, 15_000);
+        assert_eq!(config.lock_timeout_ms, 5_000);
+        assert_eq!(config.idle_in_transaction_timeout_ms, 30_000);
+        assert_eq!(config.max_connections, 10);
+        assert_eq!(config.acquire_timeout_ms, 5_000);
+    }
+
+    #[test]
+    fn pool_config_session_setup_sets_every_timeout() {
+        let statements = super::DbPoolConfig::default().session_setup_statements();
+        assert_eq!(statements.len(), 3);
+        assert!(statements[0].starts_with("SET statement_timeout = 15000"));
+        assert!(statements[1].starts_with("SET lock_timeout = 5000"));
+        assert!(statements[2].starts_with("SET idle_in_transaction_session_timeout = 30000"));
+    }
+
+    #[test]
+    fn pool_config_zero_disables_session_timeouts() {
+        let config = super::DbPoolConfig {
+            statement_timeout_ms: 0,
+            lock_timeout_ms: 0,
+            idle_in_transaction_timeout_ms: 0,
+            ..super::DbPoolConfig::default()
+        };
+        let statements = config.session_setup_statements();
+        assert_eq!(statements[0], "SET statement_timeout = 0");
+        assert_eq!(statements[1], "SET lock_timeout = 0");
+        assert_eq!(statements[2], "SET idle_in_transaction_session_timeout = 0");
     }
 
     /// Ensure migration files use valid version timestamps and are
