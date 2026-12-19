@@ -37,10 +37,11 @@ pmp [OPTIONS] [COMMAND]
   --socket <PATH>    OpenUDS socket 路径（默认：$PMP_SOCKET → $XDG_RUNTIME_DIR/pmp/pmp.sock → /run/pmp/pmp.sock）
   --token <TOKEN>    token 模式凭据（默认读 $PMP_OPENUDS_TOKEN；省略为同 UID direct 模式）
   --plain            行式模式（非 TTY 自动使用）
-  --readonly         只读视图：拒绝交互式命令输入
+  --readonly         显式只读视图（默认即为只读；与 --write 同时给出时只读优先）
+  --write            允许交互式命令输入（attach / --plain 行式）
 
 子命令：
-  attach                 连接并进入交互式 TUI（--plain 行式；默认命令）
+  attach                 连接并进入交互式 TUI（--plain 或非 TTY 自动行式；默认命令）
   capabilities [--json]  打印宿主能力目录（文本或 JSON）
   status                 打印状态快照（服务端/房间/在线用户）
   exec <命令...>         经 cli.execute 执行管理控制台命令
@@ -48,13 +49,22 @@ pmp [OPTIONS] [COMMAND]
                          查看最近日志/事件；--follow 跟随实时日志流
 ```
 
-- `pmp` 是 `pmpd` 的视图：断开/关闭客户端不影响服务端；重新 attach 重新读取当前快照与日志历史。
+- **默认只读**：`attach`（TUI 与行式）默认是只读 viewer，不接受命令输入；需要执行管理命令时显式加 `--write`（`pmp exec <命令...>` 始终执行其显式命令）。
+- `pmp` 是 `pmpd` 的视图：断开/关闭/崩溃客户端不影响服务端与其他已连接客户端；重新 attach 重新读取当前快照与日志历史。
 - 管理控制台命令由 `pmpd` 经 `cli.execute` 执行；`pmp` 只负责输入/渲染，不直接改状态。
 - `pmp ui`/`pmp serve` 已移除：`pmpd` 恒为 headless，`pmp` 恒为客户端。
+- 多客户端：每个 `pmp` 使用独立 OpenUDS 连接（受 `openuds.max_connections` 限制，默认 4）；广播日志/事件同时送达所有已订阅客户端，一个客户端 detach 不影响其他客户端。
+- `--plain`/非 TTY 行式：打印状态快照 + 最近日志（按时间正序），随后同时接收实时日志/事件与 stdin 命令；`detach`/`:detach`/`exit`/`quit`/Ctrl-D 退出。
 
 ## 交互式管理控制台
 
-管理控制台由 `pmp` 客户端提供（TUI 或 `--plain` 行式）。TUI 快捷键：`Tab` 补全、`Ctrl+A/E` 跳到行首/行尾、`Ctrl+B/F` 左右移动、`Alt+←/→` 按词移动、`Ctrl+W` 删除前一个词、`Alt+Delete` 删除后一个词、`Ctrl+K` 删除到行尾、`Ctrl+L` 清屏、`PgUp/PgDn` 或 `Shift+↑/↓` 滚动日志；`Ctrl-B d` detach；非 TTY/重定向自动使用行式输出，`NO_COLOR` 关闭颜色。
+管理控制台由 `pmp` 客户端提供（TUI 或 `--plain` 行式）。TUI 是 `pmpd` 的实时视图：
+
+- **attach 回放**：进入 TUI 前先拉取 `server.status`/`room.list`/`users.list` 当前快照，并回放 daemon 日志环最近 200 条（`logs.history`，含 WARN/ERROR/INFO 等，按时间正序）；随后订阅 `logs` 流与 `user.*`/`room.*`/`round.*` 事件，事件触发房间/用户快照刷新。
+- **布局**：顶部状态行（版本、running、房间/用户数、`[read-only]`/`[write]` 模式、断线标记）；左侧房间面板（room_id/state/玩家数/谱面）；右侧日志/事件面板（ERROR 红、WARN 黄、DEBUG 灰、事件青、命令绿；`NO_COLOR` 或保守终端关闭颜色）；底部命令输入框（只读时显示 viewer 提示）与状态/按键提示行。
+- **按键**：`Ctrl-P` 打开/关闭命令面板（`↑/↓` 选择，`Enter` 填入输入框，`Esc` 关闭）；`Tab` 补全唯一前缀；`Enter` 执行；`Backspace` 删除；`Ctrl-U` 清空输入；`Esc` 清空输入；`PgUp/PgDn` 滚动日志（只读模式另有 `↑/↓` 与 `q` 退出）；`Ctrl-B d` detach；`Ctrl-C` 退出；`Ctrl-D`（输入为空时）退出。
+- **断线与崩溃隔离**：`pmpd` 不可达/退出时 TUI 显示 `disconnected` 与错误行并等待退出按键；`pmp` 崩溃/被杀不会影响 `pmpd` 或其他客户端。终端被异常终止时，panic hook 会恢复 raw mode 与备用屏幕。
+- **终端降级**：普通终端（tmux、xterm、WezTerm、iTerm、Kitty 等）使用完整 TUI；GNU Screen、Linux console、`ansi`/`cons25` 等保守环境不启用备用屏幕/鼠标捕获/Bracketed Paste，并改用无边框布局；`NO_COLOR` 关闭颜色；非 TTY/重定向自动使用行式模式。
 
 
 ## 命令约定
@@ -661,10 +671,12 @@ help groups
 PostgreSQL/WAL。虚拟会话使用负数 id，房间使用 `__pmp_bench_` 前缀；沙箱拥有
 独立的 users/rooms 映射、房间 mailbox、配额、round store、EventBus/SSE、
 空插件管理器与 no-op 持久化，压测期间不修改生产用户/房间、不向生产插件派发
-事件，也不会消耗生产房间/会话配额。结束（含 `x` 取消/超时）后沙箱清空。
+事件，也不会消耗生产房间/会话配额。结束（完成/超时/服务端停机）后沙箱清空。
 
-运行期间 CLI 输入被锁定，输入框上方显示状态矩形（会话数/游玩房间/CPU/RAM/
-速率/进度条），按 `x` 键结束；结束（手动或正常完成）显示报告。
+`pmpd` 不再内嵌控制台/TUI，因此经 `pmp exec` 执行管理控制台 `benchmark run`
+时没有实时状态矩形与 `x` 键取消：命令在完成或 `--duration` 到期后以输出行
+返回报告。CI/无人值守请使用下文的一次性 `pmpd benchmark run ... --output
+json --headless`。
 
 **两种模式：**
 
@@ -679,18 +691,17 @@ PostgreSQL/WAL。虚拟会话使用负数 id，房间使用 `__pmp_bench_` 前�
 | `--cpu <P>` | `float` | ramp：CPU 上限（百分比 0-100） |
 | `--ram <S>` | `str` | ramp：RAM 上限（如 4096m / 4g / 字节数） |
 | `--duration <D>` | `str` (可选) | 时长：30 / 10m / 2h（缺省 60s） |
-| `--forever` | flag | 永久运行（直到 x 键结束） |
+| `--forever` | flag | 永久运行（仅旧交互控制台可用 `x` 取消；控制台已移除，建议改用 `--duration`） |
 | `--output <fmt>` | `str` (可选) | 输出格式：text（默认）、json、markdown |
 
 **示例:**
 ```
 benchmark run fixed --playing-rooms 50 --duration 10m
-benchmark run fixed --playing-rooms 100 --forever
 benchmark run ramp --cpu 80 --ram 4g --duration 1h
 ```
 
 **输出:** Benchmark 报告（时长、峰值/平均会话数与游玩房间数、CPU%、RSS、
-命令速率、错误数、模式参数、ramp 触顶到达点）。报告在 CLI/TUI 输出；沙箱
+命令速率、错误数、模式参数、ramp 触顶到达点）。报告以命令输出返回；沙箱
 压测本身不写生产 PostgreSQL。
 
 **无人值守 / CI 一次性入口：** 顶层 `benchmark` 子命令不启动服务器、不读取

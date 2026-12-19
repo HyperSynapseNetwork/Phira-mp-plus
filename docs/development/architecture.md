@@ -26,7 +26,9 @@ Crate 依赖（各 `Cargo.toml`）：
 | L0 | `server/config.rs`、`rate_limiter.rs`、`db.rs`（`DbManager`）、`persistence/wal/` |
 | L1 | `session*.rs`（`Session`/`User`）、`room.rs` + `room_actor/`（`RoomActorState` 由 mailbox 持有）、`persistence/`（`PersistenceWorker`、高频 writer）、`plugin.rs`、`openuds/` |
 | L2 | `server/`（`PlusServerState`/`ServerHandles`、`init`、`accept`、`rooms`、`events`、`query`、`snapshot`、`recovery`） |
-| L3 | `plugin_http/`、`cli/`、`main.rs` |
+| L3 | `plugin_http/`、`cli/`、`main.rs`（`pmpd` 入口） |
+
+客户端（独立二进制 `pmp`，不进入 daemon 进程）：`src/bin/pmp.rs` 负责 TUI/CLI 子命令与行式交互，`ui_client/` 提供 OpenUDS 客户端（后台读帧、id 匹配、事件/日志流订阅）与 TUI 视图（快照 + daemon 日志环回放、命令面板、`Ctrl-B d` detach；默认只读）。`pmpd` 不内嵌 TUI/控制台，OpenUDS 是唯一本地控制面（`openuds/` 含 `socket.rs` 路径解析/0700/0600/同 UID `SO_PEERCRED`）。
 
 关键状态流：
 

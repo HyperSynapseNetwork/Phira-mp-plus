@@ -2,6 +2,38 @@
 
 近期版本摘要如下；更早版本见 GitHub Releases 与对应 tag。
 
+## 2.0.0 (Unreleased)
+
+### Breaking changes
+
+- 产物硬改名：`phira-mp-plus-server` → `pmpd`（headless 守护进程），新增 `pmp` 控制客户端（TUI/CLI），`pmp-admin` 保留。发布资产改为 `pmpd-linux-musl` / `pmpd-linux-arm64-musl` / `pmpd-windows-x86_64`、`pmp-linux-musl` / `pmp-linux-arm64-musl` / `pmp-windows-x86_64.exe`、`pmp-admin-*`；默认配置/数据/日志/服务改为 `/etc/pmpd`、`/var/lib/pmpd`、`/var/log/pmpd`、`pmpd.service`；不保留旧名软链接或 `--embedded` 兼容。
+- 本地控制面统一到 OpenUDS：删除 `local_transport` 第二套本地 RPC、内嵌 TUI/管理控制台及无子命令一体模式；移除 `--no-cli`、`serve`、`ui` 子命令；`cli_enabled` 字段保留兼容但不再启动控制台。
+- OpenUDS 默认启用（`openuds.enabled: true`）；`socket_path` 留空时按 `$PMP_SOCKET` → `$XDG_RUNTIME_DIR/pmp/pmp.sock` → `/run/pmp/pmp.sock` 解析；目录 `0700`、socket `0600`，接受连接时用 `SO_PEERCRED` 校验同 UID（token/direct 均适用）。
+- 安装器 E2E 改为发布后手动/周检触发（新资产名在旧 Release 上不存在）。wire protocol / DB schema / WIT ABI 不变（v1 / 20261129000004 / 0.3.0）。
+
+### Added
+
+- `pmp` 客户端：OpenUDS 客户端库（后台读帧、request id 匹配、事件/日志流订阅、token/direct 认证）；`attach` 交互式 TUI（状态行、房间面板、日志/事件面板、命令输入、`Ctrl-P` 命令面板、`Tab` 补全、`PgUp/PgDn` 滚动、`Ctrl-B d` detach、断线提示、panic 时恢复终端）；attach 先回放当前快照与 daemon 日志环最近 200 条，再实时订阅日志与房间/用户/轮次事件；默认只读 viewer，`--write` 才允许命令输入；`--plain`/非 TTY 自动行式；`status`、`events`（时间正序、`--level` 过滤、`--follow`）、`exec`、`capabilities [--json]`。
+- 新增守卫与契约测试：OpenUDS 单一控制面（无 `local_transport`）、`pmpd` headless、插件无 `ui.*` 能力/UI host 函数、`auto_update` 只选 `pmpd-*`、OpenUDS 默认启用；socket 0700/0600/同 UID；客户端多客户端广播与单客户端 detach 隔离；`pmp` 进程级行式/非 TTY/只读/命令/错误契约。
+- 插件管理命令（`plugin approve/reject/update/rollback/versions`，自 1.0.116 起）与能力审批/回滚文档；`plugin` 更新只接受本地文件 + SHA-256 校验。
+
+### Changed
+
+- `pmpd` 日志文件默认前缀改为 `pmpd`；auto_update 只匹配 `pmpd-*` 资产；systemd unit 增加 `RuntimeDirectory=pmp`（`0700`）；Docker/compose 服务/镜像改为 `pmpd` 并安装 `pmp` 客户端；安装器安装 `pmpd` + `pmp` + `pmp-admin`，新增 `--local-client`。
+- 文档同步：`docs/cli.md`、`docs/deployment.md`、`docs/api.md`、`docs/features.md`、`docs/plugin-dev.md`、`docs/development/architecture.md`、README、AGENTS.md、systemd/Docker 说明。
+
+## 1.0.116
+
+### Added
+
+- 能力单一源（capabilities 目录 + `capabilities [--json]` 子命令）；CoreService 统一入口；`serve`/`ui` 本地只读控制通道（已于 2.0.0 移除）。
+- 插件 manifest v2（schema 2 / api 3）、敏感权限审批（approve/reject）、`plugin update --file --sha256` 原子安装与 3 版保留、`plugin rollback`。
+- 数据库连接池与语句/锁/空闲事务超时配置项（默认值安全；0 表示禁用对应超时）。
+
+### Fixed
+
+- accept 资源耗尽（EMFILE/ENFILE/ENOMEM/ENOBUFS）指数退避；线协议数组/映射长度上限 65,536；`QueryRoomInfo` 不再暴露隐藏房间；`ServerEvent` 稳定 event_id（WAL/DLQ 重放幂等）；OpenUDS 超大响应回 `RESPONSE_TOO_LARGE`，越界/截断整数参数被拒绝；statvfs 失败 fail-closed；benchmark `--output json` 纯净输出。
+
 ## 1.0.115
 
 ### Fixed

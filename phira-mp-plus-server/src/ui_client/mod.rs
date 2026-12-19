@@ -11,7 +11,26 @@
 mod client;
 
 #[cfg(unix)]
+pub mod tui;
+
+#[cfg(unix)]
 pub use client::{ClientError, OpenUdsClient};
+
+/// OpenUDS event types a viewer subscribes to when attaching.
+///
+/// Only events that can change the status/room snapshot are listed; high-rate
+/// touches and judges stay on the dedicated streams so the viewer never
+/// back-pressures gameplay.
+pub const ATTACH_EVENTS: &[&str] = &[
+    "user.online",
+    "user.offline",
+    "room.created",
+    "room.joined",
+    "room.left",
+    "room.updated",
+    "round.started",
+    "round.completed",
+];
 
 /// Resolve the control socket path for a client invocation.
 #[cfg(unix)]

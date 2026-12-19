@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use tokio::net::unix::OwnedWriteHalf;
 use tokio::net::UnixStream;
 use tokio::sync::mpsc;
+use tokio::sync::mpsc::error::TryRecvError;
 
 /// Upper bound for events queued while a request is in flight.
 const EVENT_QUEUE: usize = 1024;
@@ -186,6 +187,28 @@ impl OpenUdsClient {
         }
     }
 
+    /// Non-blocking poll for the next event or stream frame.
+    ///
+    /// Returns `Ok(None)` when no frame is buffered yet, so a TUI loop can
+    /// interleave socket events with terminal input. Heartbeats are skipped.
+    pub fn try_next_event(&mut self) -> Result<Option<Value>, ClientError> {
+        loop {
+            let frame = match self.pending.pop_front() {
+                Some(frame) => frame,
+                None => match self.frames.try_recv() {
+                    Ok(frame) => frame,
+                    Err(TryRecvError::Empty) => return Ok(None),
+                    Err(TryRecvError::Disconnected) => return Err(ClientError::Closed),
+                },
+            };
+            match frame.get("type").and_then(Value::as_str) {
+                Some("heartbeat") => continue,
+                Some("event") | Some("stream") => return Ok(Some(frame)),
+                _ => continue,
+            }
+        }
+    }
+
     /// Subscribe to the `logs` stream (server log lines).
     pub async fn subscribe_logs(&mut self) -> Result<(), ClientError> {
         self.send(&json!({"type": "subscribe_stream", "stream": "logs"}))
@@ -325,6 +348,83 @@ mod tests {
             "unexpected error: {error}"
         );
         let _ = std::fs::remove_dir_all(missing.parent().unwrap());
+    }
+
+    #[tokio::test]
+    async fn multiple_clients_share_broadcasts_and_one_detach_does_not_affect_others() {
+        let path = temp_socket("multiclient");
+        let listener = UnixListener::bind(&path).expect("bind");
+        let server = tokio::spawn(async move {
+            // Handshake one client at a time (auth + logs subscription).
+            async fn handshake(stream: &mut tokio::net::UnixStream) {
+                loop {
+                    let frame = protocol::read_frame_async(stream).await.expect("frame");
+                    match frame.get("type").and_then(Value::as_str) {
+                        Some("authenticate") => {
+                            let reply = json!({"type": "authenticated", "session_id": "test"});
+                            protocol::write_frame_async(stream, &reply).await.unwrap();
+                        }
+                        Some("subscribe_stream") => {
+                            let reply = json!({"type": "stream_subscribed", "stream": "logs"});
+                            protocol::write_frame_async(stream, &reply).await.unwrap();
+                            break;
+                        }
+                        _ => {}
+                    }
+                }
+            }
+
+            let (mut first, _) = listener.accept().await.expect("accept first");
+            handshake(&mut first).await;
+            let (mut second, _) = listener.accept().await.expect("accept second");
+            handshake(&mut second).await;
+
+            let broadcast = |line: &str| {
+                json!({
+                    "type": "stream",
+                    "stream": "logs",
+                    "user_id": 0,
+                    "frames": {"seq": 1, "line": line},
+                })
+            };
+            protocol::write_frame_async(&mut first, &broadcast("shared line"))
+                .await
+                .unwrap();
+            protocol::write_frame_async(&mut second, &broadcast("shared line"))
+                .await
+                .unwrap();
+            // Give the first client time to detach, then keep broadcasting to
+            // the second: one viewer leaving must not disturb the other.
+            tokio::time::sleep(std::time::Duration::from_millis(120)).await;
+            let _ = protocol::write_frame_async(&mut second, &broadcast("second line")).await;
+        });
+
+        let mut first = OpenUdsClient::connect(&path, None)
+            .await
+            .expect("first connect");
+        first.subscribe_logs().await.expect("first subscribe");
+        let mut second = OpenUdsClient::connect(&path, None)
+            .await
+            .expect("second connect");
+        second.subscribe_logs().await.expect("second subscribe");
+
+        let first_frame = first.next_event().await.expect("first event");
+        assert_eq!(log_line(&first_frame), Some("shared line"));
+        drop(first);
+        let second_frame = second.next_event().await.expect("second event");
+        assert_eq!(log_line(&second_frame), Some("shared line"));
+        let next_frame = second.next_event().await.expect("second broadcast");
+        assert_eq!(log_line(&next_frame), Some("second line"));
+
+        server.abort();
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    fn log_line(frame: &Value) -> Option<&str> {
+        frame
+            .get("frames")
+            .and_then(|frames| frames.get("line"))
+            .and_then(Value::as_str)
     }
 
     #[tokio::test]

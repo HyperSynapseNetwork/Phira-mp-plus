@@ -477,7 +477,9 @@ TUI 由独立客户端 `pmp` 提供（经 OpenUDS 连接 `pmpd`）；`pmpd` 自�
 
 - 普通终端（tmux、xterm、WezTerm、iTerm、Kitty 等）使用完整 TUI；GNU Screen、Linux console、`ansi`/`cons25` 等低兼容终端使用保守 TUI（不启用备用屏幕、鼠标捕获与 Bracketed Paste，修正 Ctrl+H Backspace）。
 - 重定向、非 TTY 或 `--plain` 使用逐行模式；`NO_COLOR` 关闭颜色输出。
-- `pmp` 崩溃或断开不影响 `pmpd`；重新 attach 会重新读取当前快照与最近的日志历史。
+- `attach` 默认是只读 viewer（观众模式）；需要执行管理命令时显式加 `--write`（`pmp exec <命令...>` 始终执行显式命令）。`Ctrl-P` 命令面板、`Tab` 补全、`PgUp/PgDn` 滚动、`Ctrl-B d` detach；完整按键见 [cli.md](cli.md)。
+- attach 先回放当前快照（状态/房间/用户）与 daemon 日志环最近 200 条（`logs.history`，含 WARN/ERROR），再订阅实时 `logs` 流与房间/用户/轮次事件；没有独立的事件历史环，告警/事件回放以该日志环为准。
+- 多客户端可同时 attach（受 `openuds.max_connections` 限制，默认 4）；一个客户端 detach/崩溃不影响 `pmpd` 与其他客户端；`pmpd` 退出时客户端显示 `disconnected` 并等待退出按键。
 - OpenUDS 默认启用（`openuds.enabled: true`）；socket 路径留空时按 `$PMP_SOCKET` → `$XDG_RUNTIME_DIR/pmp/pmp.sock` → `/run/pmp/pmp.sock` 解析，目录 `0700`、socket `0600`，只接受同 UID 对端（`SO_PEERCRED`）。
 
 ### 日志配置
