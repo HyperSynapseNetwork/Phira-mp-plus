@@ -419,12 +419,9 @@ impl PersistenceWal {
             // A newly created WAL must have its directory entry durable, or a
             // crash can lose the file while the marker says the WAL is active.
             if let Some(parent) = self.path.parent().filter(|p| !p.as_os_str().is_empty()) {
-                let dir = tokio::fs::File::open(parent)
+                sync_parent_dir(parent)
                     .await
-                    .map_err(|e| format!("open WAL parent {}: {e}", parent.display()))?;
-                dir.sync_all()
-                    .await
-                    .map_err(|e| format!("sync WAL parent {}: {e}", parent.display()))?;
+                    .map_err(|e| format!("sync WAL parent: {e}"))?;
             }
         }
 
@@ -657,11 +654,9 @@ impl PersistenceWal {
                 .await
                 .map_err(|te| format!("sync WAL after rollback: {te}"))?;
             if let Some(parent) = self.path.parent().filter(|p| !p.as_os_str().is_empty()) {
-                if let Ok(dir) = tokio::fs::File::open(parent).await {
-                    dir.sync_all()
-                        .await
-                        .map_err(|te| format!("sync parent after rollback: {te}"))?;
-                }
+                sync_parent_dir(parent)
+                    .await
+                    .map_err(|te| format!("sync parent after rollback: {te}"))?;
             }
             Ok::<(), String>(())
         }
@@ -1254,11 +1249,9 @@ impl PersistenceWal {
             .map_err(|e| format!("rename upgraded WAL: {e}"))?;
 
         if let Some(parent) = self.path.parent() {
-            if let Ok(dir) = tokio::fs::File::open(parent).await {
-                dir.sync_all()
-                    .await
-                    .map_err(|e| format!("sync parent after WAL upgrade: {e}"))?;
-            }
+            sync_parent_dir(parent)
+                .await
+                .map_err(|e| format!("sync parent after WAL upgrade: {e}"))?;
         }
 
         Ok(())
@@ -1506,12 +1499,10 @@ impl PersistenceWal {
 
         // Sync parent directory so the rename is durable.
         if let Some(parent) = self.path.parent() {
-            if let Ok(dir) = tokio::fs::File::open(parent).await {
-                dir.sync_all().await.map_err(|e| {
-                    self.mark_degraded(DEGRADED_COMPACT);
-                    format!("sync parent directory {}: {e}", parent.display())
-                })?;
-            }
+            sync_parent_dir(parent).await.map_err(|e| {
+                self.mark_degraded(DEGRADED_COMPACT);
+                format!("sync parent directory: {e}")
+            })?;
         }
 
         self.total_bytes.store(
@@ -1763,11 +1754,9 @@ async fn backup_corrupt_wal(
         .map_err(|e| format!("sync corrupt WAL backup {}: {e}", backup.display()))?;
     drop(file);
     if let Some(parent) = path.parent() {
-        if let Ok(dir) = tokio::fs::File::open(parent).await {
-            dir.sync_all()
-                .await
-                .map_err(|e| format!("sync parent after corrupt WAL backup: {e}"))?;
-        }
+        sync_parent_dir(parent)
+            .await
+            .map_err(|e| format!("sync parent after corrupt WAL backup: {e}"))?;
     }
     Ok(backup)
 }
@@ -1787,18 +1776,52 @@ async fn truncate_wal_file(path: &std::path::Path, offset: usize) -> Result<u64,
         .await
         .map_err(|e| format!("sync WAL after truncation {}: {e}", path.display()))?;
     drop(file);
-    // Sync parent directory so metadata is durable.
+    // Sync parent directory so metadata is durable (no-op on Windows).
     if let Some(parent) = path.parent() {
-        if let Ok(dir) = tokio::fs::File::open(parent).await {
-            let _ = dir.sync_all().await;
-        }
+        let _ = sync_parent_dir(parent).await;
     }
     Ok(offset as u64)
+}
+
+/// Make a directory entry durable after a create/rename/truncate.
+///
+/// On Unix the parent directory is fsynced so the entry itself is durable. On
+/// Windows `std::fs::File::open` cannot open a directory for `sync_all`, and
+/// NTFS directory metadata does not need this separate fsync for the WAL and
+/// marker durability contract; the helper is therefore a no-op there. Without
+/// the platform split, every fresh WAL/marker write fails on Windows and the
+/// persistence worker enters degraded mode at startup.
+pub(crate) async fn sync_parent_dir(parent: &std::path::Path) -> Result<(), String> {
+    #[cfg(unix)]
+    {
+        let dir = tokio::fs::File::open(parent)
+            .await
+            .map_err(|e| format!("open parent directory {}: {e}", parent.display()))?;
+        dir.sync_all()
+            .await
+            .map_err(|e| format!("sync parent directory {}: {e}", parent.display()))?;
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = parent;
+    }
+    Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn sync_parent_dir_accepts_a_real_directory() {
+        // Regression guard for the Windows startup path: a directory cannot be
+        // opened for `sync_all` on Windows, so the helper must succeed there
+        // while Unix still fsyncs the parent directory.
+        let dir = std::env::temp_dir().join(format!("pmp-wal-dirsync-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).expect("create dir");
+        sync_parent_dir(&dir).await.expect("sync parent directory");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
     use serde_json::json;
 
     fn make_event(kind: &str) -> PersistenceEvent {

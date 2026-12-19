@@ -170,6 +170,7 @@ jobs:
           set -euo pipefail
           cargo test --locked -p phira-mp-plus-server --lib --all-features --target x86_64-pc-windows-msvc -- openuds
           cargo test --locked -p phira-mp-plus-server --lib --all-features --target x86_64-pc-windows-msvc -- ui_client
+          cargo test --locked -p phira-mp-plus-server --lib --all-features --target x86_64-pc-windows-msvc -- persistence::wal
           cargo test --locked -p phira-mp-plus-server --test pmp_client_cli --all-features --target x86_64-pc-windows-msvc
 
   # Real PostgreSQL tests: JSONB batch shape, retention, migration
