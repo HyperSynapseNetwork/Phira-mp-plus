@@ -17,6 +17,9 @@ pmpd [OPTIONS]
       --http-port <PORT>     覆盖 HTTP/SSE 端口（内置默认 12347）
       --forwarded-http-port <PORT>  可信转发头兼容端口（不是 PROXY v1/v2；内置默认 0）
   -c, --config <FILE>        YAML 配置文件路径 [默认: "server_config.yml"]
+      --work-dir <DIR>       相对 data/plugins/log 路径的工作目录（在加载配置前切换；适
+                              用于 Windows 服务等无 WorkingDirectory 的托管方式）
+      --service              Windows only：由 Windows Service Control Manager 启动（服务模式）
   -h, --help                 显示帮助信息
   -V, --version              显示版本号
 ```
@@ -24,7 +27,8 @@ pmpd [OPTIONS]
 配置加载规则：默认读取 `server_config.yml`，也可通过 `--config <FILE>` 指定；只有显式提供的命令行参数才覆盖 YAML。配置文件存在但解析或校验失败时服务端拒绝启动。`RUST_LOG`、`NO_COLOR` 等环境变量只影响日志或终端显示。完整配置说明见 [deployment.md](deployment.md)。
 
 - `pmpd` 不启动进程内 TUI/控制台；`--no-cli` 与 `cli_enabled` 已弃用（字段保留兼容，不再影响启动行为）。
-- `openuds` 默认启用；socket 路径留空时按 `$PMP_SOCKET` → `$XDG_RUNTIME_DIR/pmp/pmp.sock` → `/run/pmp/pmp.sock` 解析，目录 `0700`、socket `0600`，只接受同 UID 对端（`SO_PEERCRED`）。
+- `openuds` 默认启用；Unix 上 socket 路径留空按 `$PMP_SOCKET` → `$XDG_RUNTIME_DIR/pmp/pmp.sock` → `/run/pmp/pmp.sock` 解析，目录 `0700`、socket `0600`，只接受同 UID 对端（`SO_PEERCRED`）；Windows 上走命名管道 `\\.\pipe\pmp-<user-sid>-<hash>`（`$PMP_SOCKET` 优先，完整管道名或裸名字均可），ACL 限当前用户/SYSTEM/Administrators 并校验客户端进程 token（同用户或 Administrators）。
+- Windows 服务模式：由 SCM 以 `pmpd --service --config <file> --work-dir <dir>` 启动；服务账户（默认 LocalSystem）的 SID 决定管道名。前台运行不需要 `--service`。
 - 子命令 `benchmark run <fixed|ramp> ...`：在进程内沙箱运行压测并输出报告，不启动服务器（见下文 benchmark 章节）。
 
 ## 客户端 `pmp`
@@ -34,7 +38,9 @@ pmpd [OPTIONS]
 ```
 pmp [OPTIONS] [COMMAND]
 
-  --socket <PATH>    OpenUDS socket 路径（默认：$PMP_SOCKET → $XDG_RUNTIME_DIR/pmp/pmp.sock → /run/pmp/pmp.sock）
+  --socket <PATH>    OpenUDS 端点：Unix socket 路径，或 Windows 命名管道（`\\.\pipe\...`；裸名字自动加前缀）。
+                     默认：$PMP_SOCKET → Unix: $XDG_RUNTIME_DIR/pmp/pmp.sock → /run/pmp/pmp.sock；
+                     Windows: \\.\pipe\pmp-<current-user-sid>-<hash>
   --token <TOKEN>    token 模式凭据（默认读 $PMP_OPENUDS_TOKEN；省略为同 UID direct 模式）
   --plain            行式模式（非 TTY 自动使用）
   --readonly         显式只读视图（默认即为只读；与 --write 同时给出时只读优先）
@@ -50,6 +56,7 @@ pmp [OPTIONS] [COMMAND]
 ```
 
 - **默认只读**：`attach`（TUI 与行式）默认是只读 viewer，不接受命令输入；需要执行管理命令时显式加 `--write`（`pmp exec <命令...>` 始终执行其显式命令）。
+- **跨平台**：Windows 上 `pmp` 同样提供 TUI/行式 attach 与全部子命令，经命名管道连接 `pmpd`；前台 `pmpd` 按当前用户 SID 生成管道名，Windows 服务模式按服务账户 SID 生成（管理员客户端设置 `PMP_SOCKET` 指向服务管道）。
 - `pmp` 是 `pmpd` 的视图：断开/关闭/崩溃客户端不影响服务端与其他已连接客户端；重新 attach 重新读取当前快照与日志历史。
 - 管理控制台命令由 `pmpd` 经 `cli.execute` 执行；`pmp` 只负责输入/渲染，不直接改状态。
 - `pmp ui`/`pmp serve` 已移除：`pmpd` 恒为 headless，`pmp` 恒为客户端。

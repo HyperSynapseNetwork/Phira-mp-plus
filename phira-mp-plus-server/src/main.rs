@@ -76,6 +76,18 @@ struct Args {
     )]
     config: String,
 
+    #[arg(
+        long = "work-dir",
+        help = "Working directory for relative data/plugins/log paths (set before loading config)"
+    )]
+    work_dir: Option<String>,
+
+    #[arg(
+        long = "service",
+        help = "Windows only: run under the Windows Service Control Manager (installed service mode)"
+    )]
+    service: bool,
+
     #[command(subcommand)]
     command: Option<Command>,
 }
@@ -154,6 +166,9 @@ fn configure_jemalloc() {
     }
 }
 
+#[cfg(windows)]
+mod windows_service;
+
 fn main() -> Result<()> {
     // Allocator and terminal environment configuration must happen before the
     // Tokio runtime starts worker threads: `std::env::set_var` is not safe to
@@ -161,13 +176,36 @@ fn main() -> Result<()> {
     configure_jemalloc();
     let terminal = TerminalProfile::detect();
     terminal.apply_environment();
-    run()
+    let args = Args::parse();
+    if args.service {
+        // Windows service mode owns the runtime: the SCM dispatcher must run on
+        // the process main thread, so `windows_service::run` builds the Tokio
+        // runtime inside the service main callback instead of using `main`'s
+        // runtime.
+        #[cfg(windows)]
+        {
+            return windows_service::run(args);
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = &args;
+            return Err(anyhow!(
+                "--service is only supported on Windows; run pmpd without --service"
+            ));
+        }
+    }
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()?;
+    runtime.block_on(run(args))
 }
 
-#[tokio::main]
 #[allow(clippy::collapsible_if)]
-async fn run() -> Result<()> {
-    let mut args = Args::parse();
+async fn run(mut args: Args) -> Result<()> {
+    if let Some(work_dir) = args.work_dir.as_deref() {
+        std::env::set_current_dir(work_dir)
+            .map_err(|error| anyhow!("--work-dir {work_dir}: {error}"))?;
+    }
 
     // `pmpd benchmark` runs the in-process sandbox without starting the
     // server. The daemon is always headless; the TUI/CLI lives in the separate
@@ -329,8 +367,13 @@ async fn run() -> Result<()> {
                 info!("shutdown requested");
                 break;
             }
-            _ = tokio::signal::ctrl_c() => {
+            _ = wait_for_ctrl_c() => {
                 info!("SIGINT received; starting graceful shutdown");
+                server.state.shutdown.notify_waiters();
+                break;
+            }
+            _ = wait_for_service_stop() => {
+                info!("Windows service stop requested; starting graceful shutdown");
                 server.state.shutdown.notify_waiters();
                 break;
             }
@@ -361,8 +404,13 @@ async fn run() -> Result<()> {
                     info!("shutdown requested");
                     break;
                 }
-                _ = tokio::signal::ctrl_c() => {
+                _ = wait_for_ctrl_c() => {
                     info!("SIGINT received; starting graceful shutdown");
+                    server.state.shutdown.notify_waiters();
+                    break;
+                }
+                _ = wait_for_service_stop() => {
+                    info!("Windows service stop requested; starting graceful shutdown");
                     server.state.shutdown.notify_waiters();
                     break;
                 }
@@ -394,13 +442,13 @@ async fn run() -> Result<()> {
     server.state.pre_auth_gate.close();
     server.state.session_gate.close();
 
-    // Clean up the OpenUDS control socket if this process created it.
-    #[cfg(unix)]
+    // Clean up the OpenUDS control endpoint if this process created it (Unix
+    // socket file; named pipes disappear when the handles close).
     if server.state.config.openuds.enabled {
-        let socket_path = phira_mp_plus_server::openuds::socket::control_socket_path(
+        let endpoint = phira_mp_plus_server::openuds::socket::control_socket_path(
             &server.state.config.openuds.socket_path,
         );
-        phira_mp_plus_server::openuds::socket::remove_if_ours(&socket_path);
+        phira_mp_plus_server::openuds::socket::remove_if_ours(&endpoint);
     }
 
     let shutdown_timeout =
@@ -809,6 +857,41 @@ impl ShutdownOutcome {
             .map(|stage| stage.label())
             .collect::<Vec<_>>()
             .join(", ")
+    }
+}
+
+/// Wait for Ctrl+C / console interrupt.
+///
+/// In Windows service mode the SCM stop notification drives shutdown instead;
+/// the console handler is not registered (a service has no console).
+async fn wait_for_ctrl_c() {
+    #[cfg(unix)]
+    {
+        let _ = tokio::signal::ctrl_c().await;
+    }
+    #[cfg(windows)]
+    {
+        if windows_service::is_service_mode() {
+            std::future::pending::<()>().await;
+        } else {
+            let _ = tokio::signal::ctrl_c().await;
+        }
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        let _ = tokio::signal::ctrl_c().await;
+    }
+}
+
+/// Windows Service STOP/SHUTDOWN notification; never resolves on other platforms.
+async fn wait_for_service_stop() {
+    #[cfg(windows)]
+    {
+        windows_service::wait_for_stop().await;
+    }
+    #[cfg(not(windows))]
+    {
+        std::future::pending::<()>().await;
     }
 }
 

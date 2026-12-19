@@ -7,13 +7,13 @@
 //! `--socket` → `$PMP_SOCKET` → `$XDG_RUNTIME_DIR/pmp/pmp.sock` →
 //! `/run/pmp/pmp.sock`.
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 mod client;
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 pub mod tui;
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 pub use client::{ClientError, OpenUdsClient};
 
 /// OpenUDS event types a viewer subscribes to when attaching.
@@ -32,8 +32,8 @@ pub const ATTACH_EVENTS: &[&str] = &[
     "round.completed",
 ];
 
-/// Resolve the control socket path for a client invocation.
-#[cfg(unix)]
+/// Resolve the control endpoint for a client invocation.
+#[cfg(any(unix, windows))]
 pub fn resolve_socket_path(explicit: Option<std::path::PathBuf>) -> std::path::PathBuf {
     match explicit {
         Some(path) => path,

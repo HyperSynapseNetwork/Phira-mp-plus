@@ -1,9 +1,10 @@
 //! `pmp` — control client for the `pmpd` daemon (TUI/CLI over OpenUDS).
 //!
 //! The client never talks to server state in process: it connects to the
-//! OpenUDS control socket (a second RPC channel does not exist), authenticates
-//! in direct same-uid or token mode, queries status/rooms/users/logs and runs
-//! administrative console commands through `cli.execute`.
+//! OpenUDS local control endpoint (Unix domain socket or Windows named pipe;
+//! a second RPC channel does not exist), authenticates in direct same-user or
+//! token mode, queries status/rooms/users/logs and runs administrative console
+//! commands through `cli.execute`.
 
 use clap::{Parser, Subcommand};
 use std::path::PathBuf;
@@ -15,8 +16,10 @@ use std::path::PathBuf;
     about = "Phira-mp+ control client (TUI/CLI over OpenUDS)"
 )]
 struct Args {
-    /// OpenUDS socket path (defaults to $PMP_SOCKET, then
-    /// $XDG_RUNTIME_DIR/pmp/pmp.sock, then /run/pmp/pmp.sock).
+    /// OpenUDS control endpoint: Unix socket path, or Windows named pipe
+    /// (`\\.\pipe\...`; a bare name is prefixed). Defaults to $PMP_SOCKET,
+    /// then $XDG_RUNTIME_DIR/pmp/pmp.sock → /run/pmp/pmp.sock on Unix, or
+    /// `\\.\pipe\pmp-<user-sid>-<hash>` on Windows.
     #[arg(long)]
     socket: Option<PathBuf>,
     /// OpenUDS auth token (defaults to $PMP_OPENUDS_TOKEN; omit for direct
@@ -75,19 +78,19 @@ enum ClientCommand {
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     let args = Args::parse();
-    #[cfg(not(unix))]
+    #[cfg(not(any(unix, windows)))]
     {
         let _ = args;
-        anyhow::bail!("OpenUDS control channel is only supported on Unix");
+        anyhow::bail!("OpenUDS control channel is only supported on Unix and Windows");
     }
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     {
-        unix::run(args).await
+        client_cli::run(args).await
     }
 }
 
-#[cfg(unix)]
-mod unix {
+#[cfg(any(unix, windows))]
+mod client_cli {
     use super::*;
     use phira_mp_plus_server::ui_client::tui::{self, TuiOptions};
     use phira_mp_plus_server::ui_client::{resolve_socket_path, OpenUdsClient, ATTACH_EVENTS};

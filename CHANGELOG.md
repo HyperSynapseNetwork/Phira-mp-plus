@@ -2,6 +2,20 @@
 
 近期版本摘要如下；更早版本见 GitHub Releases 与对应 tag。
 
+## 2.1.0 (Unreleased)
+
+### Added
+
+- Windows 本地控制面：OpenUDS 在 Windows 上运行于 byte-mode 命名管道 `\.\pipe\pmp-<user-sid>-<hash>`（`<hash>` = SID 的 SHA-256 前 12 位十六进制；`$PMP_SOCKET` / `openuds.socket_path` 可覆盖，完整管道名或裸名字均可，裸名字自动加 `\.\pipe\` 前缀）。默认命名管道 ACL（当前用户 / SYSTEM / Administrators）+ `PIPE_REJECT_REMOTE_CLIENTS`，并在接受连接后校验客户端进程 token（同用户或 Administrators）。`pmpd` / `pmp` 在 Windows 上提供与 Unix 相同的 TUI/行式 attach、`status`/`events`/`exec`/`capabilities` 与同一套 OpenUDS 命令/事件流；`pmp --plain`/非 TTY 自动行式同样适用于 Windows。
+- `pmpd --work-dir <DIR>`：在加载配置前切换工作目录，用于 Windows 服务等没有 WorkingDirectory 的托管方式。`pmpd --service`：由 Windows Service Control Manager 启动的服务模式（SCM dispatcher、RUNNING/STOP_PENDING/STOPPED 状态上报、STOP/SHUTDOWN 转发到统一优雅停机管线）；前台运行不需要 `--service`。
+- Windows 测试（`check-windows` 现在实际运行测试）：Named Pipe 端点解析/SID 管道名/授权判定/独占绑定/双客户端往返单测；`ui_client` 客户端单测；进程级 `pmp_client_cli` 契约在 Windows runner 上运行（与 Unix 同一套测试，stub 绑定平台端点）。
+- `src/windows_service.rs`（Windows 服务托管，纯 `extern "system"` Win32 声明，不引入新 crate 依赖）；`src/openuds/socket.rs` 跨平台传输层 API，Unix 实现在 `socket_unix.rs`（行为不变），Windows 实现在 `socket_windows.rs`。
+
+### Changed
+
+- OpenUDS 文档与配置说明更新为“Unix UDS / Windows Named Pipe”双传输；README 修正 Windows 支持说明（`pmpd`/`pmp`/`pmp-admin` 的 Windows 构建与命名管道控制面）。
+- `openuds`、`ui_client`、`core_service::openuds` 解除 Unix-only 编译限制；Windows 上 `pmpd` 不再跳过 OpenUDS，`pmp` 不再报“仅支持 Unix”。
+
 ## 2.0.0
 
 ### Breaking changes

@@ -1127,23 +1127,34 @@ Get registered command stats.
 
 ---
 
-## 四、OpenUDS（Unix Domain Socket API）
+## 四、OpenUDS（本地控制 API：Unix Domain Socket / Windows Named Pipe）
 
-> 版本: 0.1 | Linux only | 不支持 Windows
+> 版本: 0.1 | Unix（UDS）与 Windows（Named Pipe） | 帧协议与命令集跨平台一致
 
 ### 概述
 
-PMP 通过 Unix Domain Socket 向外部工具（`pmp` 客户端、PPB、Web 后端、运维脚本等）暴露管理能力。
+PMP 通过本地控制通道向外部工具（`pmp` 客户端、PPB、Web 后端、运维脚本等）暴露管理能力。同一套帧协议与命令集运行在两个平台上：
+
+- **Unix**：Unix domain socket，目录 `0700`、socket `0600`，`SO_PEERCRED` 同 UID 校验。
+- **Windows**：byte-mode 命名管道 `\\.\pipe\pmp-<user-sid>-<hash>`（`<hash>` = SID 的 SHA-256 前 12 位十六进制）；默认命名管道安全描述符（当前用户 / SYSTEM / Administrators）+ `PIPE_REJECT_REMOTE_CLIENTS`，并在接受连接后校验客户端进程 token：同用户或 Administrators 成员。Windows Service 模式由 `pmpd --service` 提供（由 SCM 启动，默认 LocalSystem 账户；服务账户的 SID 决定管道名）。
 
 **设计原则：**
 - PMP 不依赖任何消费者——没有连接时 PMP 正常运行
-- **OpenUDS 是唯一的本地控制面 RPC**：`pmp` TUI/CLI 客户端与外部工具都走它；不再存在第二套本地 UDS 通道
-- 默认启用（`openuds.enabled: true`）；socket 路径留空时按 `$PMP_SOCKET` → `$XDG_RUNTIME_DIR/pmp/pmp.sock` → `/run/pmp/pmp.sock` 解析
-- 本地信任：目录 `0700`、socket `0600`，接受连接时用 `SO_PEERCRED` 校验对端与 `pmpd` 同 UID；`auth_token` 非空时额外要求 token
+- **OpenUDS 是唯一的本地控制面 RPC**：`pmp` TUI/CLI 客户端与外部工具都走它；不再存在第二套本地控制通道
+- 默认启用（`openuds.enabled: true`）；`socket_path` 留空时按平台解析：Unix 为 `$PMP_SOCKET` → `$XDG_RUNTIME_DIR/pmp/pmp.sock` → `/run/pmp/pmp.sock`；Windows 为 `$PMP_SOCKET` → `\\.\pipe\pmp-<current-user-sid>-<hash>`
+- 本地信任：Unix 用 `SO_PEERCRED` 同 UID；Windows 用管道 ACL + 客户端进程 token（同用户或 Administrators）；`auth_token` 非空时额外要求 token
 - `pmpd` 是 headless 守护进程；`pmp` 是独立客户端（TUI/CLI），不内嵌于服务端
 - 接口能力 = CLI 能做的事 + 事件订阅 + 数据流
-- 不支持 Windows（UDS 是 Linux 特性）
 - 消费者无关——接口不绑定 外部工具，任何外部工具都可以接入
+
+### 传输
+
+| 平台 | 端点 | 默认解析 | 信任边界 |
+|---|---|---|---|
+| Unix | Unix domain socket 路径 | `openuds.socket_path` → `$PMP_SOCKET` → `$XDG_RUNTIME_DIR/pmp/pmp.sock` → `/run/pmp/pmp.sock` | 目录 `0700`、socket `0600`、`SO_PEERCRED` 同 UID；stale socket 安全清理 |
+| Windows | 命名管道（可写完整 `\\.\pipe\...` 或裸名字，自动加前缀） | `openuds.socket_path` → `$PMP_SOCKET` → `\\.\pipe\pmp-<current-user-sid>-<hash>` | 默认命名管道 ACL（当前用户 / SYSTEM / Administrators）+ `PIPE_REJECT_REMOTE_CLIENTS` + 客户端进程 token 校验（同用户或 Administrators）；管道随句柄关闭自动消失 |
+
+Windows 客户端（`pmp`）与服务端（`pmpd`）使用同一解析规则。前台运行按当前用户 SID 生成管道名；以 Windows 服务运行（`--service`，默认 LocalSystem）时管道名由服务账户 SID 生成，管理员客户端可设置 `PMP_SOCKET` 指向该管道（安装器会自动设置机器级 `PMP_SOCKET`）。
 
 ### 架构
 
@@ -1359,23 +1370,28 @@ PMP 侧新增 `src/openuds/` 模块：
 
 ```
 src/openuds/
-├── mod.rs       # 模块入口
-├── server.rs    # UDS listener + 连接管理
-├── session.rs   # 每个客户端连接的会话
-├── protocol.rs  # 帧编码/解码
-├── socket.rs    # 控制 socket：路径优先级、0700/0600、同 UID peercred
-├── auth.rs      # 认证（token / direct）
-├── dispatch.rs  # 命令路由（复用 PMP 现有 handler）
-├── events.rs    # 事件订阅 + 推送
-└── streams.rs   # 高频数据流（touches/judges）
+├── mod.rs           # 模块入口
+├── server.rs        # 本地控制 listener + 连接管理（平台无关）
+├── session.rs       # 每个客户端连接的会话
+├── protocol.rs      # 帧编码/解码
+├── socket.rs        # 传输层公开 API：端点解析 / bind / accept / connect
+├── socket_unix.rs   # Unix：路径优先级、0700/0600、同 UID SO_PEERCRED
+├── socket_windows.rs# Windows：命名管道、管道名/SID、ACL + 进程 token 校验
+├── auth.rs          # 认证（token / direct）
+├── dispatch.rs      # 命令路由（复用 PMP 现有 handler）
+├── events.rs        # 事件订阅 + 推送
+└── streams.rs       # 高频数据流（touches/judges）
 ```
+
+Windows 服务托管（`pmpd --service`，SCM dispatcher/status 回调）在 `src/windows_service.rs`。
 
 ### 配置
 
 ```yaml
 openuds:
   enabled: true          # 默认开启；唯一本地控制面
-  socket_path: ""        # 留空：$PMP_SOCKET → $XDG_RUNTIME_DIR/pmp/pmp.sock → /run/pmp/pmp.sock
+  socket_path: ""        # 留空：Unix 走 $PMP_SOCKET → $XDG_RUNTIME_DIR/pmp/pmp.sock → /run/pmp/pmp.sock；
+                         # Windows 走 $PMP_SOCKET → \\.\pipe\pmp-<user-sid>-<hash>
   auth_token: ""
   max_connections: 4
   event_buffer_size: 1024

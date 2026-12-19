@@ -19,7 +19,6 @@ use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-#[cfg(unix)]
 pub mod openuds;
 pub mod state_query;
 

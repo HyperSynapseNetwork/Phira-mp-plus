@@ -1,11 +1,11 @@
 //! OpenUDS client: framing, authentication, requests and event/log streams.
 
 use crate::openuds::protocol;
+use crate::openuds::socket::{connect, ClientStream};
 use serde_json::{json, Value};
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
-use tokio::net::unix::OwnedWriteHalf;
-use tokio::net::UnixStream;
+use tokio::io::WriteHalf;
 use tokio::sync::mpsc;
 use tokio::sync::mpsc::error::TryRecvError;
 
@@ -15,7 +15,7 @@ const EVENT_QUEUE: usize = 1024;
 /// Client-side failures.
 #[derive(Debug, thiserror::Error)]
 pub enum ClientError {
-    #[error("cannot connect to OpenUDS socket {path}: {source}")]
+    #[error("cannot connect to OpenUDS control endpoint {path}: {source}")]
     Connect {
         path: PathBuf,
         #[source]
@@ -44,7 +44,7 @@ impl From<protocol::ProtocolError> for ClientError {
 /// the wire and event notifications are never lost while a request is in
 /// flight.
 pub struct OpenUdsClient {
-    writer: OwnedWriteHalf,
+    writer: WriteHalf<ClientStream>,
     frames: mpsc::Receiver<Value>,
     pending: VecDeque<Value>,
     next_id: u64,
@@ -58,18 +58,17 @@ impl Drop for OpenUdsClient {
 }
 
 impl OpenUdsClient {
-    /// Connect to the OpenUDS socket at `path` and authenticate.
+    /// Connect to the OpenUDS local endpoint at `path` and authenticate.
     ///
+    /// `path` is a Unix socket path on Unix and a named-pipe path on Windows.
     /// `token` selects token mode; `None` (or an empty token) uses direct
-    /// same-uid mode.
+    /// same-user mode.
     pub async fn connect(path: &Path, token: Option<&str>) -> Result<Self, ClientError> {
-        let stream = UnixStream::connect(path)
-            .await
-            .map_err(|source| ClientError::Connect {
-                path: path.to_path_buf(),
-                source,
-            })?;
-        let (mut reader, writer) = stream.into_split();
+        let stream = connect(path).await.map_err(|source| ClientError::Connect {
+            path: path.to_path_buf(),
+            source,
+        })?;
+        let (mut reader, writer) = tokio::io::split(stream);
         let (tx, frames) = mpsc::channel::<Value>(EVENT_QUEUE);
         let reader_task = tokio::spawn(async move {
             while let Ok(frame) = protocol::read_frame_async(&mut reader).await {
@@ -280,104 +279,201 @@ impl OpenUdsClient {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::openuds::protocol;
-    use std::os::unix::fs::PermissionsExt;
-    use tokio::net::UnixListener;
+    use crate::openuds::socket::{self, ServerStream};
+    use serde_json::json;
+    use std::time::Duration;
+    use tokio::io::{AsyncRead, AsyncWrite};
 
-    fn temp_socket(tag: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("pmp-client-{tag}-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir_all(&dir).expect("create test directory");
-        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700))
-            .expect("chmod test directory");
-        dir.join("pmp.sock")
+    /// Per-platform local endpoint for a test stub, cleaned up on drop.
+    struct TestEndpoint {
+        endpoint: PathBuf,
+        cleanup: Option<PathBuf>,
     }
 
-    /// Minimal OpenUDS stand-in: accepts one connection, authenticates, and
-    /// responds to `server.status` / `logs.history`.
-    async fn stub_server(path: PathBuf) -> tokio::task::JoinHandle<()> {
-        let listener = UnixListener::bind(&path).expect("bind stub socket");
-        tokio::spawn(async move {
-            let (mut stream, _) = listener.accept().await.expect("accept");
-            loop {
-                let Ok(frame) = protocol::read_frame_async(&mut stream).await else {
-                    break;
-                };
-                match frame.get("type").and_then(Value::as_str) {
-                    Some("authenticate") => {
-                        let reply = json!({"type": "authenticated", "session_id": "test"});
-                        let _ = protocol::write_frame_async(&mut stream, &reply).await;
-                    }
-                    Some("command") => {
-                        let id = frame.get("id").cloned().unwrap_or(Value::Null);
-                        let command = frame.get("command").and_then(Value::as_str).unwrap_or("");
-                        let data = match command {
-                            "server.status" => json!({"running": true}),
-                            "logs.history" => json!({"entries": [], "lines": []}),
-                            _ => json!({}),
-                        };
-                        let reply = json!({"type": "response", "id": id, "ok": true, "data": data});
-                        let _ = protocol::write_frame_async(&mut stream, &reply).await;
-                    }
-                    _ => {}
+    impl TestEndpoint {
+        fn new(tag: &str) -> Self {
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let dir =
+                    std::env::temp_dir().join(format!("pmp-client-{tag}-{}", uuid::Uuid::new_v4()));
+                std::fs::create_dir_all(&dir).expect("create test directory");
+                std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700))
+                    .expect("chmod test directory");
+                let endpoint = dir.join("pmp.sock");
+                Self {
+                    endpoint,
+                    cleanup: Some(dir),
                 }
             }
-        })
+            #[cfg(windows)]
+            {
+                let endpoint = PathBuf::from(format!(
+                    r"\\.\pipe\pmp-client-{tag}-{}-{}",
+                    std::process::id(),
+                    uuid::Uuid::new_v4()
+                ));
+                Self {
+                    endpoint,
+                    cleanup: None,
+                }
+            }
+        }
+
+        fn path(&self) -> &Path {
+            &self.endpoint
+        }
+    }
+
+    impl Drop for TestEndpoint {
+        fn drop(&mut self) {
+            if let Some(dir) = &self.cleanup {
+                let _ = std::fs::remove_dir_all(dir);
+            }
+        }
+    }
+
+    async fn write_json(stream: &mut (impl AsyncWrite + Unpin), value: &Value) {
+        protocol::write_frame_async(stream, value)
+            .await
+            .expect("write frame");
+    }
+
+    /// Minimal OpenUDS stand-in: authenticates, answers status/history and
+    /// drains subscriptions.
+    async fn serve_commands(mut stream: ServerStream) {
+        while let Ok(frame) = protocol::read_frame_async(&mut stream).await {
+            match frame.get("type").and_then(Value::as_str) {
+                Some("authenticate") => {
+                    write_json(
+                        &mut stream,
+                        &json!({"type": "authenticated", "session_id": "test"}),
+                    )
+                    .await;
+                }
+                Some("subscribe_stream") => {
+                    write_json(
+                        &mut stream,
+                        &json!({"type": "stream_subscribed", "stream": "logs"}),
+                    )
+                    .await;
+                }
+                Some("subscribe") => {
+                    write_json(&mut stream, &json!({"type": "subscribed"})).await;
+                }
+                Some("command") => {
+                    let id = frame.get("id").cloned().unwrap_or(Value::Null);
+                    let command = frame.get("command").and_then(Value::as_str).unwrap_or("");
+                    let data = match command {
+                        "server.status" => json!({"running": true}),
+                        "logs.history" => json!({"entries": [], "lines": []}),
+                        _ => json!({}),
+                    };
+                    write_json(
+                        &mut stream,
+                        &json!({"type": "response", "id": id, "ok": true, "data": data}),
+                    )
+                    .await;
+                }
+                _ => {}
+            }
+        }
     }
 
     #[tokio::test]
-    async fn client_request_round_trip_and_missing_socket_error() {
-        let path = temp_socket("roundtrip");
-        let server = stub_server(path.clone()).await;
-        let mut client = OpenUdsClient::connect(&path, None).await.expect("connect");
+    async fn client_request_round_trip_and_missing_endpoint_error() {
+        let endpoint = TestEndpoint::new("roundtrip");
+        let listener = socket::bind(endpoint.path()).expect("bind stub");
+        let server = tokio::spawn(async move {
+            let connection = listener.accept().await.expect("accept");
+            serve_commands(connection.stream).await;
+        });
+        let mut client = OpenUdsClient::connect(endpoint.path(), None)
+            .await
+            .expect("connect");
         let status = client.server_status().await.expect("status");
         assert_eq!(status["running"], json!(true));
         let history = client.logs_history(5).await.expect("history");
         assert!(history["entries"].is_array());
         drop(client);
         server.abort();
-        let _ = std::fs::remove_file(&path);
-        let _ = std::fs::remove_dir_all(path.parent().unwrap());
 
-        let missing = temp_socket("missing");
-        let error = match OpenUdsClient::connect(&missing, None).await {
-            Ok(_) => panic!("missing socket must fail"),
+        let missing = TestEndpoint::new("missing");
+        let error = match OpenUdsClient::connect(missing.path(), None).await {
+            Ok(_) => panic!("missing endpoint must fail"),
             Err(error) => error,
         };
         assert!(
             matches!(error, ClientError::Connect { .. }),
             "unexpected error: {error}"
         );
-        let _ = std::fs::remove_dir_all(missing.parent().unwrap());
+    }
+
+    #[tokio::test]
+    async fn auth_error_is_reported() {
+        let endpoint = TestEndpoint::new("auth");
+        let listener = socket::bind(endpoint.path()).expect("bind");
+        let server = tokio::spawn(async move {
+            let connection = listener.accept().await.expect("accept");
+            let mut stream = connection.stream;
+            let _ = protocol::read_frame_async(&mut stream).await;
+            write_json(
+                &mut stream,
+                &json!({"type": "auth_error", "message": "invalid token"}),
+            )
+            .await;
+        });
+        let error = match OpenUdsClient::connect(endpoint.path(), Some("wrong")).await {
+            Ok(_) => panic!("bad token must fail"),
+            Err(error) => error,
+        };
+        assert!(
+            matches!(error, ClientError::Auth(_)),
+            "unexpected error: {error}"
+        );
+        server.abort();
+    }
+
+    async fn handshake_logs(stream: &mut ServerStream) {
+        loop {
+            let frame = protocol::read_frame_async(stream).await.expect("frame");
+            match frame.get("type").and_then(Value::as_str) {
+                Some("authenticate") => {
+                    write_json(
+                        stream,
+                        &json!({"type": "authenticated", "session_id": "test"}),
+                    )
+                    .await;
+                }
+                Some("subscribe_stream") => {
+                    write_json(
+                        stream,
+                        &json!({"type": "stream_subscribed", "stream": "logs"}),
+                    )
+                    .await;
+                    break;
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn log_line(frame: &Value) -> Option<&str> {
+        frame
+            .get("frames")
+            .and_then(|frames| frames.get("line"))
+            .and_then(Value::as_str)
     }
 
     #[tokio::test]
     async fn multiple_clients_share_broadcasts_and_one_detach_does_not_affect_others() {
-        let path = temp_socket("multiclient");
-        let listener = UnixListener::bind(&path).expect("bind");
+        let endpoint = TestEndpoint::new("multiclient");
+        let listener = socket::bind(endpoint.path()).expect("bind");
         let server = tokio::spawn(async move {
-            // Handshake one client at a time (auth + logs subscription).
-            async fn handshake(stream: &mut tokio::net::UnixStream) {
-                loop {
-                    let frame = protocol::read_frame_async(stream).await.expect("frame");
-                    match frame.get("type").and_then(Value::as_str) {
-                        Some("authenticate") => {
-                            let reply = json!({"type": "authenticated", "session_id": "test"});
-                            protocol::write_frame_async(stream, &reply).await.unwrap();
-                        }
-                        Some("subscribe_stream") => {
-                            let reply = json!({"type": "stream_subscribed", "stream": "logs"});
-                            protocol::write_frame_async(stream, &reply).await.unwrap();
-                            break;
-                        }
-                        _ => {}
-                    }
-                }
-            }
-
-            let (mut first, _) = listener.accept().await.expect("accept first");
-            handshake(&mut first).await;
-            let (mut second, _) = listener.accept().await.expect("accept second");
-            handshake(&mut second).await;
+            let mut first = listener.accept().await.expect("accept first").stream;
+            handshake_logs(&mut first).await;
+            let mut second = listener.accept().await.expect("accept second").stream;
+            handshake_logs(&mut second).await;
 
             let broadcast = |line: &str| {
                 json!({
@@ -387,23 +483,21 @@ mod tests {
                     "frames": {"seq": 1, "line": line},
                 })
             };
-            protocol::write_frame_async(&mut first, &broadcast("shared line"))
-                .await
-                .unwrap();
-            protocol::write_frame_async(&mut second, &broadcast("shared line"))
-                .await
-                .unwrap();
+            write_json(&mut first, &broadcast("shared line")).await;
+            write_json(&mut second, &broadcast("shared line")).await;
             // Give the first client time to detach, then keep broadcasting to
             // the second: one viewer leaving must not disturb the other.
-            tokio::time::sleep(std::time::Duration::from_millis(120)).await;
-            let _ = protocol::write_frame_async(&mut second, &broadcast("second line")).await;
+            tokio::time::sleep(Duration::from_millis(150)).await;
+            write_json(&mut second, &broadcast("second line")).await;
+            // Keep the instances open until the test ends.
+            tokio::time::sleep(Duration::from_secs(2)).await;
         });
 
-        let mut first = OpenUdsClient::connect(&path, None)
+        let mut first = OpenUdsClient::connect(endpoint.path(), None)
             .await
             .expect("first connect");
         first.subscribe_logs().await.expect("first subscribe");
-        let mut second = OpenUdsClient::connect(&path, None)
+        let mut second = OpenUdsClient::connect(endpoint.path(), None)
             .await
             .expect("second connect");
         second.subscribe_logs().await.expect("second subscribe");
@@ -417,35 +511,5 @@ mod tests {
         assert_eq!(log_line(&next_frame), Some("second line"));
 
         server.abort();
-        let _ = std::fs::remove_dir_all(path.parent().unwrap());
-    }
-
-    fn log_line(frame: &Value) -> Option<&str> {
-        frame
-            .get("frames")
-            .and_then(|frames| frames.get("line"))
-            .and_then(Value::as_str)
-    }
-
-    #[tokio::test]
-    async fn auth_error_is_reported() {
-        let path = temp_socket("auth");
-        let listener = UnixListener::bind(&path).expect("bind");
-        let server = tokio::spawn(async move {
-            let (mut stream, _) = listener.accept().await.expect("accept");
-            let _ = protocol::read_frame_async(&mut stream).await;
-            let reply = json!({"type": "auth_error", "message": "invalid token"});
-            let _ = protocol::write_frame_async(&mut stream, &reply).await;
-        });
-        let error = match OpenUdsClient::connect(&path, Some("wrong")).await {
-            Ok(_) => panic!("bad token must fail"),
-            Err(error) => error,
-        };
-        assert!(
-            matches!(error, ClientError::Auth(_)),
-            "unexpected error: {error}"
-        );
-        server.abort();
-        let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }
 }

@@ -28,7 +28,7 @@ Crate 依赖（各 `Cargo.toml`）：
 | L2 | `server/`（`PlusServerState`/`ServerHandles`、`init`、`accept`、`rooms`、`events`、`query`、`snapshot`、`recovery`） |
 | L3 | `plugin_http/`、`cli/`、`main.rs`（`pmpd` 入口） |
 
-客户端（独立二进制 `pmp`，不进入 daemon 进程）：`src/bin/pmp.rs` 负责 TUI/CLI 子命令与行式交互，`ui_client/` 提供 OpenUDS 客户端（后台读帧、id 匹配、事件/日志流订阅）与 TUI 视图（快照 + daemon 日志环回放、命令面板、`Ctrl-B d` detach；默认只读）。`pmpd` 不内嵌 TUI/控制台，OpenUDS 是唯一本地控制面（`openuds/` 含 `socket.rs` 路径解析/0700/0600/同 UID `SO_PEERCRED`）。
+客户端（独立二进制 `pmp`，不进入 daemon 进程）：`src/bin/pmp.rs` 负责 TUI/CLI 子命令与行式交互，`ui_client/` 提供 OpenUDS 客户端（后台读帧、id 匹配、事件/日志流订阅）与 TUI 视图（快照 + daemon 日志环回放、命令面板、`Ctrl-B d` detach；默认只读）。`pmpd` 不内嵌 TUI/控制台，OpenUDS 是唯一本地控制面：`openuds/socket.rs` 是传输层公开 API，Unix 实现在 `socket_unix.rs`（路径解析/0700/0600/同 UID `SO_PEERCRED`），Windows 实现在 `socket_windows.rs`（命名管道/SID 管道名/ACL + 客户端进程 token 校验）；`src/windows_service.rs` 负责 Windows 服务模式（SCM）。
 
 关键状态流：
 

@@ -88,7 +88,7 @@ sh install.sh --user --db-url 'postgres://user:password@host:5432/phira_mp_plus'
 
 默认安装到 `~/.local/bin`，配置/数据/日志/备份位于 `~/.config/pmpd`、`~/.local/share/pmpd`、`~/.local/state/pmpd`；脚本会把该目录幂等写入当前 shell 的 rc（`--no-modify-path` 可关闭），GitHub Actions 写入 `$GITHUB_PATH`。
 
-发布二进制为静态 musl，x86_64 使用通用 baseline（不要求 AVX2）；仅支持 Linux x86_64/aarch64，不支持 macOS/Windows 服务端。下载受限可设 `HTTPS_PROXY`，或用 `PMP_BASE_URL=https://mirror.example/pmp` 指向镜像（必须 https，配合 `--version vX.Y.Z`）。
+发布二进制为静态 musl，x86_64 使用通用 baseline（不要求 AVX2）；支持 Linux x86_64/aarch64 与 Windows x86_64（`pmpd`/`pmp`/`pmp-admin`；OpenUDS 在 Windows 走命名管道），不支持 macOS 服务端。下载受限可设 `HTTPS_PROXY`，或用 `PMP_BASE_URL=https://mirror.example/pmp` 指向镜像（必须 https，配合 `--version vX.Y.Z`）。Windows 上 OpenUDS 端点与 Windows 服务模式见[部署文档](docs/deployment.md)与 [API 文档](docs/api.md)。
 
 升级、回滚、卸载与完整选项见[部署文档](docs/deployment.md)。
 

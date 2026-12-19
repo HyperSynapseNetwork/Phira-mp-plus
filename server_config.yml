@@ -226,8 +226,10 @@ admin_phira_ids: []
 # filtered_player_ids: []
 
 # ---- OpenUDS 本地控制面（唯一本地 RPC；`pmp` 客户端与外部工具使用）----
-# 默认启用；socket 路径留空时按 $PMP_SOCKET → $XDG_RUNTIME_DIR/pmp/pmp.sock
-# → /run/pmp/pmp.sock 解析。socket 0600、目录 0700，只接受同 UID 对端。
+# 默认启用。Unix：路径留空按 $PMP_SOCKET → $XDG_RUNTIME_DIR/pmp/pmp.sock →
+# /run/pmp/pmp.sock 解析，socket 0600、目录 0700，只接受同 UID 对端。
+# Windows：命名管道 \\.\pipe\pmp-<user-sid>-<hash>（$PMP_SOCKET 优先，完整管道名
+# 或裸名字均可），默认管道 ACL + 客户端进程 token 校验（同用户或 Administrators）。
 # openuds:
 #   enabled: true
 #   socket_path: ""
