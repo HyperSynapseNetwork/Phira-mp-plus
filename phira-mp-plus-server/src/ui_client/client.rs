@@ -282,7 +282,7 @@ mod tests {
     use crate::openuds::socket::{self, ServerStream};
     use serde_json::json;
     use std::time::Duration;
-    use tokio::io::{AsyncRead, AsyncWrite};
+    use tokio::io::AsyncWrite;
 
     /// Per-platform local endpoint for a test stub, cleaned up on drop.
     struct TestEndpoint {
