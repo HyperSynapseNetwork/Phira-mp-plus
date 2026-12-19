@@ -150,7 +150,7 @@ pub(crate) async fn query_readonly(
     params: &Value,
 ) -> Result<Value, String> {
     let service = readonly_service(Arc::clone(state));
-    match service.query(method, &[params.clone()]).await {
+    match service.query(method, std::slice::from_ref(params)).await {
         Ok(value) => Ok(value),
         Err(error) => Err(handler_message(error)),
     }

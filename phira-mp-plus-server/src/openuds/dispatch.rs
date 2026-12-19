@@ -1664,7 +1664,7 @@ mod core_service_tests {
 
             let service = readonly_service(Arc::clone(&state));
             let service_result = service
-                .query(method, &[params.clone()])
+                .query(method, std::slice::from_ref(&params))
                 .await
                 .map_err(crate::core_service::handler_message);
             let legacy_result = legacy_readonly(&state, method, &params).await;
