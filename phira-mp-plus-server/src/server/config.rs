@@ -1278,7 +1278,9 @@ fn default_db_acquire_timeout_ms() -> u64 {
 
 #[cfg(test)]
 mod tests {
-    use super::{AutoUpdateConfig, ConfigProfile, LiveConfig, OpenUdsConfig, PlusConfig, PlusConfigCli};
+    use super::{
+        AutoUpdateConfig, ConfigProfile, LiveConfig, OpenUdsConfig, PlusConfig, PlusConfigCli,
+    };
     use crate::plugin::WasmRuntimeConfig;
     use crate::RuntimeConfig;
 

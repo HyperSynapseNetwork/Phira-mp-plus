@@ -404,6 +404,7 @@ async fn run() -> Result<()> {
     server.state.session_gate.close();
 
     // Clean up the OpenUDS control socket if this process created it.
+    #[cfg(unix)]
     if server.state.config.openuds.enabled {
         let socket_path = phira_mp_plus_server::openuds::socket::control_socket_path(
             &server.state.config.openuds.socket_path,
