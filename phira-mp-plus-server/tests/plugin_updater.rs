@@ -623,6 +623,34 @@ mod wasm_updater {
     }
 
     #[tokio::test]
+    async fn concurrent_updates_are_serialized_without_duplicate_instances() {
+        let dir = TestDir::new("concurrent_updates");
+        let (_sandbox, manager) = setup_installed(&dir, "1.0.0", &["state.read", "send"]).await;
+        let first = stage_asset(dir.path(), "first", "2.0.0", &["state.read", "send"]);
+        let second = stage_asset(dir.path(), "second", "3.0.0", &["state.read", "send"]);
+        // Both assets keep the capability set unchanged, so both are applied;
+        // the update gate serializes the backup/install/load transactions.
+        let (left, right) = tokio::join!(
+            manager.update_plugin("test-plugin", &first.wasm, &first.sha256, None),
+            manager.update_plugin("test-plugin", &second.wasm, &second.sha256, None),
+        );
+        assert!(left.is_ok(), "first concurrent update failed: {left:?}");
+        assert!(right.is_ok(), "second concurrent update failed: {right:?}");
+        let loaded = manager.list_plugins().await;
+        assert_eq!(loaded.len(), 1, "a single instance must remain loaded");
+        let report = manager.plugin_version_report("test-plugin").await.unwrap();
+        assert!(report.pending.is_none());
+        assert_eq!(report.versions.len(), 2);
+        assert_eq!(report.versions[0].version, "1.0.0");
+        let active = report.active_version.unwrap_or_default();
+        assert!(active == "2.0.0" || active == "3.0.0", "{active}");
+        assert!(manager
+            .call_plugin_api("test-plugin", "ping", Vec::new())
+            .await
+            .is_ok());
+    }
+
+    #[tokio::test]
     async fn sensitive_update_is_staged_for_approval_and_old_version_keeps_serving() {
         let dir = TestDir::new("pending_approve");
         let (_sandbox, manager) = setup_installed(&dir, "1.0.0", &["state.read", "send"]).await;

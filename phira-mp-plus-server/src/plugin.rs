@@ -652,6 +652,9 @@ pub struct PluginManager {
     handler_owners: Arc<Mutex<HashMap<String, Vec<String>>>>,
     /// Per-stable-id generation counter.  Never reused within this process.
     generations: Arc<Mutex<HashMap<String, u64>>>,
+    /// Serializes update, approve, reject and rollback transactions so two
+    /// concurrent operator commands cannot interleave backups and activations.
+    update_gate: AsyncMutex<()>,
 }
 
 impl PluginManager {
@@ -695,6 +698,7 @@ impl PluginManager {
             plugin_tcp_tx: tokio::sync::Mutex::new(None),
             handler_owners,
             generations,
+            update_gate: AsyncMutex::new(()),
         }
     }
 
@@ -1229,6 +1233,9 @@ impl PluginManager {
         expected_sha256: &str,
         manifest_override: Option<&Path>,
     ) -> Result<UpdateOutcome, String> {
+        // Serialize update transactions; file operations stay atomic per file,
+        // but two interleaved backups/activations would lose version history.
+        let _update_guard = self.update_gate.lock().await;
         let expected_sha256 = plugin_store::normalize_sha256(expected_sha256)?;
         let dir = Path::new(&self.plugins_dir);
         let stable_id = self.resolve_plugin_stable_id(id).await?;
@@ -1301,6 +1308,9 @@ impl PluginManager {
     /// A plugin without a pending update yields a clear error, so repeated
     /// approval never applies anything twice.
     pub async fn approve_plugin_update(&self, id: &str) -> Result<UpdateOutcome, String> {
+        // Serialize update transactions; file operations stay atomic per file,
+        // but two interleaved backups/activations would lose version history.
+        let _update_guard = self.update_gate.lock().await;
         let dir = Path::new(&self.plugins_dir);
         let stable_id = self.resolve_plugin_stable_id(id).await?;
         let Some(pending) = plugin_store::read_pending_update(dir, &stable_id)? else {
@@ -1332,6 +1342,9 @@ impl PluginManager {
 
     /// Discard a pending update, keeping the active version untouched.
     pub async fn reject_plugin_update(&self, id: &str) -> Result<PendingUpdate, String> {
+        // Serialize update transactions; file operations stay atomic per file,
+        // but two interleaved backups/activations would lose version history.
+        let _update_guard = self.update_gate.lock().await;
         let dir = Path::new(&self.plugins_dir);
         let stable_id = self.resolve_plugin_stable_id(id).await?;
         let Some(pending) = plugin_store::clear_pending_update(dir, &stable_id)? else {
@@ -1347,6 +1360,9 @@ impl PluginManager {
     /// Rollback consumes backups from newest to oldest, so repeated calls step
     /// further back until the history is exhausted. Extension data is kept.
     pub async fn rollback_plugin(&self, id: &str) -> Result<RollbackOutcome, String> {
+        // Serialize update transactions; file operations stay atomic per file,
+        // but two interleaved backups/activations would lose version history.
+        let _update_guard = self.update_gate.lock().await;
         let dir = Path::new(&self.plugins_dir);
         let stable_id = self.resolve_plugin_stable_id(id).await?;
         let index = plugin_store::read_version_index(dir, &stable_id)?;
