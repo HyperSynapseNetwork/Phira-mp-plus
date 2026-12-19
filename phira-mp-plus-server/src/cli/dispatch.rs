@@ -31,6 +31,22 @@ impl CliHandler {
                 self.out(format!("  {} 已发送关闭信号", c::green("✓")));
                 false
             }
+            "plugin" => {
+                // The plugin command family lives in one dispatcher so update,
+                // approval and rollback share the same usage and error text.
+                self.dispatch_plugin_command(args).await;
+                true
+            }
+            "help"
+                if args.first().copied() == Some("plugin")
+                    && (args.len() == 1
+                        || crate::cli::commands::plugin::is_plugin_updater_subcommand(
+                            args.get(1).copied().unwrap_or(""),
+                        )) =>
+            {
+                self.dispatch_plugin_command(&args[1..]).await;
+                true
+            }
             "help" => {
                 self.print_help(args).await;
                 true

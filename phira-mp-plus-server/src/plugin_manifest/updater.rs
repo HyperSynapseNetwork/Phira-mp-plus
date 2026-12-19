@@ -432,7 +432,8 @@ pub fn read_version_index(plugins_dir: &Path, stable_id: &str) -> Result<Version
     }
 }
 
-fn write_version_index(
+/// Persist the backup history of a plugin.
+pub fn write_version_index(
     plugins_dir: &Path,
     stable_id: &str,
     index: &VersionIndex,
