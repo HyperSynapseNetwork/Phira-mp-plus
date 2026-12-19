@@ -1260,3 +1260,244 @@ mod registration_dispatch_tests {
         assert_eq!(server.sse_stream_count().await, 1);
     }
 }
+
+#[cfg(test)]
+mod core_service_query_tests {
+    use super::{
+        server_state_query_engine, server_state_query_for_host, server_state_query_inner,
+    };
+    use crate::benchmark::sandbox::BenchmarkSandbox;
+    use crate::core_service::state_query::{
+        is_host_readonly_method, is_readonly_method, readonly_registry, readonly_service,
+        HOST_READONLY_METHODS, READONLY_METHODS,
+    };
+    use crate::core_service::{CoreError, CoreRequest, CoreService, MethodKind};
+    use crate::server::config::PlusConfig;
+    use crate::server::PlusServerState;
+    use serde_json::{json, Value};
+    use std::sync::Arc;
+
+    async fn state_with_room() -> (BenchmarkSandbox, Arc<PlusServerState>) {
+        let sandbox = BenchmarkSandbox::from_config(PlusConfig::default())
+            .expect("benchmark sandbox for state query tests");
+        let state = Arc::clone(sandbox.state());
+        state
+            .create_empty_room("parity-room", None, false)
+            .await
+            .expect("create parity room");
+        state.admin_ids.write().await.insert(4242);
+        (sandbox, state)
+    }
+
+    /// Run a query on a plain thread, matching the WIT host's
+    /// `ServerStateQuery::call`, which executes outside any Tokio runtime.
+    fn run_inner(
+        state: &Arc<PlusServerState>,
+        method: &str,
+        args: &[Value],
+    ) -> Result<Value, String> {
+        let state = Arc::clone(state);
+        let method = method.to_string();
+        let args = args.to_vec();
+        std::thread::spawn(move || server_state_query_inner(&state, &method, &args))
+            .join()
+            .expect("state query thread must finish")
+    }
+
+    fn run_engine(
+        state: &Arc<PlusServerState>,
+        method: &str,
+        args: &[Value],
+    ) -> Result<Value, String> {
+        let state = Arc::clone(state);
+        let method = method.to_string();
+        let args = args.to_vec();
+        std::thread::spawn(move || server_state_query_engine(&state, &method, &args))
+            .join()
+            .expect("state query thread must finish")
+    }
+
+    fn run_registry(
+        state: &Arc<PlusServerState>,
+        method: &str,
+        args: &[Value],
+    ) -> Result<Value, String> {
+        let state = Arc::clone(state);
+        let method = method.to_string();
+        let args = args.to_vec();
+        std::thread::spawn(move || {
+            let service = readonly_service(state);
+            match futures::executor::block_on(service.query(&method, &args)) {
+                Ok(value) => Ok(value),
+                Err(error) => Err(crate::core_service::handler_message(error)),
+            }
+        })
+        .join()
+        .expect("state query thread must finish")
+    }
+
+    #[tokio::test]
+    async fn readonly_registry_matches_the_declared_readonly_table() {
+        let sandbox = BenchmarkSandbox::from_config(PlusConfig::default())
+            .expect("benchmark sandbox for state query tests");
+        let state = Arc::clone(sandbox.state());
+
+        let registry = readonly_registry(Arc::clone(&state));
+        let registered: Vec<(&str, MethodKind)> = registry.registered_methods().collect();
+        let expected: Vec<(&str, MethodKind)> = READONLY_METHODS
+            .iter()
+            .map(|method| (*method, MethodKind::Query))
+            .collect();
+        assert_eq!(registered, expected);
+
+        for method in HOST_READONLY_METHODS {
+            assert!(
+                READONLY_METHODS.contains(method),
+                "{method} is a host-read-only method but missing from the registry table"
+            );
+            assert!(is_host_readonly_method(method));
+        }
+        assert!(is_readonly_method("runtime.status"));
+        assert!(!is_host_readonly_method("runtime.status"));
+
+        let service: Arc<dyn CoreService> = Arc::new(registry);
+        for method in [
+            "room.kick",
+            "room.close",
+            "room.create_empty",
+            "room.set_hidden",
+            "admin.add",
+            "admin.remove",
+            "admin.set",
+            "ban.add",
+            "ban.remove",
+            "cli.execute",
+            "send_room_chat",
+            "http.register_route",
+            "sse.register_stream",
+            "user.kick",
+        ] {
+            assert!(
+                !is_readonly_method(method),
+                "{method} must stay outside the read-only table"
+            );
+            let error = service
+                .query(method, &[])
+                .await
+                .expect_err("mutating methods must not be registered as queries");
+            assert!(
+                matches!(error, CoreError::UnknownMethod { .. }),
+                "{method} unexpectedly registered as a query: {error:?}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn core_registry_and_engine_produce_identical_results() {
+        let (_sandbox, state) = state_with_room().await;
+        let cases: Vec<(&str, Vec<Value>)> = vec![
+            ("rooms.list", vec![]),
+            ("rooms.by_name", vec![json!("parity-room")]),
+            ("rooms.by_name", vec![json!("missing-room")]),
+            ("rooms.by_user", vec![json!(7)]),
+            ("rooms.history", vec![]),
+            ("room.history", vec![json!("parity-room")]),
+            ("rooms.chat_history", vec![json!("parity-room")]),
+            ("room.get_phira_api_endpoint", vec![json!("parity-room")]),
+            ("users.list", vec![]),
+            ("user.is_online", vec![json!(7)]),
+            ("user_name", vec![json!(7)]),
+            ("admin.list", vec![]),
+            ("admin.check", vec![json!(4242)]),
+            ("ban.list", vec![]),
+            ("ban.check", vec![json!(7)]),
+            ("benchmark.reports", vec![]),
+            ("benchmark.latest", vec![]),
+            ("benchmark.history", vec![]),
+            ("player.touches", vec![]),
+            ("player.judges", vec![]),
+        ];
+
+        for (method, args) in cases {
+            let engine = run_engine(&state, method, &args);
+            let inner = run_inner(&state, method, &args);
+            let registry = run_registry(&state, method, &args);
+            assert_eq!(
+                inner, engine,
+                "inner routing diverged from the engine for {method}"
+            );
+            assert_eq!(
+                registry, engine,
+                "registry dispatch diverged from the engine for {method}"
+            );
+        }
+
+        // Unknown methods keep the engine fallback (including plugin lookup).
+        let engine = run_engine(&state, "no.such.method", &[]);
+        assert_eq!(run_inner(&state, "no.such.method", &[]), engine);
+        assert_eq!(run_registry(&state, "no.such.method", &[]), engine);
+    }
+
+    #[tokio::test]
+    async fn host_wrapper_keeps_capability_checks_and_accepted_methods() {
+        let (_sandbox, state) = state_with_room().await;
+
+        let rooms = server_state_query_for_host(&state, "rooms.list", &[])
+            .expect("rooms.list is allowed by default capabilities");
+        let list = rooms.as_array().expect("rooms.list returns an array");
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0]["data"]["id"], json!("parity-room"));
+
+        assert_eq!(
+            server_state_query_for_host(&state, "users.list", &[]).expect("users.list allowed"),
+            json!([])
+        );
+
+        let error = server_state_query_for_host(&state, "admin.list", &[])
+            .expect_err("admin.list requires capability 'admin'");
+        assert_eq!(
+            error,
+            "method 'admin.list' requires capability 'admin', which is not in default capabilities"
+        );
+
+        // Inner-only read-only methods keep the wrapper's historical set.
+        let error = server_state_query_for_host(&state, "runtime.status", &[])
+            .expect_err("runtime.status was not reachable through the host wrapper");
+        assert_eq!(error, "unknown method: runtime.status");
+
+        let error = server_state_query_for_host(
+            &state,
+            "room.kick",
+            &[json!("parity-room"), json!(1)],
+        )
+        .expect_err("room.kick requires capability 'room.manage'");
+        assert_eq!(
+            error,
+            "method 'room.kick' requires capability 'room.manage', which is not in default capabilities"
+        );
+    }
+
+    #[tokio::test]
+    async fn readonly_service_answers_concurrent_queries_through_shared_arc() {
+        let (_sandbox, state) = state_with_room().await;
+        let service: Arc<dyn CoreService> = readonly_service(Arc::clone(&state));
+        let first = Arc::clone(&service);
+        let second = Arc::clone(&service);
+
+        let list = tokio::spawn(async move {
+            first
+                .dispatch(CoreRequest::new("rooms.list", Vec::new()))
+                .await
+                .expect("shared service dispatches")
+                .result
+        });
+        let users = second
+            .query("users.list", &[])
+            .await
+            .expect("shared service answers queries");
+        let list = list.await.expect("dispatch task");
+
+        assert_eq!(list.as_array().map(|rooms| rooms.len()), Some(1));
+        assert_eq!(users, json!([]));
+    }
+}

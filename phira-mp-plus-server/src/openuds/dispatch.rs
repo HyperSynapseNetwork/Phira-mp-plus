@@ -1505,3 +1505,210 @@ mod tests {
         assert_eq!(plugin_state_label(&error_state), "error");
     }
 }
+
+#[cfg(test)]
+mod core_service_tests {
+    use super::*;
+    use crate::benchmark::sandbox::BenchmarkSandbox;
+    use crate::core_service::openuds::{
+        is_readonly_method, readonly_registry, readonly_service, READONLY_METHODS,
+    };
+    use crate::core_service::{CoreError, CoreService, MethodKind};
+    use crate::openuds::session::Session;
+    use crate::server::config::PlusConfig;
+    use crate::server::PlusServerState;
+    use serde_json::{json, Value};
+    use std::sync::Arc;
+
+    async fn state_with_room() -> (BenchmarkSandbox, Arc<PlusServerState>) {
+        let sandbox = BenchmarkSandbox::from_config(PlusConfig::default())
+            .expect("benchmark sandbox for OpenUDS adapter tests");
+        let state = Arc::clone(sandbox.state());
+        state
+            .create_empty_room("parity-room", None, false)
+            .await
+            .expect("create parity room");
+        state.admin_ids.write().await.insert(4242);
+        (sandbox, state)
+    }
+
+    async fn legacy_readonly(
+        state: &Arc<PlusServerState>,
+        method: &str,
+        params: &Value,
+    ) -> Result<Value, String> {
+        match method {
+            "admin.id_list" => cmd_admin_id_list(state, params).await,
+            "player.banlist" => cmd_player_banlist(state).await,
+            "player.info" => cmd_player_info(state, params).await,
+            "plugin.info" => cmd_plugin_info(state, params).await,
+            "plugin.list" => cmd_plugin_list(state).await,
+            "room.banlist" => cmd_room_banlist(state, params).await,
+            "room.chat_history" => cmd_room_chat_history(state, params).await,
+            "room.history" => cmd_room_history(state, params).await,
+            "room.info" => cmd_room_info(state, params).await,
+            "room.list" => cmd_room_list(state, params).await,
+            "room.round" => cmd_room_round(state, params).await,
+            "room.rounds" => cmd_room_rounds(state, params).await,
+            "room.uuid" => cmd_room_uuid(state, params).await,
+            "room.whitelist" => cmd_room_whitelist(state, params).await,
+            "server.status" => cmd_server_status(state).await,
+            "users.list" => cmd_users_list(state, params).await,
+            "persist.rounds" => cmd_persist_rounds(state, params).await,
+            other => panic!("parity case {other} has no legacy handler"),
+        }
+    }
+
+    async fn legacy_envelope(
+        state: &Arc<PlusServerState>,
+        method: &str,
+        params: &Value,
+        req_id: Option<&str>,
+    ) -> Value {
+        match legacy_readonly(state, method, params).await {
+            Ok(data) => Session::success_response(req_id, data),
+            Err(error) => Session::error_response(req_id, "COMMAND_ERROR", &error),
+        }
+    }
+
+    #[tokio::test]
+    async fn core_service_dispatch_matches_legacy_envelopes() {
+        let (_sandbox, state) = state_with_room().await;
+        let (session, _rx) = Session::new(64);
+        let cases: Vec<(&str, Value)> = vec![
+            ("room.list", json!({})),
+            ("room.info", json!({"room_id": "parity-room"})),
+            ("room.info", json!({"room_id": "missing-room"})),
+            ("room.history", json!({"room_id": "parity-room"})),
+            ("room.chat_history", json!({"room_id": "parity-room"})),
+            ("room.uuid", json!({"room_id": "parity-room"})),
+            ("room.rounds", json!({"room_id": "parity-room"})),
+            (
+                "room.round",
+                json!({"room_id": "parity-room", "round_id": "missing-round"}),
+            ),
+            ("room.banlist", json!({"room_id": "parity-room"})),
+            ("room.whitelist", json!({"room_id": "parity-room"})),
+            ("player.banlist", json!({})),
+            ("player.info", json!({"user_id": 7})),
+            ("admin.id_list", json!({})),
+            ("users.list", json!({})),
+            ("server.status", json!({})),
+            ("plugin.list", json!({})),
+            ("plugin.info", json!({"name": "missing-plugin"})),
+            ("persist.rounds", json!({})),
+        ];
+
+        let mut checked = 0;
+        for (method, params) in cases {
+            assert!(
+                is_readonly_method(method),
+                "{method} is a parity case but not registered as read-only"
+            );
+
+            let expected = legacy_envelope(&state, method, &params, Some("req-parity")).await;
+            let actual =
+                dispatch_command(&session, method, &params, Some("req-parity"), &state).await;
+            assert_eq!(
+                actual, expected,
+                "wire response diverged for {method} with {params}"
+            );
+
+            let service = readonly_service(Arc::clone(&state));
+            let service_result = service
+                .query(method, &[params.clone()])
+                .await
+                .map_err(crate::core_service::handler_message);
+            let legacy_result = legacy_readonly(&state, method, &params).await;
+            assert_eq!(
+                service_result, legacy_result,
+                "core service result diverged for {method}"
+            );
+            checked += 1;
+        }
+        assert!(checked >= 2);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn readonly_registry_matches_table_and_dispatches_every_declared_method() {
+        let (_sandbox, state) = state_with_room().await;
+
+        let registry = readonly_registry(Arc::clone(&state));
+        let registered: Vec<(&str, MethodKind)> = registry.registered_methods().collect();
+        let expected: Vec<(&str, MethodKind)> = READONLY_METHODS
+            .iter()
+            .map(|method| (*method, MethodKind::Query))
+            .collect();
+        assert_eq!(registered, expected);
+
+        let (session, _rx) = Session::new(64);
+        for method in READONLY_METHODS {
+            let response =
+                dispatch_command(&session, method, &json!({}), Some("req-table"), &state).await;
+            let code = response
+                .get("error")
+                .and_then(|error| error.get("code"))
+                .and_then(Value::as_str);
+            assert_ne!(
+                code,
+                Some("UNKNOWN_COMMAND"),
+                "{method} is registered but the dispatcher does not recognize it"
+            );
+        }
+
+        let service: Arc<dyn CoreService> = Arc::new(registry);
+        for command in [
+            "room.create",
+            "room.close",
+            "room.kick",
+            "player.ban",
+            "admin.id_add",
+            "ban.add",
+            "server.shutdown",
+            "cli.execute",
+            "broadcast.all",
+            "plugin.reload",
+        ] {
+            assert!(
+                !is_readonly_method(command),
+                "{command} must stay on the mutating dispatcher"
+            );
+            let error = service
+                .query(command, &[json!({})])
+                .await
+                .expect_err("mutating commands must not be registered as queries");
+            assert!(
+                matches!(error, CoreError::UnknownMethod { .. }),
+                "{command} unexpectedly registered: {error:?}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn error_and_unknown_responses_keep_their_codes() {
+        let (_sandbox, state) = state_with_room().await;
+        let (session, _rx) = Session::new(64);
+
+        let error = dispatch_command(
+            &session,
+            "room.info",
+            &json!({"room_id": "missing-room"}),
+            Some("req-err"),
+            &state,
+        )
+        .await;
+        assert_eq!(error["ok"], json!(false));
+        assert_eq!(error["id"], json!("req-err"));
+        assert_eq!(error["error"]["code"], json!("COMMAND_ERROR"));
+        assert_eq!(error["error"]["message"], json!("room not found"));
+
+        let unknown =
+            dispatch_command(&session, "no.such.command", &json!({}), Some("req-u"), &state).await;
+        assert_eq!(unknown["ok"], json!(false));
+        assert_eq!(unknown["error"]["code"], json!("UNKNOWN_COMMAND"));
+        assert_eq!(
+            unknown["error"]["message"],
+            json!("unknown command: no.such.command")
+        );
+    }
+}
