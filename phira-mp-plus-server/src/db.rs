@@ -129,6 +129,8 @@ impl DbManager {
 
         #[cfg(feature = "postgres")]
         {
+            use sqlx::Executor as _;
+
             let pool = sqlx::postgres::PgPoolOptions::new()
                 .max_connections(pool_config.max_connections.max(1))
                 .acquire_timeout(std::time::Duration::from_millis(
@@ -143,7 +145,7 @@ impl DbManager {
                 .after_connect(move |conn, _meta| {
                     Box::pin(async move {
                         for statement in pool_config.session_setup_statements() {
-                            sqlx::raw_sql(&statement).execute(&mut *conn).await?;
+                            conn.execute(statement.as_str()).await?;
                         }
                         Ok(())
                     })
