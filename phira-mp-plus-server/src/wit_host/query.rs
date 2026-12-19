@@ -168,10 +168,7 @@ mod tests {
     use std::collections::HashSet;
     use std::sync::Arc;
 
-    fn context(
-        state: &Arc<PlusServerState>,
-        capabilities: HashSet<String>,
-    ) -> Arc<WitHostContext> {
+    fn context(state: &Arc<PlusServerState>, capabilities: HashSet<String>) -> Arc<WitHostContext> {
         let query_state = Arc::clone(state);
         let state_query =
             api::ServerStateQuery::new(move |method: &str, args: &[serde_json::Value]| {
@@ -199,6 +196,13 @@ mod tests {
             handler_owners: None,
             api_forward: None,
         })
+    }
+
+    fn error_message<T>(result: Result<T, String>, context: &str) -> String {
+        match result {
+            Ok(_) => panic!("{context}"),
+            Err(error) => error,
+        }
     }
 
     async fn state_with_room() -> (BenchmarkSandbox, Arc<PlusServerState>) {
@@ -239,15 +243,25 @@ mod tests {
         let rooms = RoomStateHost::list_rooms(&mut host).expect("list rooms succeeds");
         assert_eq!(rooms, vec!["wit-room".to_string()]);
 
-        let error = RoomStateHost::get_room_state(&mut host, "missing-room".to_string())
-            .expect_err("missing rooms keep the engine error string");
+        let error = error_message(
+            RoomStateHost::get_room_state(&mut host, "missing-room".to_string()),
+            "missing rooms keep the engine error string",
+        );
         assert_eq!(error, "room missing-room not found");
 
         let denied = context(&state, HashSet::new());
-        let mut denied_host =
-            WitPluginHost::new(denied, "denied-plugin".to_string(), "instance-2".to_string());
-        let error = RoomStateHost::get_room_state(&mut denied_host, "wit-room".to_string())
-            .expect_err("room-state capability is required");
-        assert_eq!(error, "plugin 'denied-plugin' lacks capability 'room-state'");
+        let mut denied_host = WitPluginHost::new(
+            denied,
+            "denied-plugin".to_string(),
+            "instance-2".to_string(),
+        );
+        let error = error_message(
+            RoomStateHost::get_room_state(&mut denied_host, "wit-room".to_string()),
+            "room-state capability is required",
+        );
+        assert_eq!(
+            error,
+            "plugin 'denied-plugin' lacks capability 'room-state'"
+        );
     }
 }

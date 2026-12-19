@@ -1263,9 +1263,7 @@ mod registration_dispatch_tests {
 
 #[cfg(test)]
 mod core_service_query_tests {
-    use super::{
-        server_state_query_engine, server_state_query_for_host, server_state_query_inner,
-    };
+    use super::{server_state_query_engine, server_state_query_for_host, server_state_query_inner};
     use crate::benchmark::sandbox::BenchmarkSandbox;
     use crate::core_service::state_query::{
         is_host_readonly_method, is_readonly_method, readonly_registry, readonly_service,
@@ -1465,12 +1463,9 @@ mod core_service_query_tests {
             .expect_err("runtime.status was not reachable through the host wrapper");
         assert_eq!(error, "unknown method: runtime.status");
 
-        let error = server_state_query_for_host(
-            &state,
-            "room.kick",
-            &[json!("parity-room"), json!(1)],
-        )
-        .expect_err("room.kick requires capability 'room.manage'");
+        let error =
+            server_state_query_for_host(&state, "room.kick", &[json!("parity-room"), json!(1)])
+                .expect_err("room.kick requires capability 'room.manage'");
         assert_eq!(
             error,
             "method 'room.kick' requires capability 'room.manage', which is not in default capabilities"

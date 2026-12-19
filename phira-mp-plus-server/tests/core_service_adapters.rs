@@ -105,8 +105,14 @@ async fn openuds_readonly_commands_keep_their_response_shape() {
     assert_eq!(info["data"]["room_id"], json!("parity-room"));
     assert_eq!(info["data"]["hidden"], json!(false));
 
-    let status =
-        dispatch_command(&session, "server.status", &json!({}), Some("req-status"), &state).await;
+    let status = dispatch_command(
+        &session,
+        "server.status",
+        &json!({}),
+        Some("req-status"),
+        &state,
+    )
+    .await;
     assert_eq!(status["ok"], json!(true));
     assert_eq!(status["data"]["server"], json!("Phira-mp+"));
     assert_eq!(status["data"]["running"], json!(true));
@@ -123,9 +129,14 @@ async fn openuds_readonly_commands_keep_their_response_shape() {
     assert_eq!(error["error"]["code"], json!("COMMAND_ERROR"));
     assert_eq!(error["error"]["message"], json!("room not found"));
 
-    let unknown =
-        dispatch_command(&session, "no.such.command", &json!({}), Some("req-unknown"), &state)
-            .await;
+    let unknown = dispatch_command(
+        &session,
+        "no.such.command",
+        &json!({}),
+        Some("req-unknown"),
+        &state,
+    )
+    .await;
     assert_eq!(unknown["ok"], json!(false));
     assert_eq!(unknown["error"]["code"], json!("UNKNOWN_COMMAND"));
 }

@@ -334,7 +334,10 @@ async fn cmd_room_force_move(
         .await
 }
 
-pub(crate) async fn cmd_room_info(state: &Arc<PlusServerState>, params: &Value) -> Result<Value, String> {
+pub(crate) async fn cmd_room_info(
+    state: &Arc<PlusServerState>,
+    params: &Value,
+) -> Result<Value, String> {
     let room_id = params
         .get("room_id")
         .and_then(Value::as_str)
@@ -400,7 +403,10 @@ pub(crate) async fn cmd_room_info(state: &Arc<PlusServerState>, params: &Value) 
     }))
 }
 
-pub(crate) async fn cmd_room_history(state: &Arc<PlusServerState>, params: &Value) -> Result<Value, String> {
+pub(crate) async fn cmd_room_history(
+    state: &Arc<PlusServerState>,
+    params: &Value,
+) -> Result<Value, String> {
     let room_id = params
         .get("room_id")
         .and_then(Value::as_str)
@@ -539,7 +545,10 @@ async fn resolve_room(
 }
 
 /// `room.uuid` — 房间 UUID。
-pub(crate) async fn cmd_room_uuid(state: &Arc<PlusServerState>, params: &Value) -> Result<Value, String> {
+pub(crate) async fn cmd_room_uuid(
+    state: &Arc<PlusServerState>,
+    params: &Value,
+) -> Result<Value, String> {
     let room_id = params
         .get("room_id")
         .and_then(Value::as_str)
@@ -549,7 +558,10 @@ pub(crate) async fn cmd_room_uuid(state: &Arc<PlusServerState>, params: &Value) 
 }
 
 /// `room.rounds` — 房间轮次列表（含轮次 UUID）。
-pub(crate) async fn cmd_room_rounds(state: &Arc<PlusServerState>, params: &Value) -> Result<Value, String> {
+pub(crate) async fn cmd_room_rounds(
+    state: &Arc<PlusServerState>,
+    params: &Value,
+) -> Result<Value, String> {
     let room_id = params
         .get("room_id")
         .and_then(Value::as_str)
@@ -571,7 +583,10 @@ pub(crate) async fn cmd_room_rounds(state: &Arc<PlusServerState>, params: &Value
 }
 
 /// `room.round` — 按轮次 UUID 查单轮详情。
-pub(crate) async fn cmd_room_round(state: &Arc<PlusServerState>, params: &Value) -> Result<Value, String> {
+pub(crate) async fn cmd_room_round(
+    state: &Arc<PlusServerState>,
+    params: &Value,
+) -> Result<Value, String> {
     let room_id = params
         .get("room_id")
         .and_then(Value::as_str)
@@ -727,7 +742,10 @@ async fn cmd_room_unban(state: &Arc<PlusServerState>, params: &Value) -> Result<
 }
 
 /// `room.banlist` — 房间黑名单列表。
-pub(crate) async fn cmd_room_banlist(state: &Arc<PlusServerState>, params: &Value) -> Result<Value, String> {
+pub(crate) async fn cmd_room_banlist(
+    state: &Arc<PlusServerState>,
+    params: &Value,
+) -> Result<Value, String> {
     let room_id = params
         .get("room_id")
         .and_then(Value::as_str)
@@ -748,7 +766,10 @@ pub(crate) async fn cmd_room_banlist(state: &Arc<PlusServerState>, params: &Valu
 }
 
 /// `room.whitelist` — 房间白名单列表。
-pub(crate) async fn cmd_room_whitelist(state: &Arc<PlusServerState>, params: &Value) -> Result<Value, String> {
+pub(crate) async fn cmd_room_whitelist(
+    state: &Arc<PlusServerState>,
+    params: &Value,
+) -> Result<Value, String> {
     let room_id = params
         .get("room_id")
         .and_then(Value::as_str)
@@ -797,7 +818,10 @@ async fn cmd_room_whitelist_remove(
     Ok(serde_json::json!({"ok": true, "room_id": room_id, "user_id": user_id}))
 }
 
-pub(crate) async fn cmd_room_list(state: &Arc<PlusServerState>, _params: &Value) -> Result<Value, String> {
+pub(crate) async fn cmd_room_list(
+    state: &Arc<PlusServerState>,
+    _params: &Value,
+) -> Result<Value, String> {
     // Collect room references first, then query each outside the lock
     let rooms: Vec<Arc<crate::room::Room>> = {
         let rooms_guard = state.rooms.read().await;
@@ -919,7 +943,10 @@ pub(crate) async fn cmd_player_ip_history(
     Ok(serde_json::json!({"user_id": user_id, "ip_history": history}))
 }
 
-pub(crate) async fn cmd_player_info(state: &Arc<PlusServerState>, params: &Value) -> Result<Value, String> {
+pub(crate) async fn cmd_player_info(
+    state: &Arc<PlusServerState>,
+    params: &Value,
+) -> Result<Value, String> {
     let user_id = param_i32(params, "user_id")?;
 
     let users = state.users.read().await;
@@ -959,7 +986,10 @@ async fn cmd_player_kick(state: &Arc<PlusServerState>, params: &Value) -> Result
 }
 
 /// `admin.id_list` — 管理员 ID 列表。
-pub(crate) async fn cmd_admin_id_list(state: &Arc<PlusServerState>, _params: &Value) -> Result<Value, String> {
+pub(crate) async fn cmd_admin_id_list(
+    state: &Arc<PlusServerState>,
+    _params: &Value,
+) -> Result<Value, String> {
     let mut ids: Vec<i32> = state.admin_ids.read().await.iter().copied().collect();
     ids.sort_unstable();
     Ok(serde_json::json!({ "admin_ids": ids }))
@@ -990,7 +1020,10 @@ async fn cmd_admin_id_set(state: &Arc<PlusServerState>, params: &Value) -> Resul
 }
 
 /// `users.list` — 在线用户列表（id>0 真实玩家）。
-pub(crate) async fn cmd_users_list(state: &Arc<PlusServerState>, _params: &Value) -> Result<Value, String> {
+pub(crate) async fn cmd_users_list(
+    state: &Arc<PlusServerState>,
+    _params: &Value,
+) -> Result<Value, String> {
     let users = state.users.read().await;
     let list: Vec<Value> = users
         .iter()
@@ -1227,7 +1260,10 @@ fn plugin_state_label(state: &crate::plugin::PluginState) -> &'static str {
     }
 }
 
-pub(crate) async fn cmd_plugin_info(state: &Arc<PlusServerState>, params: &Value) -> Result<Value, String> {
+pub(crate) async fn cmd_plugin_info(
+    state: &Arc<PlusServerState>,
+    params: &Value,
+) -> Result<Value, String> {
     let name = params
         .get("name")
         .and_then(Value::as_str)
@@ -1317,7 +1353,10 @@ pub(crate) async fn cmd_runtime_phira(state: &Arc<PlusServerState>) -> Result<Va
 }
 
 /// `logs.history` — 本进程运行以来的最近日志行（默认 100 条）。
-pub(crate) async fn cmd_logs_history(_state: &Arc<PlusServerState>, params: &Value) -> Result<Value, String> {
+pub(crate) async fn cmd_logs_history(
+    _state: &Arc<PlusServerState>,
+    params: &Value,
+) -> Result<Value, String> {
     let limit = params
         .get("limit")
         .and_then(Value::as_u64)
@@ -1333,7 +1372,10 @@ pub(crate) async fn cmd_logs_history(_state: &Arc<PlusServerState>, params: &Val
 }
 
 /// `logs.input` — 本进程运行以来的最近管理输入（CLI/OpenUDS/管理员）。
-pub(crate) async fn cmd_logs_input(_state: &Arc<PlusServerState>, params: &Value) -> Result<Value, String> {
+pub(crate) async fn cmd_logs_input(
+    _state: &Arc<PlusServerState>,
+    params: &Value,
+) -> Result<Value, String> {
     let limit = params
         .get("limit")
         .and_then(Value::as_u64)
@@ -1374,7 +1416,10 @@ pub(crate) async fn cmd_persist_touches(
 }
 
 /// `persist.judges` — 查询持久化判定批次历史（对齐 WIT `query-judges`）。
-pub(crate) async fn cmd_persist_judges(state: &Arc<PlusServerState>, params: &Value) -> Result<Value, String> {
+pub(crate) async fn cmd_persist_judges(
+    state: &Arc<PlusServerState>,
+    params: &Value,
+) -> Result<Value, String> {
     let since = params
         .get("since")
         .and_then(Value::as_i64)
@@ -1401,7 +1446,10 @@ pub(crate) async fn cmd_persist_judges(state: &Arc<PlusServerState>, params: &Va
 
 /// `persist.rounds` — list durable round metadata used to resolve Replay
 /// identity to its chart and room without scanning telemetry payloads.
-pub(crate) async fn cmd_persist_rounds(state: &Arc<PlusServerState>, params: &Value) -> Result<Value, String> {
+pub(crate) async fn cmd_persist_rounds(
+    state: &Arc<PlusServerState>,
+    params: &Value,
+) -> Result<Value, String> {
     let limit = params
         .get("limit")
         .and_then(Value::as_u64)
@@ -1702,8 +1750,14 @@ mod core_service_tests {
         assert_eq!(error["error"]["code"], json!("COMMAND_ERROR"));
         assert_eq!(error["error"]["message"], json!("room not found"));
 
-        let unknown =
-            dispatch_command(&session, "no.such.command", &json!({}), Some("req-u"), &state).await;
+        let unknown = dispatch_command(
+            &session,
+            "no.such.command",
+            &json!({}),
+            Some("req-u"),
+            &state,
+        )
+        .await;
         assert_eq!(unknown["ok"], json!(false));
         assert_eq!(unknown["error"]["code"], json!("UNKNOWN_COMMAND"));
         assert_eq!(
