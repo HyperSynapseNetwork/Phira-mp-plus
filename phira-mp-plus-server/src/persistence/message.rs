@@ -383,7 +383,10 @@ mod tests {
             panic!("server_event must build a ServerEvent");
         };
         assert!(!event_id.is_empty(), "a stable id must be generated");
-        assert!(uuid::Uuid::parse_str(event_id).is_ok(), "generated id must be a UUID");
+        assert!(
+            uuid::Uuid::parse_str(event_id).is_ok(),
+            "generated id must be a UUID"
+        );
         // The payload keeps the event id so the pipeline persists the same key.
         let payload = event.dead_letter_payload().expect("server event persists");
         assert_eq!(payload["event_id"], *event_id);

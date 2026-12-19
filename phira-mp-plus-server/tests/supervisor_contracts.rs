@@ -48,8 +48,7 @@ fn trusted_forwarded_http_listener_is_supervised() {
         "the compatibility HTTP listener must be registered with the supervisor, not detached"
     );
     assert!(
-        body.contains("\"trusted-forwarded-http\"")
-            && body.contains("ShutdownOrder::Listeners"),
+        body.contains("\"trusted-forwarded-http\"") && body.contains("ShutdownOrder::Listeners"),
         "the compatibility HTTP listener must shut down in the listeners stage"
     );
 }

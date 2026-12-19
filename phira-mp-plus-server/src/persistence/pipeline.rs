@@ -322,7 +322,10 @@ mod tests {
     #[test]
     fn empty_event_field_falls_back_to_payload_id() {
         let event = server_event("", json!({"event_id": "payload-id"}));
-        assert_eq!(resolve_server_event_id(&event).as_deref(), Some("payload-id"));
+        assert_eq!(
+            resolve_server_event_id(&event).as_deref(),
+            Some("payload-id")
+        );
     }
 
     #[test]

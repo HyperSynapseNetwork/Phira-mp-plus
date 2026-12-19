@@ -207,11 +207,10 @@ async fn pooled_connections_apply_configured_timeouts() {
             .await
             .expect("read lock_timeout");
         assert_eq!(lock_timeout, "2345ms");
-        let idle_timeout: String =
-            sqlx::query_scalar("SHOW idle_in_transaction_session_timeout")
-                .fetch_one(&mut *connection)
-                .await
-                .expect("read idle_in_transaction_session_timeout");
+        let idle_timeout: String = sqlx::query_scalar("SHOW idle_in_transaction_session_timeout")
+            .fetch_one(&mut *connection)
+            .await
+            .expect("read idle_in_transaction_session_timeout");
         assert_eq!(idle_timeout, "3456ms");
     }
 }

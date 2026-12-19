@@ -139,7 +139,6 @@ pub async fn dispatch_command(
     }
 }
 
-
 /// Read a required integer parameter that must fit in `i32`.
 ///
 /// JSON numbers arrive as `i64`/`u64`; casting them with `as i32` silently
@@ -1471,8 +1470,14 @@ mod tests {
     fn param_i32_accepts_in_range_ids() {
         assert_eq!(param_i32(&json!({"user_id": 7}), "user_id"), Ok(7));
         assert_eq!(param_i32(&json!({"user_id": -1}), "user_id"), Ok(-1));
-        assert_eq!(param_i32(&json!({"user_id": i32::MAX}), "user_id"), Ok(i32::MAX));
-        assert_eq!(param_i32(&json!({"user_id": i32::MIN}), "user_id"), Ok(i32::MIN));
+        assert_eq!(
+            param_i32(&json!({"user_id": i32::MAX}), "user_id"),
+            Ok(i32::MAX)
+        );
+        assert_eq!(
+            param_i32(&json!({"user_id": i32::MIN}), "user_id"),
+            Ok(i32::MIN)
+        );
     }
 
     #[test]
@@ -1494,8 +1499,14 @@ mod tests {
     #[test]
     fn param_i32_opt_only_defaults_when_absent() {
         assert_eq!(param_i32_opt(&json!({}), "host_id"), Ok(None));
-        assert_eq!(param_i32_opt(&json!({"host_id": null}), "host_id"), Ok(None));
-        assert_eq!(param_i32_opt(&json!({"host_id": 3}), "host_id"), Ok(Some(3)));
+        assert_eq!(
+            param_i32_opt(&json!({"host_id": null}), "host_id"),
+            Ok(None)
+        );
+        assert_eq!(
+            param_i32_opt(&json!({"host_id": 3}), "host_id"),
+            Ok(Some(3))
+        );
         let out_of_range = json!({"host_id": i64::from(i32::MAX) + 1});
         assert!(param_i32_opt(&out_of_range, "host_id").is_err());
     }
@@ -1503,7 +1514,10 @@ mod tests {
     #[test]
     fn param_i32_list_rejects_out_of_range_entries() {
         assert_eq!(param_i32_list(&json!({}), "user_ids"), Ok(Vec::new()));
-        assert_eq!(param_i32_list(&json!({"user_ids": [1, 2]}), "user_ids"), Ok(vec![1, 2]));
+        assert_eq!(
+            param_i32_list(&json!({"user_ids": [1, 2]}), "user_ids"),
+            Ok(vec![1, 2])
+        );
         assert!(param_i32_list(&json!({"user_ids": ["x"]}), "user_ids").is_err());
         let out_of_range = json!({"user_ids": [1, i64::from(i32::MAX) + 1]});
         assert!(param_i32_list(&out_of_range, "user_ids").is_err());
