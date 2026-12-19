@@ -125,7 +125,7 @@ mod unix {
         Ok(())
     }
 
-    fn print_capabilities(json: bool) -> () {
+    fn print_capabilities(json: bool) {
         use phira_mp_plus_server::capabilities;
         if json {
             match serde_json::to_string_pretty(&capabilities::catalog_json()) {
