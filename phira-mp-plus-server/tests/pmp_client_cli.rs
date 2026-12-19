@@ -27,15 +27,14 @@ struct StubServer {
 
 impl StubServer {
     fn start() -> Self {
-        let dir = std::env::temp_dir().join(format!(
-            "pmp-cli-test-{}-{}",
-            std::process::id(),
-            unique()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("pmp-cli-test-{}-{}", std::process::id(), unique()));
         std::fs::create_dir_all(&dir).expect("create test dir");
         let socket = dir.join("pmp.sock");
         let listener = UnixListener::bind(&socket).expect("bind stub socket");
-        listener.set_nonblocking(true).expect("nonblocking listener");
+        listener
+            .set_nonblocking(true)
+            .expect("nonblocking listener");
         let stop = Arc::new(AtomicBool::new(false));
         let stop_thread = Arc::clone(&stop);
         thread::spawn(move || {
@@ -144,7 +143,9 @@ fn handle_connection(mut stream: UnixStream) {
                             "total": 1,
                         })),
                     ),
-                    "users.list" => response(id, Ok(json!({"users": [{"user_id": 1, "name": "a"}]}))),
+                    "users.list" => {
+                        response(id, Ok(json!({"users": [{"user_id": 1, "name": "a"}]})))
+                    }
                     "logs.history" => response(
                         id,
                         Ok(json!({
@@ -233,19 +234,30 @@ fn plain_attach_replays_snapshot_logs_and_runs_commands_with_write() {
         "pmp failed: {stdout}\n{}",
         text(&output.stderr)
     );
-    assert!(stdout.contains("Phira-mp+ v9.9.9"), "snapshot missing:\n{stdout}");
+    assert!(
+        stdout.contains("Phira-mp+ v9.9.9"),
+        "snapshot missing:\n{stdout}"
+    );
     assert!(stdout.contains("room 1"), "rooms missing:\n{stdout}");
-    assert!(stdout.contains("write mode"), "write banner missing:\n{stdout}");
+    assert!(
+        stdout.contains("write mode"),
+        "write banner missing:\n{stdout}"
+    );
     // Replay is chronological even though logs.history is newest-first.
     let first = stdout.find("INFO first line").expect("first history line");
-    let second = stdout.find("INFO second line").expect("second history line");
+    let second = stdout
+        .find("INFO second line")
+        .expect("second history line");
     assert!(first < second, "history not chronological:\n{stdout}");
     // The live log frame pushed right after subscribe_stream is shown.
     assert!(
         stdout.contains("INFO stub live line"),
         "live log frame missing:\n{stdout}"
     );
-    assert!(stdout.contains("ran: help"), "command output missing:\n{stdout}");
+    assert!(
+        stdout.contains("ran: help"),
+        "command output missing:\n{stdout}"
+    );
 }
 
 #[test]
@@ -258,7 +270,10 @@ fn attach_defaults_to_read_only_and_rejects_commands() {
         "pmp failed: {stdout}\n{}",
         text(&output.stderr)
     );
-    assert!(stdout.contains("read-only viewer"), "viewer banner missing:\n{stdout}");
+    assert!(
+        stdout.contains("read-only viewer"),
+        "viewer banner missing:\n{stdout}"
+    );
     assert!(
         stdout.contains("restart `pmp attach --write`"),
         "guidance missing:\n{stdout}"
@@ -267,7 +282,10 @@ fn attach_defaults_to_read_only_and_rejects_commands() {
         !stdout.contains("ran: help"),
         "read-only attach executed a command:\n{stdout}"
     );
-    assert!(stdout.contains("Phira-mp+ v9.9.9"), "snapshot missing:\n{stdout}");
+    assert!(
+        stdout.contains("Phira-mp+ v9.9.9"),
+        "snapshot missing:\n{stdout}"
+    );
 }
 
 #[test]
@@ -282,8 +300,14 @@ fn non_tty_attach_falls_back_to_line_mode() {
         "pmp failed: {stdout}\n{}",
         text(&output.stderr)
     );
-    assert!(stdout.contains("attached (read-only viewer"), "line fallback missing:\n{stdout}");
-    assert!(stdout.contains("Phira-mp+ v9.9.9"), "snapshot missing:\n{stdout}");
+    assert!(
+        stdout.contains("attached (read-only viewer"),
+        "line fallback missing:\n{stdout}"
+    );
+    assert!(
+        stdout.contains("Phira-mp+ v9.9.9"),
+        "snapshot missing:\n{stdout}"
+    );
 }
 
 #[test]
@@ -304,7 +328,9 @@ fn status_events_and_exec_work_over_openuds() {
     let stdout = text(&events.stdout);
     assert!(events.status.success());
     let first = stdout.find("INFO first line").expect("first history line");
-    let second = stdout.find("INFO second line").expect("second history line");
+    let second = stdout
+        .find("INFO second line")
+        .expect("second history line");
     assert!(first < second, "events not chronological:\n{stdout}");
 
     let exec = run_pmp(&server, &["exec", "help"], "");
@@ -329,7 +355,10 @@ fn capabilities_are_available_without_a_daemon_and_expose_no_ui_interface() {
     );
     let catalog: Value = serde_json::from_slice(&output.stdout).expect("capabilities JSON");
     let rendered = catalog.to_string();
-    assert!(!rendered.contains("\"ui."), "plugin UI capability leaked: {rendered}");
+    assert!(
+        !rendered.contains("\"ui."),
+        "plugin UI capability leaked: {rendered}"
+    );
 }
 
 #[test]

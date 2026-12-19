@@ -201,7 +201,10 @@ impl TuiState {
                     .and_then(Value::as_str)
                     .unwrap_or("unknown")
                     .to_string(),
-                players: room.get("player_count").and_then(Value::as_u64).unwrap_or(0),
+                players: room
+                    .get("player_count")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0),
                 chart: room
                     .get("chart_name")
                     .and_then(Value::as_str)
@@ -212,10 +215,7 @@ impl TuiState {
     }
 
     fn apply_users(&mut self, value: &Value) {
-        self.user_count = value
-            .get("users")
-            .and_then(Value::as_array)
-            .map(Vec::len);
+        self.user_count = value.get("users").and_then(Value::as_array).map(Vec::len);
     }
 
     /// Replay the daemon log ring. The daemon returns newest-first entries;
@@ -364,8 +364,8 @@ impl TuiState {
                     String::new()
                 };
             } else {
-                self.status = "read-only viewer: start `pmp attach --write` to run commands"
-                    .to_string();
+                self.status =
+                    "read-only viewer: start `pmp attach --write` to run commands".to_string();
             }
             return TuiAction::None;
         }
@@ -554,11 +554,8 @@ impl TuiState {
             Style::default()
         };
         frame.render_widget(
-            Paragraph::new(truncate_display(
-                &self.header_text(),
-                area.width as usize,
-            ))
-            .style(header_style),
+            Paragraph::new(truncate_display(&self.header_text(), area.width as usize))
+                .style(header_style),
             chunks[0],
         );
 
@@ -745,7 +742,11 @@ fn truncate_display(text: &str, width: usize) -> String {
     let mut out = String::new();
     let mut truncated = false;
     for ch in text.chars() {
-        let cell = if ch == '\t' { 1 } else { UnicodeWidthChar::width(ch).unwrap_or(0) };
+        let cell = if ch == '\t' {
+            1
+        } else {
+            UnicodeWidthChar::width(ch).unwrap_or(0)
+        };
         if used + cell > width {
             truncated = true;
             break;
@@ -1140,7 +1141,9 @@ mod tests {
             .into_iter()
             .map(|(text, _)| text)
             .collect();
-        assert!(texts.iter().any(|line| line.contains("error: OpenUDS request failed")));
+        assert!(texts
+            .iter()
+            .any(|line| line.contains("error: OpenUDS request failed")));
         assert!(texts
             .iter()
             .any(|line| line.contains("disconnected from pmpd")));
@@ -1193,7 +1196,10 @@ mod tests {
     fn view_models_fit_narrow_widths_and_handle_empty_state() {
         let state = TuiState::new(false, false, true);
         assert_eq!(state.room_rows(40), vec!["(no active rooms)"]);
-        assert_eq!(state.log_rows(5, 40), vec![("(no log lines yet)".to_string(), LineLevel::Info)]);
+        assert_eq!(
+            state.log_rows(5, 40),
+            vec![("(no log lines yet)".to_string(), LineLevel::Info)]
+        );
         let long = format!("中文{}", "x".repeat(80));
         let cut = truncate_display(&long, 10);
         assert!(cut.ends_with('…'));

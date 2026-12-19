@@ -399,7 +399,9 @@ mod tests {
             let _ = protocol::write_frame_async(&mut second, &broadcast("second line")).await;
         });
 
-        let mut first = OpenUdsClient::connect(&path, None).await.expect("first connect");
+        let mut first = OpenUdsClient::connect(&path, None)
+            .await
+            .expect("first connect");
         first.subscribe_logs().await.expect("first subscribe");
         let mut second = OpenUdsClient::connect(&path, None)
             .await
