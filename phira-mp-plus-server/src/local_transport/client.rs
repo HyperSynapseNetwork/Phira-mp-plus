@@ -125,9 +125,10 @@ mod tests {
     async fn missing_socket_reports_an_actionable_error() {
         let dir = test_dir("missing");
         let path = dir.join("control.sock");
-        let error = ControlClient::connect(&path)
-            .await
-            .expect_err("missing socket must fail");
+        let error = match ControlClient::connect(&path).await {
+            Ok(_) => panic!("missing socket must fail"),
+            Err(error) => error,
+        };
         assert!(
             matches!(error, ClientError::NotFound { .. }),
             "got {error:?}"
@@ -144,9 +145,10 @@ mod tests {
             let stale = tokio::net::UnixListener::bind(&path).expect("bind stale socket");
             drop(stale);
         }
-        let error = ControlClient::connect(&path)
-            .await
-            .expect_err("stale socket must fail");
+        let error = match ControlClient::connect(&path).await {
+            Ok(_) => panic!("stale socket must fail"),
+            Err(error) => error,
+        };
         assert!(
             matches!(error, ClientError::NotListening { .. }),
             "got {error:?}"
