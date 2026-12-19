@@ -248,8 +248,11 @@ mod ffi {
         ) -> Bool;
         fn ConvertSidToStringSidW(sid: *mut c_void, string_sid: *mut *mut u16) -> Bool;
         fn ConvertStringSidToSidW(string_sid: *const u16, sid: *mut *mut c_void) -> Bool;
-        fn CheckTokenMembership(token: Handle, sid_to_check: *mut c_void, is_member: *mut Bool)
-            -> Bool;
+        fn CheckTokenMembership(
+            token: Handle,
+            sid_to_check: *mut c_void,
+            is_member: *mut Bool,
+        ) -> Bool;
         fn LocalFree(mem: *mut c_void) -> *mut c_void;
     }
 
@@ -264,7 +267,10 @@ mod ffi {
     }
 
     fn last_error() -> io::Error {
-        io::Error::from_raw_os_error(GetLastError() as i32)
+        // SAFETY: GetLastError reads the calling thread's last-error value and
+        // has no preconditions.
+        let code = unsafe { GetLastError() };
+        io::Error::from_raw_os_error(code as i32)
     }
 
     fn wide(value: &str) -> Vec<u16> {
@@ -341,9 +347,9 @@ mod ffi {
         if string_sid.is_null() {
             return Err(io::Error::other("ConvertSidToStringSidW returned null"));
         }
-        // SAFETY: the API returns a NUL-terminated UTF-16 string owned by
-        // LocalAlloc; it is freed immediately after copying.
-        let result = unsafe { wide_ptr_to_string(string_sid) };
+        // The API returns a NUL-terminated UTF-16 string owned by LocalAlloc;
+        // it is copied and then freed immediately.
+        let result = wide_ptr_to_string(string_sid);
         // SAFETY: `string_sid` was allocated by ConvertSidToStringSidW.
         unsafe {
             LocalFree(string_sid.cast());
@@ -426,7 +432,9 @@ mod ffi {
     }
 
     /// Resolve the client process identity of an accepted pipe instance.
-    pub fn peer_identity(server: &tokio::net::windows::named_pipe::NamedPipeServer) -> io::Result<PeerIdentity> {
+    pub fn peer_identity(
+        server: &tokio::net::windows::named_pipe::NamedPipeServer,
+    ) -> io::Result<PeerIdentity> {
         let mut pid: Dword = 0;
         let handle = server.as_raw_handle() as Handle;
         // SAFETY: `server` owns a valid pipe handle for the duration of the call.
@@ -479,10 +487,7 @@ mod tests {
             pipe_name_for_sid("S-1-5-18"),
             r"\\.\pipe\pmp-S-1-5-18-593347bdfcc9"
         );
-        assert_eq!(
-            pipe_name_for_sid("S-1-5-18"),
-            pipe_name_for_sid("S-1-5-18")
-        );
+        assert_eq!(pipe_name_for_sid("S-1-5-18"), pipe_name_for_sid("S-1-5-18"));
         assert_ne!(
             pipe_name_for_sid("S-1-5-18"),
             pipe_name_for_sid("S-1-5-21-1-2-3-1001")
@@ -591,7 +596,9 @@ mod tests {
     #[tokio::test]
     async fn connect_reports_a_missing_pipe() {
         let endpoint = unique_endpoint("missing");
-        let error = connect(&endpoint).await.expect_err("missing pipe must fail");
+        let error = connect(&endpoint)
+            .await
+            .expect_err("missing pipe must fail");
         assert!(
             matches!(error.raw_os_error(), Some(2) | Some(3) | Some(231)),
             "unexpected connect error: {error:?}"
