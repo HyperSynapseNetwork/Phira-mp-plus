@@ -11,6 +11,7 @@
 //! free of I/O and can be tested in isolation.
 
 pub mod permissions;
+pub mod updater;
 
 pub use permissions::{classify_permission_change, PermissionChange, PermissionDiff};
 
@@ -303,6 +304,14 @@ fn validate_capabilities(capabilities: &[String]) -> Result<(), ManifestError> {
         if !seen.insert(capability.as_str()) {
             return Err(ManifestError::DuplicateCapability(capability.clone()));
         }
+        // The capability catalog is the single source of truth: a manifest
+        // must not request a grant the host cannot evaluate.
+        if crate::capabilities::lookup(capability).is_none() {
+            return Err(ManifestError::InvalidField {
+                field: "capabilities",
+                reason: format!("unknown capability '{capability}'"),
+            });
+        }
     }
     Ok(())
 }
@@ -441,6 +450,49 @@ mod tests {
                 "capability '{capability}' must be rejected"
             );
         }
+    }
+
+    #[test]
+    fn accepts_every_capability_from_the_catalog() {
+        let all = crate::capabilities::CAPABILITIES
+            .iter()
+            .map(|spec| spec.name.to_string())
+            .collect::<Vec<_>>();
+        let mut manifest = PluginManifestV2::from_legacy("example", all);
+        manifest
+            .validate()
+            .expect("every catalog capability must be a valid manifest grant");
+    }
+
+    #[test]
+    fn rejects_unknown_capability() {
+        for unknown in ["root.everything", "__unsupported", "admin.all"] {
+            let mut manifest = PluginManifestV2::from_legacy("example", Vec::new());
+            manifest.capabilities = vec!["send".to_string(), unknown.to_string()];
+            let error = manifest
+                .validate()
+                .expect_err("unknown capability must be rejected");
+            assert!(
+                error.to_string().contains("unknown capability"),
+                "'{unknown}' must be reported as unknown: {error}"
+            );
+        }
+        let raw = serde_json::json!({
+            "schema_version": 2,
+            "name": "example",
+            "version": "1.0.0",
+            "api_version": 3,
+            "capabilities": ["root.everything"]
+        })
+        .to_string();
+        assert!(
+            PluginManifestV2::parse(&raw).is_err(),
+            "unknown capability in a parsed manifest must be rejected"
+        );
+        assert!(
+            parse_legacy_capabilities(r#"["root.everything"]"#).is_err(),
+            "unknown capability in a legacy sidecar must be rejected"
+        );
     }
 
     #[test]

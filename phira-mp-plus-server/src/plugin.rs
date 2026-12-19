@@ -903,7 +903,7 @@ impl PluginManager {
 
         let mut loaded = 0;
         for path in paths {
-            match self.load_plugin(&path).await {
+            match self.load_plugin_file(&path).await {
                 Ok(meta) => {
                     info!("loaded plugin: {} v{}", meta.info.name, meta.info.version);
                     loaded += 1;
@@ -914,7 +914,13 @@ impl PluginManager {
         Ok(loaded)
     }
 
-    async fn load_plugin(&self, path: &Path) -> Result<PluginMeta, String> {
+    /// Load one plugin from an explicit `.wasm` path.
+    ///
+    /// A `<stem>.manifest.json` next to the wasm file is authoritative for the
+    /// capability grant and identity fields. Invalid manifests refuse the load
+    /// with the reason in the returned error; without a manifest the legacy
+    /// capability sidecar or the default grant applies.
+    pub async fn load_plugin_file(&self, path: &Path) -> Result<PluginMeta, String> {
         if path.extension().and_then(|ext| ext.to_str()) != Some("wasm") {
             return Err("only .wasm plugins are supported".to_string());
         }
@@ -932,21 +938,40 @@ impl PluginManager {
                 *next
             };
             let instance_id = format!("{stable_id}@{generation}");
-            let capabilities = crate::wasm_host_helpers::load_manifest_capabilities(
-                path.to_str()
-                    .ok_or_else(|| "plugin path is not UTF-8".to_string())?,
-            )?;
+            let path_str = path
+                .to_str()
+                .ok_or_else(|| "plugin path is not UTF-8".to_string())?;
+            let manifest = crate::plugin_manifest::updater::read_manifest_for_wasm(path)?;
+            let capabilities: HashSet<String> = match &manifest {
+                Some(manifest) => manifest.capabilities().iter().cloned().collect(),
+                None => crate::wasm_host_helpers::load_manifest_capabilities(path_str)?,
+            };
             self.wasm_services
                 .set_capabilities(&instance_id, capabilities.into_iter().collect());
-            let info = PluginInfo::new(
-                stable_id.clone(),
-                "0.1.0",
-                "unknown",
-                format!("WASM plugin from {}", path.display()),
-            );
+            let info = match &manifest {
+                Some(manifest) => PluginInfo::new(
+                    manifest.name.clone(),
+                    manifest.version.clone(),
+                    if manifest.author.is_empty() {
+                        "unknown".to_string()
+                    } else {
+                        manifest.author.clone()
+                    },
+                    if manifest.description.is_empty() {
+                        format!("WASM plugin from {}", path.display())
+                    } else {
+                        manifest.description.clone()
+                    },
+                ),
+                None => PluginInfo::new(
+                    stable_id.clone(),
+                    "0.1.0",
+                    "unknown",
+                    format!("WASM plugin from {}", path.display()),
+                ),
+            };
             let mut plugin: Box<dyn PluginHost> = Box::new(wasm::WasmPlugin::new(
-                path.to_str()
-                    .ok_or_else(|| "plugin path is not UTF-8".to_string())?,
+                path_str,
                 info,
                 Arc::clone(&self.wasm_services),
                 self.runtime.clone(),
@@ -955,7 +980,7 @@ impl PluginManager {
             let init_timeout =
                 std::time::Duration::from_millis(self.runtime.init_timeout_ms.max(1));
             let init_interrupt = plugin.interrupt_handle();
-            let plugin = match tokio::time::timeout(
+            let mut plugin = match tokio::time::timeout(
                 init_timeout,
                 tokio::task::spawn_blocking(move || {
                     plugin.init()?;
@@ -987,6 +1012,26 @@ impl PluginManager {
                     ));
                 }
             };
+            // A manifest v2 owns the identity it declares; empty optional
+            // fields fall back to the guest `get-info` result. Plugins without
+            // a manifest keep the guest result exactly as before.
+            if let Some(manifest) = &manifest {
+                let guest = plugin.meta().info.clone();
+                plugin.meta_mut().info = PluginInfo::new(
+                    manifest.name.clone(),
+                    manifest.version.clone(),
+                    if manifest.author.is_empty() {
+                        guest.author
+                    } else {
+                        manifest.author.clone()
+                    },
+                    if manifest.description.is_empty() {
+                        guest.description
+                    } else {
+                        manifest.description.clone()
+                    },
+                );
+            }
             let meta = plugin.meta().clone();
 
             let existing: HashSet<String> = self
