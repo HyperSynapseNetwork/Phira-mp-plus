@@ -21,8 +21,8 @@ use std::sync::{Arc, Mutex, RwLock as StdRwLock};
 use tokio::sync::{mpsc, oneshot, Mutex as AsyncMutex, RwLock};
 use tracing::{info, warn};
 
-pub use api::{HttpHandle, JudgeEventItem, PluginEvent, PluginInfo, TouchEventPoint};
 pub use crate::plugin_manifest::updater::{PendingUpdate, VersionRecord};
+pub use api::{HttpHandle, JudgeEventItem, PluginEvent, PluginInfo, TouchEventPoint};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct WasmRuntimeConfig {
@@ -1394,9 +1394,7 @@ impl PluginManager {
             let _ = self
                 .load_plugin_file(&plugin_store::active_wasm_path(dir, &stable_id))
                 .await;
-            return Err(format!(
-                "persist version history after rollback: {error}"
-            ));
+            return Err(format!("persist version history after rollback: {error}"));
         }
         if let Some(removed) = removed {
             let snapshot = plugin_store::snapshot_dir(dir, &stable_id, &removed.snapshot);
@@ -1472,8 +1470,7 @@ impl PluginManager {
     ) -> Result<(), String> {
         let dir = Path::new(&self.plugins_dir);
         let old_files = plugin_store::read_active_files(dir, stable_id)?;
-        let backup =
-            plugin_store::save_version_backup(dir, stable_id, old_version, &old_files)?;
+        let backup = plugin_store::save_version_backup(dir, stable_id, old_version, &old_files)?;
 
         if let Err(error) = plugin_store::write_active_files(dir, stable_id, &asset.files) {
             self.restore_plugin_files(dir, stable_id, &old_files);

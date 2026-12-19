@@ -54,17 +54,11 @@ mod capability_contracts {
             .map(|spec| spec.name.to_string())
             .collect();
         assert_eq!(defaults, expected);
-        let expected_names: HashSet<String> = [
-            "state.read",
-            "send",
-            "ext",
-            "config",
-            "timer",
-            "room-state",
-        ]
-        .into_iter()
-        .map(str::to_string)
-        .collect();
+        let expected_names: HashSet<String> =
+            ["state.read", "send", "ext", "config", "timer", "room-state"]
+                .into_iter()
+                .map(str::to_string)
+                .collect();
         assert_eq!(
             defaults, expected_names,
             "the default grant must keep the existing six capabilities"
@@ -144,10 +138,7 @@ mod capability_contracts {
             phira_mp_plus_server::plugin::WasmRuntimeConfig::default(),
         );
         assert!(manager.pending_updates().is_empty());
-        assert!(manager
-            .plugin_version_report("missing")
-            .await
-            .is_err());
+        assert!(manager.plugin_version_report("missing").await.is_err());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
@@ -265,9 +256,7 @@ mod wasm_updater {
             Arc::new(ExtensionManager::new_in_memory()),
             WasmRuntimeConfig::default(),
         ));
-        manager
-            .set_server_state(Arc::clone(sandbox.state()))
-            .await;
+        manager.set_server_state(Arc::clone(sandbox.state())).await;
         (sandbox, manager)
     }
 
@@ -292,12 +281,7 @@ mod wasm_updater {
         sha256: String,
     }
 
-    fn stage_asset(
-        root: &Path,
-        file_stem: &str,
-        version: &str,
-        capabilities: &[&str],
-    ) -> Asset {
+    fn stage_asset(root: &Path, file_stem: &str, version: &str, capabilities: &[&str]) -> Asset {
         let assets = root.join("assets");
         std::fs::create_dir_all(&assets).unwrap();
         let wasm = assets.join(format!("{file_stem}.wasm"));
@@ -341,7 +325,11 @@ mod wasm_updater {
         assert_eq!(loaded[0].info.description, "manifest description");
         assert_eq!(
             manager.plugin_capabilities("test-plugin").await.unwrap(),
-            vec!["admin".to_string(), "send".to_string(), "state.read".to_string()],
+            vec![
+                "admin".to_string(),
+                "send".to_string(),
+                "state.read".to_string()
+            ],
             "manifest capabilities (including sensitive grants) must be applied"
         );
         let fixture_sha = updater::sha256_hex(&std::fs::read(fixture_wasm_path()).unwrap());
@@ -380,8 +368,7 @@ mod wasm_updater {
         // 2. Unsupported manifest schema version.
         let bad_schema = install_fixture_wasm(&plugins, "bad-schema-plugin");
         let mut value: serde_json::Value =
-            serde_json::from_str(&manifest_json("bad-schema-plugin", "1.0.0", &["send"]))
-                .unwrap();
+            serde_json::from_str(&manifest_json("bad-schema-plugin", "1.0.0", &["send"])).unwrap();
         value["schema_version"] = serde_json::json!(3);
         std::fs::write(
             bad_schema.with_extension("manifest.json"),
@@ -498,7 +485,12 @@ mod wasm_updater {
         let plugins = dir.plugins_dir();
         let before_wasm = std::fs::read(plugins.join("test-plugin.wasm")).unwrap();
         let before_manifest = std::fs::read(plugins.join("test-plugin.manifest.json")).unwrap();
-        let asset = stage_asset(dir.path(), "next", "2.0.0", &["state.read", "send", "timer"]);
+        let asset = stage_asset(
+            dir.path(),
+            "next",
+            "2.0.0",
+            &["state.read", "send", "timer"],
+        );
 
         let wrong = "0".repeat(64);
         let error = manager
@@ -725,7 +717,11 @@ mod wasm_updater {
         assert_eq!(report.versions[0].version, "1.0.0");
         assert_eq!(
             manager.plugin_capabilities("test-plugin").await.unwrap(),
-            vec!["admin".to_string(), "send".to_string(), "state.read".to_string()]
+            vec![
+                "admin".to_string(),
+                "send".to_string(),
+                "state.read".to_string()
+            ]
         );
 
         // Approve/reject after the decision are clear no-ops instead of re-applying.
@@ -800,8 +796,7 @@ mod wasm_updater {
             &["state.read", "send", "admin"],
         );
         {
-            let (_sandbox, manager) =
-                setup_installed(&dir, "1.0.0", &["state.read", "send"]).await;
+            let (_sandbox, manager) = setup_installed(&dir, "1.0.0", &["state.read", "send"]).await;
             assert!(matches!(
                 manager
                     .update_plugin("test-plugin", &asset.wasm, &asset.sha256, None)
@@ -1000,9 +995,8 @@ mod wasm_updater {
             .unwrap();
         let report = manager.plugin_version_report("test-plugin").await.unwrap();
         let backup = report.versions[0].clone();
-        let snapshot_wasm =
-            updater::snapshot_dir(&plugins, "test-plugin", &backup.snapshot)
-                .join(updater::SNAPSHOT_WASM_FILE);
+        let snapshot_wasm = updater::snapshot_dir(&plugins, "test-plugin", &backup.snapshot)
+            .join(updater::SNAPSHOT_WASM_FILE);
         std::fs::write(&snapshot_wasm, b"\0asm tampered backup").unwrap();
 
         let error = manager

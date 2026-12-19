@@ -679,12 +679,24 @@ mod tests {
         for name in ["state.read", "send", "ext", "config", "timer", "room-state"] {
             assert!(defaults.contains(name), "default grant must include {name}");
             assert!(
-                !crate::capabilities::lookup(name).expect("catalog entry").sensitive,
+                !crate::capabilities::lookup(name)
+                    .expect("catalog entry")
+                    .sensitive,
                 "{name} must not be sensitive"
             );
         }
-        for name in ["admin", "http", "tcp", "room.manage", "file.write", "__unsupported"] {
-            assert!(!defaults.contains(name), "default grant must not include {name}");
+        for name in [
+            "admin",
+            "http",
+            "tcp",
+            "room.manage",
+            "file.write",
+            "__unsupported",
+        ] {
+            assert!(
+                !defaults.contains(name),
+                "default grant must not include {name}"
+            );
         }
     }
 

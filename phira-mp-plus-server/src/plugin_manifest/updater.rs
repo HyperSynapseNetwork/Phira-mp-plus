@@ -215,10 +215,9 @@ fn legacy_or_default_capabilities(wasm_path: &Path) -> Result<Vec<String>, Strin
     let path = wasm_path
         .to_str()
         .ok_or_else(|| "plugin path is not UTF-8".to_string())?;
-    let mut capabilities: Vec<String> =
-        crate::wasm_host_helpers::load_manifest_capabilities(path)?
-            .into_iter()
-            .collect();
+    let mut capabilities: Vec<String> = crate::wasm_host_helpers::load_manifest_capabilities(path)?
+        .into_iter()
+        .collect();
     capabilities.sort();
     Ok(capabilities)
 }
@@ -227,10 +226,7 @@ fn legacy_or_default_capabilities(wasm_path: &Path) -> Result<Vec<String>, Strin
 ///
 /// Manifest v2 wins when present; otherwise the legacy capability sidecar is
 /// used; without either the default grant applies.
-pub fn installed_capabilities(
-    plugins_dir: &Path,
-    stable_id: &str,
-) -> Result<Vec<String>, String> {
+pub fn installed_capabilities(plugins_dir: &Path, stable_id: &str) -> Result<Vec<String>, String> {
     let wasm_path = active_wasm_path(plugins_dir, stable_id);
     if !wasm_path.exists() {
         return Err(format!(
@@ -402,8 +398,9 @@ pub fn load_update_asset(
             .map_err(|error| format!("serialize update capability sidecar: {error}"))?;
         (capabilities, Some(bytes))
     } else {
-        let mut capabilities: Vec<String> =
-            crate::wasm_host_helpers::default_capabilities().into_iter().collect();
+        let mut capabilities: Vec<String> = crate::wasm_host_helpers::default_capabilities()
+            .into_iter()
+            .collect();
         capabilities.sort();
         (capabilities, None)
     };
@@ -495,7 +492,9 @@ pub fn remove_version_backup(
 ) -> Result<(), String> {
     let mut index = read_version_index(plugins_dir, stable_id)?;
     let before = index.versions.len();
-    index.versions.retain(|entry| entry.snapshot != record.snapshot);
+    index
+        .versions
+        .retain(|entry| entry.snapshot != record.snapshot);
     if index.versions.len() != before {
         write_version_index(plugins_dir, stable_id, &index)?;
     }
@@ -547,10 +546,7 @@ pub fn stage_pending_update(
         private_dir(&plugins_dir.join(PENDING_DIR_NAME))?;
         if stage_dir.exists() {
             std::fs::remove_dir_all(&stage_dir).map_err(|error| {
-                format!(
-                    "clean pending staging '{}': {error}",
-                    stage_dir.display()
-                )
+                format!("clean pending staging '{}': {error}", stage_dir.display())
             })?;
         }
         write_snapshot(&stage_dir, files)?;
@@ -713,10 +709,7 @@ pub fn clear_pending_update(
     let stage_dir = pending_stage_dir(plugins_dir, stable_id);
     if stage_dir.exists() {
         std::fs::remove_dir_all(&stage_dir).map_err(|error| {
-            format!(
-                "remove pending staging '{}': {error}",
-                stage_dir.display()
-            )
+            format!("remove pending staging '{}': {error}", stage_dir.display())
         })?;
     }
     Ok(Some(pending))
@@ -913,8 +906,9 @@ mod tests {
 
         // No manifest and no sidecar: default grant.
         let loaded = load_update_asset(&asset, "demo", None).unwrap();
-        let mut defaults: Vec<String> =
-            crate::wasm_host_helpers::default_capabilities().into_iter().collect();
+        let mut defaults: Vec<String> = crate::wasm_host_helpers::default_capabilities()
+            .into_iter()
+            .collect();
         defaults.sort();
         assert_eq!(loaded.capabilities, defaults);
         assert!(loaded.files.manifest.is_none());
@@ -934,7 +928,10 @@ mod tests {
         let installed: PluginManifestV2 =
             serde_json::from_slice(&installed_bytes).expect("installed manifest parses");
         assert_eq!(installed.entry.as_deref(), Some("demo.wasm"));
-        assert_eq!(installed.capabilities(), &["send".to_string(), "http".to_string()]);
+        assert_eq!(
+            installed.capabilities(),
+            &["send".to_string(), "http".to_string()]
+        );
 
         // An explicit manifest overrides the sibling; unknown capability fails.
         std::fs::write(
@@ -1032,7 +1029,10 @@ mod tests {
         let dir = test_dir("pending");
         let active = dir.join("demo.wasm");
         std::fs::write(&active, b"\0asm active").unwrap();
-        let staged = files(b"\0asm staged", Some(manifest_json("demo", "2.0.0", &["admin"])));
+        let staged = files(
+            b"\0asm staged",
+            Some(manifest_json("demo", "2.0.0", &["admin"])),
+        );
         let pending = PendingUpdate {
             stable_id: "demo".to_string(),
             name: "demo".to_string(),

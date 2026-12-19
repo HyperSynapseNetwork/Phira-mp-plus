@@ -5,7 +5,10 @@ use super::super::*;
 /// These are routed through [`CliHandler::dispatch_plugin_command`] directly so
 /// the update workflow stays in one place next to the update manager methods.
 pub(in crate::cli) fn is_plugin_updater_subcommand(sub: &str) -> bool {
-    matches!(sub, "approve" | "reject" | "update" | "rollback" | "versions")
+    matches!(
+        sub,
+        "approve" | "reject" | "update" | "rollback" | "versions"
+    )
 }
 
 const PLUGIN_USAGE: &str = "plugin list | enable | disable | remove | reload | info | call | update | approve | reject | rollback | versions";
@@ -41,6 +44,7 @@ fn format_update_outcome(outcome: &crate::plugin::UpdateOutcome) -> String {
     }
 }
 
+#[derive(Debug)]
 struct PluginUpdateArgs {
     name: String,
     file: String,
@@ -165,7 +169,12 @@ impl CliHandler {
                 if args.len() < 2 {
                     self.print_usage("plugin reject <插件名>");
                 } else {
-                    match self.state.plugin_manager.reject_plugin_update(args[1]).await {
+                    match self
+                        .state
+                        .plugin_manager
+                        .reject_plugin_update(args[1])
+                        .await
+                    {
                         Ok(pending) => self.out(format!(
                             "  {} 已丢弃插件 {} 的待审批更新 {}（保留当前版本 {}）",
                             c::green("✓"),
@@ -560,8 +569,7 @@ impl CliHandler {
                 if let Some(version) = &report.active_version {
                     self.out(format!("  {} 版本:     {}", c::dim("│"), version));
                 }
-                if let Ok(capabilities) =
-                    self.state.plugin_manager.plugin_capabilities(name).await
+                if let Ok(capabilities) = self.state.plugin_manager.plugin_capabilities(name).await
                 {
                     if !capabilities.is_empty() {
                         self.out(format!(
@@ -630,7 +638,9 @@ mod tests {
                 "'{name}' must route to the plugin dispatcher"
             );
         }
-        for name in ["list", "enable", "disable", "remove", "reload", "info", "call", "help"] {
+        for name in [
+            "list", "enable", "disable", "remove", "reload", "info", "call", "help",
+        ] {
             assert!(
                 !is_plugin_updater_subcommand(name),
                 "'{name}' must keep its existing registry route"
@@ -673,14 +683,13 @@ mod tests {
         let missing_name = parse_update_args(&["--file", "/tmp/demo.wasm", "--sha256", "aa"])
             .expect_err("missing plugin name");
         assert!(missing_name.contains("缺少插件名"), "{missing_name}");
-        let missing_file = parse_update_args(&["demo", "--sha256", "aa"])
-            .expect_err("missing --file");
+        let missing_file =
+            parse_update_args(&["demo", "--sha256", "aa"]).expect_err("missing --file");
         assert!(missing_file.contains("--file"), "{missing_file}");
         let missing_sha =
             parse_update_args(&["demo", "--file", "/tmp/demo.wasm"]).expect_err("missing sha");
         assert!(missing_sha.contains("--sha256"), "{missing_sha}");
-        let missing_value =
-            parse_update_args(&["demo", "--file"]).expect_err("flag without value");
+        let missing_value = parse_update_args(&["demo", "--file"]).expect_err("flag without value");
         assert!(missing_value.contains("需要一个值"), "{missing_value}");
         let unknown = parse_update_args(&["demo", "--file", "/tmp/a.wasm", "--sha256", "aa", "-x"])
             .expect_err("unknown flag");
@@ -699,7 +708,10 @@ mod tests {
             new_version: "2.0.0".to_string(),
         };
         let applied_message = format_update_outcome(&applied);
-        assert!(applied_message.contains("1.0.0 → 2.0.0"), "{applied_message}");
+        assert!(
+            applied_message.contains("1.0.0 → 2.0.0"),
+            "{applied_message}"
+        );
         assert!(applied_message.contains("已更新"), "{applied_message}");
 
         let pending = crate::plugin::UpdateOutcome::PendingApproval {
@@ -712,8 +724,14 @@ mod tests {
         let pending_message = format_update_outcome(&pending);
         assert!(pending_message.contains("待审批"), "{pending_message}");
         assert!(pending_message.contains("admin, http"), "{pending_message}");
-        assert!(pending_message.contains("plugin approve demo"), "{pending_message}");
-        assert!(pending_message.contains("plugin reject demo"), "{pending_message}");
+        assert!(
+            pending_message.contains("plugin approve demo"),
+            "{pending_message}"
+        );
+        assert!(
+            pending_message.contains("plugin reject demo"),
+            "{pending_message}"
+        );
     }
 
     #[test]
