@@ -100,6 +100,12 @@ enum Command {
         #[arg(long)]
         socket: Option<std::path::PathBuf>,
     },
+    /// Print the host capability catalog.
+    Capabilities {
+        /// Emit the machine-readable JSON catalog instead of the text form.
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 #[derive(clap::Subcommand, Debug)]
@@ -167,22 +173,33 @@ fn configure_jemalloc() {
     }
 }
 
-#[tokio::main]
-#[allow(clippy::collapsible_if)]
-async fn main() -> Result<()> {
+fn main() -> Result<()> {
+    // Allocator and terminal environment configuration must happen before the
+    // Tokio runtime starts worker threads: `std::env::set_var` is not safe to
+    // call while other threads may read the process environment.
     configure_jemalloc();
     let terminal = TerminalProfile::detect();
     terminal.apply_environment();
+    run(terminal)
+}
+
+#[tokio::main]
+#[allow(clippy::collapsible_if)]
+async fn run(terminal: TerminalProfile) -> Result<()> {
     let mut args = Args::parse();
 
-    // `pmp serve` / `pmp ui` are explicit opt-in modes. Without a subcommand
-    // the process keeps the previous behavior: the in-process server.
+    // `pmp serve` / `pmp ui` / `pmp capabilities` are explicit opt-in modes.
+    // Without a subcommand the process keeps the previous behavior: the
+    // in-process server.
     let serve_mode = match args.command.take() {
         Some(Command::Benchmark { command }) => {
             return run_benchmark_command(command).await;
         }
         Some(Command::Ui { socket }) => {
             return phira_mp_plus_server::ui_client::run(socket).await;
+        }
+        Some(Command::Capabilities { json }) => {
+            return print_capabilities(json);
         }
         Some(Command::Serve) => true,
         None => false,
@@ -967,6 +984,18 @@ impl ShutdownOutcome {
     }
 }
 
+/// Print the host capability catalog (`pmp capabilities [--json]`).
+fn print_capabilities(json: bool) -> Result<()> {
+    use phira_mp_plus_server::capabilities;
+    if json {
+        let catalog = capabilities::catalog_json();
+        println!("{}", serde_json::to_string_pretty(&catalog)?);
+    } else {
+        print!("{}", capabilities::catalog_text());
+    }
+    Ok(())
+}
+
 async fn run_benchmark_command(command: BenchmarkCommand) -> Result<()> {
     let BenchmarkCommand::Run(run) = command;
     let (params, common) = match run.mode {
@@ -1457,6 +1486,7 @@ mod config_generation_tests {
         // Root bypasses mode bits; the EISDIR/ENOTDIR tests above still cover
         // the error path there. On the CI runner (non-root) this exercises the
         // real "unwritable parent directory" case.
+        // SAFETY: `geteuid` takes no arguments and does not touch process memory.
         if unsafe { libc::geteuid() } == 0 {
             eprintln!("skipping read-only-directory assertion: running as root");
             return;

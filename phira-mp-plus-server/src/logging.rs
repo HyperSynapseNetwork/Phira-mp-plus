@@ -13,9 +13,9 @@ use tracing_subscriber::{fmt, prelude::*, EnvFilter};
 ///
 /// The sender is stored during `init()`; the OpenUDS server takes the
 /// receiver via [`take_openuds_log_rx`] and forwards formatted log lines to
-/// sessions subscribed to the `"logs"` stream.  Bounded (drop-oldest when the
-/// broker is slow, matching the TUI channel) so the tracing subscriber never
-/// blocks.
+/// sessions subscribed to the `"logs"` stream.  Bounded: when the broker is
+/// slow the newest message is dropped (matching the TUI channel) so the
+/// tracing subscriber never blocks.
 static OPENUDS_LOG_TX: OnceLock<mpsc::Sender<crate::history::LogHistoryEntry>> = OnceLock::new();
 static OPENUDS_LOG_RX: OnceLock<Mutex<Option<mpsc::Receiver<crate::history::LogHistoryEntry>>>> =
     OnceLock::new();
@@ -41,7 +41,7 @@ impl Write for ChannelWriter {
             if !pending.is_empty() {
                 let message = String::from_utf8_lossy(pending).into_owned();
                 pending.clear();
-                // 使用 try_send 避免 tracing subscriber 阻塞；channel 满时丢弃旧日志
+                // try_send 不阻塞 tracing subscriber；channel 满时丢弃本条新日志（不逐出旧日志）
                 let _ = tx.try_send(message);
             }
         }

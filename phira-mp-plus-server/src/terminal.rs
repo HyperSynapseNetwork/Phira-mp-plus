@@ -36,13 +36,18 @@ impl EraseKeyGuard {
 
         let fd = io::stdin().as_raw_fd();
         let mut attributes = MaybeUninit::<libc::termios>::uninit();
+        // SAFETY: `fd` is stdin's descriptor and `attributes` points to valid,
+        // writable storage large enough for `libc::termios`.
         if unsafe { libc::tcgetattr(fd, attributes.as_mut_ptr()) } != 0 {
             return Err(io::Error::last_os_error());
         }
 
+        // SAFETY: `tcgetattr` returned 0, so it initialized `attributes`.
         let original = unsafe { attributes.assume_init() };
         let mut updated = original;
         updated.c_cc[libc::VERASE] = b'\x08' as libc::cc_t;
+        // SAFETY: `fd` is a terminal descriptor and `updated` is a fully
+        // initialized `termios` value that outlives the call.
         if unsafe { libc::tcsetattr(fd, libc::TCSANOW, &updated) } != 0 {
             return Err(io::Error::last_os_error());
         }
@@ -54,6 +59,8 @@ impl EraseKeyGuard {
 #[cfg(unix)]
 impl Drop for EraseKeyGuard {
     fn drop(&mut self) {
+        // SAFETY: `self.fd` was validated by `tcgetattr` in `ctrl_h` and
+        // `self.original` is the termios snapshot captured from that call.
         unsafe {
             libc::tcsetattr(self.fd, libc::TCSANOW, &self.original);
         }

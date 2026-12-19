@@ -48,6 +48,32 @@ pub(crate) const DEGRADED_FORMAT: u8 = 1 << 4;
 #[cfg(unix)]
 const MIN_DISK_SPACE_BYTES: u64 = 64 * 1024 * 1024; // 64 MiB
 
+/// Decide whether the WAL parent filesystem has enough free space.
+///
+/// `statvfs_rc` is the return value of `statvfs(2)`; a non-zero value fails
+/// closed instead of treating an unknown free-space figure as sufficient.
+#[cfg(unix)]
+fn evaluate_disk_space(
+    statvfs_rc: i32,
+    statvfs_error: std::io::Error,
+    parent: &Path,
+    free_bytes: u64,
+) -> Result<(), String> {
+    if statvfs_rc != 0 {
+        return Err(format!(
+            "statvfs({}) failed: {statvfs_error}",
+            parent.display()
+        ));
+    }
+    if free_bytes < MIN_DISK_SPACE_BYTES {
+        return Err(format!(
+            "low disk space on {}: {free_bytes} bytes free, need {MIN_DISK_SPACE_BYTES}",
+            parent.display()
+        ));
+    }
+    Ok(())
+}
+
 /// Default compaction trigger: compact when pending ACKs drop below this ratio
 /// of total admissions AND the file exceeds this size.
 const COMPACT_AC_RATIO: f64 = 0.25;
@@ -329,20 +355,21 @@ impl PersistenceWal {
 
         let parent = self.path.parent().unwrap_or(Path::new("."));
         // Use libc::statvfs directly (no nix crate dependency).
+        // SAFETY: `statvfs` is a plain C struct; all-zero bytes are a valid
+        // initial value that the libc call overwrites on success.
         let mut stat: libc::statvfs = unsafe { std::mem::zeroed() };
         let cpath = std::ffi::CString::new(parent.as_os_str().as_encoded_bytes())
             .map_err(|_| "path contains null byte".to_string())?;
+        // SAFETY: `cpath` is a valid NUL-terminated C string and `stat` is a
+        // writable, correctly sized `statvfs` that outlives the call.
         let rc = unsafe { libc::statvfs(cpath.as_ptr(), &mut stat) };
-        if rc == 0 {
-            let free = stat.f_bsize as u64 * stat.f_bavail as u64;
-            if free < MIN_DISK_SPACE_BYTES {
-                return Err(format!(
-                    "low disk space on {}: {free} bytes free, need {MIN_DISK_SPACE_BYTES}",
-                    parent.display()
-                ));
-            }
-        }
-        Ok(())
+        let error = std::io::Error::last_os_error();
+        let free = if rc == 0 {
+            stat.f_bsize as u64 * stat.f_bavail as u64
+        } else {
+            0
+        };
+        evaluate_disk_space(rc, error, parent, free)
     }
 
     #[cfg(not(unix))]
@@ -2856,5 +2883,44 @@ mod tests {
 
         let _ = tokio::fs::remove_file(marker_path).await;
         let _ = tokio::fs::remove_file(path).await;
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn statvfs_failure_fails_closed_instead_of_passing() {
+        let error = evaluate_disk_space(
+            1,
+            std::io::Error::from_raw_os_error(5),
+            std::path::Path::new("/var/lib/pmp/wal"),
+            0,
+        )
+        .expect_err("statvfs failure must not be treated as enough space");
+        assert!(error.contains("statvfs"), "{error}");
+        assert!(error.contains("/var/lib/pmp/wal"), "{error}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn low_disk_space_is_rejected() {
+        let error = evaluate_disk_space(
+            0,
+            std::io::Error::from_raw_os_error(0),
+            std::path::Path::new("/var/lib/pmp/wal"),
+            MIN_DISK_SPACE_BYTES - 1,
+        )
+        .expect_err("below-threshold space must be rejected");
+        assert!(error.contains("low disk space"), "{error}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn sufficient_disk_space_passes() {
+        evaluate_disk_space(
+            0,
+            std::io::Error::from_raw_os_error(0),
+            std::path::Path::new("/var/lib/pmp/wal"),
+            MIN_DISK_SPACE_BYTES,
+        )
+        .expect("threshold space must pass");
     }
 }
