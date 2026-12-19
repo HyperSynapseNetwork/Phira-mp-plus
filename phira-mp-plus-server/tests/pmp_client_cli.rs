@@ -79,7 +79,10 @@ impl StubServer {
                             Ok(connection) => {
                                 tokio::spawn(handle_connection(connection.stream));
                             }
-                            Err(_) => break,
+                            Err(error) => {
+                                eprintln!("stub accept error: {error}");
+                                tokio::time::sleep(Duration::from_millis(20)).await;
+                            }
                         }
                     }
                 }
@@ -117,7 +120,14 @@ async fn write_json(stream: &mut ServerStream, value: &Value) {
 }
 
 async fn handle_connection(mut stream: ServerStream) {
-    while let Ok(frame) = protocol::read_frame_async(&mut stream).await {
+    loop {
+        let frame = match protocol::read_frame_async(&mut stream).await {
+            Ok(frame) => frame,
+            Err(error) => {
+                eprintln!("stub read error: {error}");
+                break;
+            }
+        };
         match frame.get("type").and_then(Value::as_str) {
             Some("authenticate") => {
                 write_json(

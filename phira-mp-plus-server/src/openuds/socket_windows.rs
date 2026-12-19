@@ -459,7 +459,10 @@ mod ffi {
                     is_admin: false,
                 })
             }
-            Err(error) => Err(error),
+            Err(error) => Err(io::Error::new(
+                error.kind(),
+                format!("cannot inspect client process {pid}: {error}"),
+            )),
         }
     }
 }
