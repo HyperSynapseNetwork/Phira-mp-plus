@@ -89,10 +89,7 @@ fn read_frame(stream: &mut UnixStream) -> std::io::Result<Value> {
 }
 
 fn handle_connection(mut stream: UnixStream) {
-    loop {
-        let Ok(frame) = read_frame(&mut stream) else {
-            break;
-        };
+    while let Ok(frame) = read_frame(&mut stream) {
         match frame.get("type").and_then(Value::as_str) {
             Some("authenticate") => {
                 let _ = write_frame(
