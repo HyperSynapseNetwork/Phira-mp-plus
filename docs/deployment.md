@@ -36,11 +36,30 @@ sh install.sh --user --db-url 'postgres://user:password@host:5432/phira_mp_plus'
 
 常用选项：`--version vX.Y.Z`、`--db-url` / `--db-url-file`、`--no-deps`、`--user`、`--no-modify-path`、`--prefix`、`--data-dir`、`--log-dir`、`--backup-dir`、`--no-service`、`--print-config`、`--non-interactive --json`、`--dry-run`、`--local-admin PATH`；完整列表见 `./install.sh --help`。
 
-退出码：`0` 成功；`2` 用法；`3` 环境不支持；`4` 下载/校验失败；`5` 数据库/依赖；`6` 配置；`7` 服务；`8` 健康失败；`9` 不可逆迁移后拒绝自动回滚。仅支持 Linux x86_64/aarch64，不支持 macOS/Windows 服务端。
+退出码：`0` 成功；`2` 用法；`3` 环境不支持；`4` 下载/校验失败；`5` 数据库/依赖；`6` 配置；`7` 服务；`8` 健康失败；`9` 不可逆迁移后拒绝自动回滚。Linux 安装器支持 x86_64/aarch64；Windows 使用下一节的 `install.ps1`；不支持 macOS 服务端。
 
 升级前保存二进制 `.bak`、`VERSION.bak`、配置副本与 DB schema 快照；下载受限时可设置 `HTTPS_PROXY`，或用 `--version vX.Y.Z` / `--local-binary PATH` 跳过在线查询。下载默认走 GitHub Releases；可用 `PMP_BASE_URL=https://mirror.example/pmp`（或 `--base-url`）指向镜像/代理，必须为 `https://`，尾随 `/` 会归一化，镜像需提供相同 release 目录结构（建议同时指定 `--version`）。TTY 且非 `--json` 时显示下载进度条，否则保持安静；磁盘写满（curl 23）会给出明确提示。
 
 发布产物为静态 musl；x86_64 为通用 baseline（不要求 AVX2），安装前会检查 `/proc/cpuinfo` 的 `sse4_2`/`popcnt`，缺失时仅告警、不中止安装。
+
+## Windows 安装与 Windows 服务
+
+Windows x86_64 使用发布页的 `install.ps1`（PowerShell 5.1+；Windows 10/11 或 Server 2019+）。安装器**不会**自动安装 PostgreSQL：请先准备可访问的 PostgreSQL，并用 `-DbUrl` 或 `-DbUrlFile` 传入连接串（首次安装必填）；注册/启动 Windows 服务需要管理员 PowerShell。
+
+```powershell
+Invoke-WebRequest https://github.com/HyperSynapseNetwork/Phira-mp-plus/releases/latest/download/install.ps1 -OutFile install.ps1
+.\install.ps1 install -Version v2.1.0 -DbUrl 'postgres://pmp:password@127.0.0.1:5432/phira_mp_plus'
+```
+
+- **下载与校验**：从 GitHub Releases 下载 `pmpd-windows-x86_64`（保存为 `pmpd.exe`）、`pmp-windows-x86_64.exe`、`pmp-admin-windows-x86_64.exe`，逐个用 `SHA256SUMS` 校验；失败退出 `4`。可用 `-BaseUrl`（或 `PMP_BASE_URL`）指向镜像，或用 `-LocalBinary`/`-LocalClient`/`-LocalAdmin` 离线安装。
+- **目录**：`%ProgramFiles%\pmpd\bin`（`pmpd.exe`、`pmp.exe`、`pmp-admin.exe`、`VERSION`）；`%ProgramData%\pmpd`（`server_config.yml`、`data\`、`plugins\`、`log\`、`backups\`）；`-UserMode` 时改用 `%LOCALAPPDATA%\Programs\pmpd` 与 `%LOCALAPPDATA%\pmpd`。
+- **服务**：注册名为 `pmpd`（`-ServiceName` 可改）的自动启动 Windows 服务，命令行 `"<Prefix>\bin\pmpd.exe" --service --config "<DataDir>\server_config.yml" --work-dir "<DataDir>"`，默认以 `LocalSystem` 运行（`-ServiceAccount` 可改；LocalSystem/LocalService/NetworkService 直接设置，其余账户需预先具备服务登录权限）。安装器设置机器级 `PMP_SOCKET=\\.\pipe\pmp-<service-sid>-<hash12>`，启动服务后轮询 `http://127.0.0.1:<HttpPort>/health/live` 与 `/health/ready`；失败退出 `8` 并打印 `Get-Service`/`sc.exe query`/`sc.exe qc` 与日志尾部诊断。
+- **命令**：`install`（默认）、`upgrade`（先备份当前二进制为 `*.bak`，启动/健康失败自动恢复旧版）、`rollback`（恢复 `.bak` 并重启）、`uninstall`（停止并删除服务、移除二进制/PATH 条目/安装器管理的 `PMP_SOCKET`；默认保留数据与配置，`-Purge -Yes` 才清理）、`doctor`（二进制/配置/服务/健康/数据库/OpenUDS）、`version`。
+- **选项摘要**：`-Version`、`-BaseUrl`、`-LocalBinary`/`-LocalClient`/`-LocalAdmin`、`-Prefix`、`-DataDir`、`-ServiceName`、`-ServiceAccount`、`-UserMode`、`-NoService`、`-NoModifyPath`、`-Yes`、`-DbUrl`、`-DbUrlFile`、`-Port`、`-HttpPort`、`-HttpBind`、`-ServerName`、`-AdminIds`、`-ForceConfig`、`-NonInteractive`、`-DryRun`、`-SelfTest`、`-Help`；完整说明见 `.\install.ps1 -Help`。
+- **退出码**：`0` 成功；`1` 未预期错误/自检失败；`2` 用法；`4` 下载/校验；`5` 数据库/配置；`6` 配置写入；`7` 服务/安装；`8` 健康失败。
+- **行为细节**：`-HttpPort` 为 1–65535（0 被拒绝；已有配置若 `http_port: 0` 会在健康门禁失败并退出 `8`）；首次安装必须提供数据库 URL；已有配置默认保留（`-ForceConfig` 覆盖前会备份到 `DataDir\backups`）；`install` 覆盖现有安装时先备份 `.bak`；`upgrade` 允许显式指定较旧版本（同版本且无本地覆盖时为空操作），回退优先用 `rollback`；`-UserMode` 不注册服务、不做健康门禁、不设置机器级 `PMP_SOCKET`、无需管理员；`-Purge` 在非交互模式需同时给 `-Yes`。
+- **OpenUDS**：服务模式下客户端管道名由服务账户 SID 决定，安装器已写入机器级 `PMP_SOCKET`，管理员终端直接运行 `pmp attach` / `pmp status` 即可；前台运行（`pmpd.exe --config ... --work-dir ...` 不带 `--service`）按当前用户 SID 生成管道，无需 `PMP_SOCKET`。
+- **验证**：`.github/workflows/windows-installer.yml` 的 `self-test` job 在 PR 上离线运行（Windows PowerShell 5.1 与 PowerShell 7）；`install-e2e` job 为发布后手动触发（`workflow_dispatch`，输入 `release_version`），在 windows-latest 上使用自带 PostgreSQL 安装真实 Release 资产、注册并启动服务、校验 `pmp status`/`doctor` 后卸载。首次真实 E2E 在包含 `--service` 的 2.1.0 发布后执行。
 
 ---
 

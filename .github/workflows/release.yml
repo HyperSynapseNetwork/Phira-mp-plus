@@ -305,7 +305,8 @@ jobs:
             pmp-admin-linux-arm64-musl \
             pmp-admin-windows-x86_64.exe \
             phira-plugin-sdk.tar.gz \
-            install.sh > SHA256SUMS
+            install.sh \
+            install.ps1 > SHA256SUMS
           cat SHA256SUMS
       - name: Compose release notes
         env:
@@ -329,7 +330,8 @@ jobs:
           - `pmp-admin-linux-arm64-musl`：Linux arm64 备份/恢复管理工具
           - `pmp-admin-windows-x86_64.exe`：Windows x86_64 备份/恢复管理工具
           - `phira-plugin-sdk.tar.gz`：插件 SDK 与 WIT 定义
-          - `install.sh`：一键安装脚本
+          - `install.sh`：Linux 一键安装脚本
+          - `install.ps1`：Windows 安装器（PowerShell；安装/升级/回滚/卸载/doctor，注册 Windows 服务）
           - `SHA256SUMS`：所有发布资产的 SHA-256 校验和
           NOTES
           } > RELEASE_NOTES.md
@@ -353,5 +355,6 @@ jobs:
             pmp-admin-windows-x86_64.exe
             phira-plugin-sdk.tar.gz
             install.sh
+            install.ps1
             SHA256SUMS
           prerelease: false

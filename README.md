@@ -88,6 +88,17 @@ sh install.sh --user --db-url 'postgres://user:password@host:5432/phira_mp_plus'
 
 默认安装到 `~/.local/bin`，配置/数据/日志/备份位于 `~/.config/pmpd`、`~/.local/share/pmpd`、`~/.local/state/pmpd`；脚本会把该目录幂等写入当前 shell 的 rc（`--no-modify-path` 可关闭），GitHub Actions 写入 `$GITHUB_PATH`。
 
+### Windows（PowerShell）
+
+Windows x86_64 使用 `install.ps1`（PowerShell 5.1+；需要可访问的 PostgreSQL；注册 Windows 服务需要管理员 PowerShell）：
+
+```powershell
+Invoke-WebRequest https://github.com/HyperSynapseNetwork/Phira-mp-plus/releases/latest/download/install.ps1 -OutFile install.ps1
+.\install.ps1 install -Version v2.1.0 -DbUrl 'postgres://pmp:password@127.0.0.1:5432/phira_mp_plus'
+```
+
+安装到 `%ProgramFiles%\pmpd\bin`（`pmpd.exe` / `pmp.exe` / `pmp-admin.exe`）与 `%ProgramData%\pmpd`（配置/数据/日志/备份）；注册自动启动的 Windows 服务 `pmpd`（`pmpd.exe --service ...`，默认 LocalSystem），把机器级 `PMP_SOCKET` 指向 `\\.\pipe\pmp-<sid>-<hash>`，并等待 `/health/live` 与 `/health/ready`。`upgrade`/`rollback`/`uninstall`/`doctor`/`version`、`-UserMode`/`-NoService`/`-DryRun`/`-ForceConfig` 等见[部署文档](docs/deployment.md#windows-安装与-windows-服务)。
+
 发布二进制为静态 musl，x86_64 使用通用 baseline（不要求 AVX2）；支持 Linux x86_64/aarch64 与 Windows x86_64（`pmpd`/`pmp`/`pmp-admin`；OpenUDS 在 Windows 走命名管道），不支持 macOS 服务端。下载受限可设 `HTTPS_PROXY`，或用 `PMP_BASE_URL=https://mirror.example/pmp` 指向镜像（必须 https，配合 `--version vX.Y.Z`）。Windows 上 OpenUDS 端点与 Windows 服务模式见[部署文档](docs/deployment.md)与 [API 文档](docs/api.md)。
 
 升级、回滚、卸载与完整选项见[部署文档](docs/deployment.md)。
@@ -102,7 +113,8 @@ sh install.sh --user --db-url 'postgres://user:password@host:5432/phira_mp_plus'
 Phira-mp-plus/
 ├── Cargo.toml / Cargo.lock          # 工作区根
 ├── server_config.yml                # 默认配置示例
-├── install.sh                       # 一键安装/升级/回滚/卸载
+├── install.sh                       # Linux 一键安装/升级/回滚/卸载
+├── install.ps1                      # Windows 安装器（服务注册/升级/回滚/卸载/doctor）
 ├── versioning.json                  # 六轴版本
 ├── wit/phira-plugin.wit             # Plugin ABI v3（16 接口）
 ├── scripts/                         # check-*.py、update-readme-benchmark.py、docgen.sh、ci-monitor.sh
@@ -119,7 +131,7 @@ Phira-mp-plus/
 │       ├── cli/                     # CLI 命令与 specs
 │       ├── persistence/             # WAL、高频写入、worker、查询
 │       ├── plugin*.rs / wit_host/   # WASM 插件宿主与 WIT host
-│       ├── openuds/                 # Unix Domain Socket 管理 API（仅 Unix）
+│       ├── openuds/                 # 本地控制面（Unix UDS / Windows Named Pipe）
 │       ├── benchmark/               # 进程内沙箱压测
 │       └── db.rs / extensions.rs / ban.rs / logging.rs / l10n.rs
 ├── phira-mp-plus-server-api/        # 公共类型 crate

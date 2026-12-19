@@ -74,7 +74,8 @@ cargo test --locked -p phira-mp-plus-server --all-features --test persistence_co
 |---|---|
 | `check` | 版本脚本、WASM fixture、`install.sh --self-test`、fmt、check（all-features 与默认 features）、test、clippy |
 | `db-tests` | 真实 PostgreSQL `persistence_contracts` |
-| `check-windows` | `cargo check --target x86_64-pc-windows-msvc` |
+| `check-windows` | 面向 `x86_64-pc-windows-msvc` 的 `cargo check`，并实际运行 Windows 测试：`openuds`（Named Pipe 端点/SID 管道名/授权/独占绑定/双客户端往返）、`ui_client`（客户端单测）、`pmp_client_cli`（进程级契约，stub 绑定平台端点） |
 | `license-check` | `cargo about` 生成并比对 `THIRDPARTY_LICENSES` |
 | `deploy-config` | 校验 `docker-compose.yml`、`.dockerignore`、systemd unit |
 | `build` | 仅在 `main` push 执行发布矩阵构建 |
+| `windows-installer` | `install.ps1` 语法解析 + 离线 `-SelfTest`（Windows PowerShell 5.1 与 PowerShell 7）；`install-e2e` 仅 `workflow_dispatch`（发布后对真实 Windows 资产安装/服务/`pmp status`/`doctor`/卸载） |
