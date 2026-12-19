@@ -1,0 +1,543 @@
+name: Windows Installer
+
+# Standalone coverage for install.ps1 (the Windows installer/lifecycle script):
+#
+#   self-test   - offline: parser checks plus `install.ps1 -SelfTest` under
+#                 Windows PowerShell 5.1 and PowerShell 7. Runs on pull requests
+#                 that touch the installer or this workflow, on manual dispatch
+#                 and on the weekly drift check. No network, no service changes,
+#                 no administrator privileges required.
+#
+#   install-e2e - post-release end-to-end: installs the selected Release's
+#                 Windows assets with `install.ps1 install`, asserts the service,
+#                 command line, OpenUDS pipe, health endpoints, `pmp.exe status`,
+#                 `doctor`, and finally `uninstall -Purge -Yes`. Manual dispatch
+#                 only, because an unreleased asset rename does not exist on the
+#                 latest Release yet.
+#
+# PostgreSQL for install-e2e:
+#   GitHub's windows-latest image ships PostgreSQL (stopped and disabled) under
+#   C:\Program Files\PostgreSQL\<major> as service postgresql-x64-<major>, with
+#   the superuser password "root" and PGBIN / PGDATA / PGROOT exposed in the
+#   environment. The job starts that bundled instance and creates role pmpci /
+#   database pmp_ci. If a future image drops the bundled server, the job falls
+#   back to `choco install postgresql`. If password authentication cannot be
+#   established, it enables loopback trust in the runner's pg_hba.conf and
+#   restarts the service; the runner is ephemeral, so nothing is persisted.
+#   This is the only job that needs PostgreSQL; self-test stays fully offline.
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - install.ps1
+      - .github/workflows/windows-installer.yml
+  workflow_dispatch:
+    inputs:
+      release_version:
+        description: 'Release tag to install (default: latest)'
+        required: false
+        default: 'latest'
+        type: string
+  schedule:
+    # Weekly drift check: install.ps1 on main changes without a PR.
+    - cron: '43 4 * * 1'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-installer-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  self-test:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: Parse install.ps1 (Windows PowerShell 5.1)
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $tokens = $null
+          $errors = $null
+          $path = (Resolve-Path -LiteralPath '.\install.ps1').Path
+          [void][System.Management.Automation.Language.Parser]::ParseFile($path, [ref]$tokens, [ref]$errors)
+          if ($null -ne $errors -and $errors.Count -gt 0) {
+            foreach ($err in $errors) {
+              Write-Host ("{0}:{1}: {2}" -f $err.Extent.StartLineNumber, $err.Extent.StartColumnNumber, $err.Message)
+            }
+            Write-Host '::error::install.ps1 has PowerShell parse errors'
+            exit 1
+          }
+          Write-Host ("install.ps1 parsed without errors ({0} tokens)" -f $tokens.Count)
+      - name: Parse install.ps1 (PowerShell 7)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $tokens = $null
+          $errors = $null
+          $path = (Resolve-Path -LiteralPath './install.ps1').Path
+          [void][System.Management.Automation.Language.Parser]::ParseFile($path, [ref]$tokens, [ref]$errors)
+          if ($null -ne $errors -and $errors.Count -gt 0) {
+            foreach ($err in $errors) {
+              Write-Host ("{0}:{1}: {2}" -f $err.Extent.StartLineNumber, $err.Extent.StartColumnNumber, $err.Message)
+            }
+            Write-Host '::error::install.ps1 has PowerShell parse errors under PowerShell 7'
+            exit 1
+          }
+          Write-Host ("install.ps1 parsed without errors under PowerShell 7 ({0} tokens)" -f $tokens.Count)
+      - name: Run offline self-test (Windows PowerShell 5.1)
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Continue'
+          $output = & powershell -NoProfile -ExecutionPolicy Bypass -File .\install.ps1 -SelfTest 2>&1
+          $code = $LASTEXITCODE
+          $text = (@($output) | ForEach-Object { [string]$_ }) -join "`n"
+          Write-Host $text
+          if ($code -ne 0) {
+            Write-Host "::error::install.ps1 -SelfTest exited $code under Windows PowerShell 5.1"
+            exit $code
+          }
+          if ($text -notmatch 'install\.ps1 self-test: ok') {
+            Write-Host '::error::self-test exited 0 but did not print the success marker'
+            exit 1
+          }
+          Write-Host 'Self-test passed under Windows PowerShell 5.1.'
+      - name: Run offline self-test (PowerShell 7)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Continue'
+          $output = & pwsh -NoProfile -File ./install.ps1 -SelfTest 2>&1
+          $code = $LASTEXITCODE
+          $text = (@($output) | ForEach-Object { [string]$_ }) -join "`n"
+          Write-Host $text
+          if ($code -ne 0) {
+            Write-Host "::error::install.ps1 -SelfTest exited $code under PowerShell 7"
+            exit $code
+          }
+          if ($text -notmatch 'install\.ps1 self-test: ok') {
+            Write-Host '::error::self-test exited 0 but did not print the success marker'
+            exit 1
+          }
+          Write-Host 'Self-test passed under PowerShell 7.'
+
+  install-e2e:
+    if: github.event_name == 'workflow_dispatch'
+    needs: [self-test]
+    runs-on: windows-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    env:
+      RELEASE_VERSION: ${{ inputs.release_version || 'latest' }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: Resolve release tag
+        shell: powershell
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $ErrorActionPreference = 'Continue'
+          $tag = ([string]$env:RELEASE_VERSION).Trim()
+          if ([string]::IsNullOrWhiteSpace($tag) -or $tag -eq 'latest') {
+            $out = @(& gh release view --repo $env:GITHUB_REPOSITORY --json tagName -q .tagName 2>&1)
+            if ($LASTEXITCODE -ne 0) {
+              Write-Host ('::error::cannot resolve the latest release tag: ' + ((@($out) | ForEach-Object { [string]$_ }) -join ' '))
+              exit 1
+            }
+            $tag = ((@($out) | ForEach-Object { [string]$_ }) -join '').Trim()
+          }
+          if ($tag -notmatch '^v[0-9]+\.[0-9]+\.[0-9]+') {
+            Write-Host "::error::unexpected release tag: '$tag' (expected vX.Y.Z)"
+            exit 1
+          }
+          $assetOut = @(& gh release view $tag --repo $env:GITHUB_REPOSITORY --json assets -q '.assets[].name' 2>&1)
+          if ($LASTEXITCODE -ne 0) {
+            Write-Host "::error::release $tag was not found"
+            exit 1
+          }
+          $assetNames = @($assetOut | ForEach-Object { ([string]$_).Trim() } | Where-Object { $_ })
+          foreach ($required in @('pmpd-windows-x86_64', 'pmp-windows-x86_64.exe', 'pmp-admin-windows-x86_64.exe', 'SHA256SUMS')) {
+            if ($assetNames -notcontains $required) {
+              Write-Host "::error::release $tag is missing asset $required"
+              exit 1
+            }
+          }
+          Add-Content -Path $env:GITHUB_ENV -Value ('RELEASE_TAG=' + $tag) -Encoding ASCII
+          Write-Host "Release tag: $tag ($($assetNames.Count) assets)"
+      - name: Provision PostgreSQL
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Continue'
+
+          function Resolve-PgBin {
+            $candidates = @()
+            if (-not [string]::IsNullOrEmpty($env:PGBIN)) { $candidates += $env:PGBIN }
+            if (-not [string]::IsNullOrEmpty($env:PGROOT)) {
+              $candidates += (Join-Path $env:PGROOT 'bin')
+              $candidates += $env:PGROOT
+            }
+            $installed = Get-ChildItem -Path 'C:\Program Files\PostgreSQL' -Directory -ErrorAction SilentlyContinue | Sort-Object Name -Descending
+            foreach ($dir in @($installed)) {
+              $candidates += (Join-Path $dir.FullName 'bin')
+            }
+            foreach ($candidate in $candidates) {
+              if (Test-Path -LiteralPath (Join-Path $candidate 'psql.exe') -PathType Leaf) {
+                return $candidate.TrimEnd('\')
+              }
+            }
+            return $null
+          }
+
+          function Get-PgService {
+            $svc = Get-Service -ErrorAction SilentlyContinue | Where-Object { $_.Name -like 'postgresql*' } | Sort-Object Name | Select-Object -First 1
+            if ($null -ne $svc) { return $svc }
+            $svc = Get-Service -ErrorAction SilentlyContinue | Where-Object { $_.DisplayName -like '*PostgreSQL*' } | Sort-Object Name | Select-Object -First 1
+            return $svc
+          }
+
+          $pgBin = Resolve-PgBin
+          if ($null -eq $pgBin) {
+            Write-Host 'No bundled PostgreSQL found; installing postgresql via Chocolatey...'
+            & choco install postgresql --no-progress -y --params '/Password:root' 2>&1 | ForEach-Object { Write-Host $_ }
+            if ($LASTEXITCODE -ne 0) {
+              Write-Host "::error::choco install postgresql failed ($LASTEXITCODE)"
+              exit 1
+            }
+            $pgBin = Resolve-PgBin
+          }
+          if ($null -eq $pgBin) {
+            Write-Host '::error::psql.exe was not found; cannot provision PostgreSQL'
+            exit 1
+          }
+          $psql = Join-Path $pgBin 'psql.exe'
+          $pgIsReady = Join-Path $pgBin 'pg_isready.exe'
+          Write-Host "PostgreSQL binaries: $pgBin"
+
+          $svc = Get-PgService
+          if ($null -eq $svc) {
+            Write-Host '::error::no PostgreSQL service found on the runner'
+            Get-Service | ForEach-Object { Write-Host ("  service: " + $_.Name + " (" + $_.Status + ")") }
+            exit 1
+          }
+          Write-Host "PostgreSQL service: $($svc.Name) ($($svc.Status))"
+          try { Set-Service -Name $svc.Name -StartupType Manual -ErrorAction Stop } catch { Write-Host ("warning: could not change startup type: " + $_.Exception.Message) }
+          $svc = Get-Service -Name $svc.Name -ErrorAction SilentlyContinue
+          if ($null -ne $svc -and [string]$svc.Status -ne 'Running') {
+            try { Start-Service -Name $svc.Name -ErrorAction Stop } catch { Write-Host ("::error::failed to start PostgreSQL service: " + $_.Exception.Message); exit 1 }
+          }
+          $ready = $false
+          for ($i = 0; $i -lt 60; $i++) {
+            & $pgIsReady -h 127.0.0.1 -p 5432 -q *> $null
+            if ($LASTEXITCODE -eq 0) { $ready = $true; break }
+            Start-Sleep -Seconds 1
+          }
+          if (-not $ready) {
+            Write-Host '::error::PostgreSQL is not accepting connections on 127.0.0.1:5432'
+            Get-Service -Name $svc.Name | Format-List * | Out-String | Write-Host
+            exit 1
+          }
+
+          # Authenticate as the postgres superuser. The runner image documents
+          # password "root"; try that and common fallbacks, then loopback trust.
+          $connected = $false
+          foreach ($password in @('root', 'postgres', 'Password12!', '')) {
+            $env:PGPASSWORD = $password
+            $probe = @(& $psql -h 127.0.0.1 -p 5432 -U postgres -d postgres -tAc 'SELECT 1' 2>&1)
+            $probeCode = $LASTEXITCODE
+            $probeText = (@($probe) | ForEach-Object { [string]$_ }) -join "`n"
+            if ($probeCode -eq 0 -and $probeText.Trim() -eq '1') {
+              $connected = $true
+              Write-Host 'Connected to PostgreSQL as postgres (password authentication).'
+              break
+            }
+          }
+          if (-not $connected) {
+            Write-Host 'Password authentication failed; enabling loopback trust in pg_hba.conf for this ephemeral runner.'
+            $pgData = $env:PGDATA
+            if ([string]::IsNullOrEmpty($pgData) -or -not (Test-Path -LiteralPath (Join-Path $pgData 'pg_hba.conf') -PathType Leaf)) {
+              $qcText = (@(& sc.exe qc $svc.Name 2>&1) | ForEach-Object { [string]$_ }) -join "`n"
+              if ($qcText -match '-D\s+"([^"]+)"') { $pgData = $Matches[1] }
+              elseif ($qcText -match '-D\s+(\S+)') { $pgData = $Matches[1] }
+            }
+            if ([string]::IsNullOrEmpty($pgData) -or -not (Test-Path -LiteralPath (Join-Path $pgData 'pg_hba.conf') -PathType Leaf)) {
+              Write-Host '::error::cannot locate pg_hba.conf; pass the PostgreSQL superuser password or adjust the runner image'
+              exit 1
+            }
+            $hba = Join-Path $pgData 'pg_hba.conf'
+            Copy-Item -LiteralPath $hba -Destination ($hba + '.pmpci.bak') -Force
+            $existing = [System.IO.File]::ReadAllText($hba)
+            $trust = "# pmpci installer e2e: loopback trust`r`nhost all all 127.0.0.1/32 trust`r`nhost all all ::1/128 trust`r`n"
+            [System.IO.File]::WriteAllText($hba, ($trust + $existing), (New-Object System.Text.UTF8Encoding($false)))
+            try { Restart-Service -Name $svc.Name -Force -ErrorAction Stop } catch { Write-Host ("::error::failed to restart PostgreSQL: " + $_.Exception.Message); exit 1 }
+            $ready = $false
+            for ($i = 0; $i -lt 60; $i++) {
+              & $pgIsReady -h 127.0.0.1 -p 5432 -q *> $null
+              if ($LASTEXITCODE -eq 0) { $ready = $true; break }
+              Start-Sleep -Seconds 1
+            }
+            if (-not $ready) { Write-Host '::error::PostgreSQL did not come back after enabling trust auth'; exit 1 }
+            $env:PGPASSWORD = ''
+            $probe = @(& $psql -h 127.0.0.1 -p 5432 -U postgres -d postgres -tAc 'SELECT 1' 2>&1)
+            $probeText = (@($probe) | ForEach-Object { [string]$_ }) -join "`n"
+            if ($LASTEXITCODE -ne 0 -or $probeText.Trim() -ne '1') {
+              Write-Host ('::error::cannot connect to PostgreSQL after enabling trust auth: ' + $probeText)
+              exit 1
+            }
+            Write-Host 'Connected to PostgreSQL as postgres (loopback trust).'
+          }
+
+          # Create role pmpci / database pmp_ci (idempotent).
+          $roleQuery = @(& $psql -h 127.0.0.1 -p 5432 -U postgres -d postgres -v ON_ERROR_STOP=1 -tAc "SELECT 1 FROM pg_roles WHERE rolname = 'pmpci'" 2>&1)
+          if ($LASTEXITCODE -ne 0) {
+            Write-Host ('::error::role lookup failed: ' + ((@($roleQuery) | ForEach-Object { [string]$_ }) -join ' '))
+            exit 1
+          }
+          $roleSql = "CREATE ROLE pmpci LOGIN PASSWORD 'pmpci'"
+          if (((@($roleQuery) | ForEach-Object { [string]$_ }) -join '').Trim() -eq '1') {
+            $roleSql = "ALTER ROLE pmpci WITH LOGIN PASSWORD 'pmpci'"
+          }
+          $roleOut = @(& $psql -h 127.0.0.1 -p 5432 -U postgres -d postgres -v ON_ERROR_STOP=1 -c $roleSql 2>&1)
+          if ($LASTEXITCODE -ne 0) {
+            Write-Host ('::error::failed to create/update role pmpci: ' + ((@($roleOut) | ForEach-Object { [string]$_ }) -join ' '))
+            exit 1
+          }
+          $dbQuery = @(& $psql -h 127.0.0.1 -p 5432 -U postgres -d postgres -v ON_ERROR_STOP=1 -tAc "SELECT 1 FROM pg_database WHERE datname = 'pmp_ci'" 2>&1)
+          if ($LASTEXITCODE -ne 0) {
+            Write-Host ('::error::database lookup failed: ' + ((@($dbQuery) | ForEach-Object { [string]$_ }) -join ' '))
+            exit 1
+          }
+          if (((@($dbQuery) | ForEach-Object { [string]$_ }) -join '').Trim() -ne '1') {
+            $dbOut = @(& $psql -h 127.0.0.1 -p 5432 -U postgres -d postgres -v ON_ERROR_STOP=1 -c 'CREATE DATABASE pmp_ci OWNER pmpci' 2>&1)
+            if ($LASTEXITCODE -ne 0) {
+              Write-Host ('::error::failed to create database pmp_ci: ' + ((@($dbOut) | ForEach-Object { [string]$_ }) -join ' '))
+              exit 1
+            }
+          }
+          Write-Host 'PostgreSQL ready: postgres://pmpci:pmpci@127.0.0.1:5432/pmp_ci'
+      - name: Install release with install.ps1
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Continue'
+          $tag = [string]$env:RELEASE_TAG
+          $dbUrl = 'postgres://pmpci:pmpci@127.0.0.1:5432/pmp_ci'
+          Write-Host "Installing $tag with the default layout (C:\Program Files\pmpd, C:\ProgramData\pmpd, service pmpd)..."
+          $output = & powershell -NoProfile -ExecutionPolicy Bypass -File .\install.ps1 install -Version $tag -DbUrl $dbUrl -NonInteractive 2>&1
+          $code = $LASTEXITCODE
+          $text = (@($output) | ForEach-Object { [string]$_ }) -join "`n"
+          Write-Host $text
+          if ($code -ne 0) {
+            Write-Host "::error::install.ps1 install exited $code"
+            exit $code
+          }
+          Write-Host 'install.ps1 install completed.'
+      - name: Assert service, health, OpenUDS pipe and pmp status
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Continue'
+          $tag = [string]$env:RELEASE_TAG
+          $prefix = Join-Path $env:ProgramFiles 'pmpd'
+          $bin = Join-Path $prefix 'bin'
+          $dataDir = Join-Path $env:ProgramData 'pmpd'
+          $config = Join-Path $dataDir 'server_config.yml'
+          $script:failures = New-Object System.Collections.Generic.List[string]
+          function Check([bool]$Condition, [string]$Message) {
+            if ($Condition) { Write-Host ('ok: ' + $Message) }
+            else { Write-Host ('FAIL: ' + $Message); $script:failures.Add($Message) }
+          }
+
+          $expectedVersion = $tag.TrimStart('v')
+          $daemon = Join-Path $bin 'pmpd.exe'
+          $client = Join-Path $bin 'pmp.exe'
+          $admin = Join-Path $bin 'pmp-admin.exe'
+          Check (Test-Path -LiteralPath $daemon -PathType Leaf) "pmpd.exe installed at $daemon"
+          Check (Test-Path -LiteralPath $client -PathType Leaf) "pmp.exe installed at $client"
+          Check (Test-Path -LiteralPath $admin -PathType Leaf) "pmp-admin.exe installed at $admin"
+          $versionFile = Join-Path $bin 'VERSION'
+          $installedVersion = ''
+          if (Test-Path -LiteralPath $versionFile -PathType Leaf) { $installedVersion = ([System.IO.File]::ReadAllText($versionFile)).Trim() }
+          Check ($installedVersion -eq $expectedVersion) "VERSION marker is $expectedVersion (got '$installedVersion')"
+          Check (Test-Path -LiteralPath $config -PathType Leaf) "server_config.yml exists at $config"
+          $configText = ''
+          if (Test-Path -LiteralPath $config -PathType Leaf) { $configText = [System.IO.File]::ReadAllText($config) }
+          Check ($configText -match '(?m)^port: 12346\s*$') 'config has port: 12346'
+          Check ($configText -match '(?m)^http_port: 12347\s*$') 'config has http_port: 12347'
+          Check ($configText -match '(?m)^http_bind_address: "127\.0\.0\.1"\s*$') 'config has http_bind_address: 127.0.0.1'
+          Check ($configText -match '(?m)^database_url: "postgres://pmpci:pmpci@127\.0\.0\.1:5432/pmp_ci"\s*$') 'config has the requested database_url'
+          Check ($configText -match '(?m)^server_name: "Phira-mp\+"\s*$') 'config has server_name: Phira-mp+'
+          foreach ($sub in @('data', 'plugins', 'log', 'backups')) {
+            Check (Test-Path -LiteralPath (Join-Path $dataDir $sub) -PathType Container) "data directory contains $sub\"
+          }
+
+          $svc = Get-Service -Name 'pmpd' -ErrorAction SilentlyContinue
+          Check ($null -ne $svc) 'service pmpd is registered'
+          Check ($null -ne $svc -and [string]$svc.Status -eq 'Running') 'service pmpd is running'
+          $wmi = $null
+          try { $wmi = Get-CimInstance -ClassName Win32_Service -Filter "Name='pmpd'" -ErrorAction Stop } catch { $wmi = $null }
+          Check ($null -ne $wmi -and [string]$wmi.StartMode -eq 'Auto') 'service pmpd startup type is Automatic'
+          $expectedPath = '"' + $daemon + '" --service --config "' + $config + '" --work-dir "' + $dataDir + '"'
+          $actualPath = ''
+          if ($null -ne $wmi) { $actualPath = [string]$wmi.PathName }
+          Check ($actualPath -eq $expectedPath) "service command line is: $expectedPath (got '$actualPath')"
+
+          function Get-HealthBody([string]$Uri) {
+            try {
+              $resp = Invoke-WebRequest -UseBasicParsing -Uri $Uri -TimeoutSec 5 -ErrorAction Stop
+              $content = $resp.Content
+              if ($content -is [byte[]]) { $content = [System.Text.Encoding]::UTF8.GetString($content) }
+              return [string]$content
+            } catch { return $null }
+          }
+          $live = $null
+          $ready = $null
+          for ($i = 0; $i -lt 30; $i++) {
+            $live = Get-HealthBody 'http://127.0.0.1:12347/health/live'
+            $ready = Get-HealthBody 'http://127.0.0.1:12347/health/ready'
+            if ($null -ne $live -and $live.Trim() -eq 'live' -and $null -ne $ready -and $ready -match '"status"\s*:\s*"ready"') { break }
+            Start-Sleep -Seconds 2
+          }
+          Check ($null -ne $live -and $live.Trim() -eq 'live') "GET /health/live returns 'live' (got '$live')"
+          Check ($null -ne $ready -and $ready -match '"status"\s*:\s*"ready"') "GET /health/ready reports ready (got '$ready')"
+
+          $expectedSocket = '\\.\pipe\pmp-S-1-5-18-593347bdfcc9'
+          $machineSocket = [Environment]::GetEnvironmentVariable('PMP_SOCKET', [EnvironmentVariableTarget]::Machine)
+          Check ($machineSocket -eq $expectedSocket) "machine PMP_SOCKET is $expectedSocket (got '$machineSocket')"
+
+          # pmp.exe status must connect to the service pipe advertised by the
+          # machine PMP_SOCKET environment variable.
+          $env:PMP_SOCKET = [string]$machineSocket
+          $pmpOutput = ''
+          $pmpCode = 1
+          for ($i = 0; $i -lt 15; $i++) {
+            $pmpOutput = (@(& $client status 2>&1) | ForEach-Object { [string]$_ }) -join "`n"
+            $pmpCode = $LASTEXITCODE
+            if ($pmpCode -eq 0 -and $pmpOutput.Trim().Length -gt 0) { break }
+            Start-Sleep -Seconds 2
+          }
+          if ($pmpOutput.Trim().Length -gt 0) {
+            Write-Host '--- pmp.exe status ---'
+            Write-Host $pmpOutput
+            Write-Host '--- end pmp.exe status ---'
+          }
+          Check ($pmpCode -eq 0) "pmp.exe status exits 0 over the machine PMP_SOCKET pipe (exit $pmpCode)"
+          Check ($pmpOutput.Trim().Length -gt 0) 'pmp.exe status prints a status snapshot'
+
+          $userPath = [Environment]::GetEnvironmentVariable('Path', [EnvironmentVariableTarget]::User)
+          if ($null -eq $userPath) { $userPath = '' }
+          $binNorm = $bin.TrimEnd('\')
+          $hasPath = $false
+          foreach ($raw in ($userPath -split ';')) {
+            $entry = $raw.Trim()
+            if ($entry.Length -ge 2 -and $entry.StartsWith('"') -and $entry.EndsWith('"')) { $entry = $entry.Substring(1, $entry.Length - 2).Trim() }
+            if ($entry.EndsWith('\')) { $entry = $entry.TrimEnd('\') }
+            if ([string]::Equals($entry, $binNorm, [System.StringComparison]::OrdinalIgnoreCase)) { $hasPath = $true }
+          }
+          Check $hasPath "user PATH contains $bin"
+
+          $doctorOut = @(& powershell -NoProfile -ExecutionPolicy Bypass -File .\install.ps1 doctor -NonInteractive 2>&1)
+          $doctorCode = $LASTEXITCODE
+          $doctorText = (@($doctorOut) | ForEach-Object { [string]$_ }) -join "`n"
+          Write-Host '--- install.ps1 doctor ---'
+          Write-Host $doctorText
+          Write-Host '--- end install.ps1 doctor ---'
+          Check ($doctorCode -eq 0) "install.ps1 doctor exits 0 (exit $doctorCode)"
+          Check ($doctorText -match 'doctor: ok') 'doctor reports ok'
+          Check ($doctorText -match 'service: active \(pmpd\)') 'doctor reports the service active'
+          Check ($doctorText -match 'health: live\+ready ok') 'doctor reports live+ready'
+          Check ($doctorText -match 'database: reachable \(health/ready\)') 'doctor reports the database reachable'
+          Check ($doctorText -match 'machine PMP_SOCKET=set') 'doctor reports the machine PMP_SOCKET set'
+
+          if ($script:failures.Count -gt 0) {
+            Write-Host ("::error::" + $script:failures.Count + ' install assertion(s) failed')
+            exit 1
+          }
+          Write-Host 'All install assertions passed.'
+      - name: Uninstall and assert cleanup
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Continue'
+          $prefix = Join-Path $env:ProgramFiles 'pmpd'
+          $bin = Join-Path $prefix 'bin'
+          $dataDir = Join-Path $env:ProgramData 'pmpd'
+          $script:failures = New-Object System.Collections.Generic.List[string]
+          function Check([bool]$Condition, [string]$Message) {
+            if ($Condition) { Write-Host ('ok: ' + $Message) }
+            else { Write-Host ('FAIL: ' + $Message); $script:failures.Add($Message) }
+          }
+
+          $output = & powershell -NoProfile -ExecutionPolicy Bypass -File .\install.ps1 uninstall -Purge -Yes -NonInteractive 2>&1
+          $code = $LASTEXITCODE
+          $text = (@($output) | ForEach-Object { [string]$_ }) -join "`n"
+          Write-Host $text
+          if ($code -ne 0) {
+            Write-Host "::error::install.ps1 uninstall exited $code"
+            exit $code
+          }
+
+          $svcGone = $false
+          for ($i = 0; $i -lt 20; $i++) {
+            & sc.exe query pmpd *> $null
+            if ($LASTEXITCODE -eq 1060) { $svcGone = $true; break }
+            Start-Sleep -Milliseconds 500
+          }
+          Check $svcGone 'service pmpd is no longer registered'
+          Check (-not (Test-Path -LiteralPath (Join-Path $bin 'pmpd.exe'))) 'pmpd.exe removed'
+          Check (-not (Test-Path -LiteralPath (Join-Path $bin 'pmp.exe'))) 'pmp.exe removed'
+          Check (-not (Test-Path -LiteralPath (Join-Path $bin 'pmp-admin.exe'))) 'pmp-admin.exe removed'
+          Check (-not (Test-Path -LiteralPath (Join-Path $bin 'VERSION'))) 'VERSION removed'
+          Check (-not (Test-Path -LiteralPath $dataDir)) "data dir $dataDir purged"
+          $socketNow = [Environment]::GetEnvironmentVariable('PMP_SOCKET', [EnvironmentVariableTarget]::Machine)
+          Check ([string]::IsNullOrEmpty($socketNow)) "machine PMP_SOCKET removed (got '$socketNow')"
+
+          $userPath = [Environment]::GetEnvironmentVariable('Path', [EnvironmentVariableTarget]::User)
+          if ($null -eq $userPath) { $userPath = '' }
+          $binNorm = $bin.TrimEnd('\')
+          $hasPath = $false
+          foreach ($raw in ($userPath -split ';')) {
+            $entry = $raw.Trim()
+            if ($entry.Length -ge 2 -and $entry.StartsWith('"') -and $entry.EndsWith('"')) { $entry = $entry.Substring(1, $entry.Length - 2).Trim() }
+            if ($entry.EndsWith('\')) { $entry = $entry.TrimEnd('\') }
+            if ([string]::Equals($entry, $binNorm, [System.StringComparison]::OrdinalIgnoreCase)) { $hasPath = $true }
+          }
+          Check (-not $hasPath) "user PATH no longer contains $bin"
+
+          if ($script:failures.Count -gt 0) {
+            Write-Host ("::error::" + $script:failures.Count + ' uninstall assertion(s) failed')
+            exit 1
+          }
+          Write-Host 'All uninstall assertions passed.'
+      - name: Collect diagnostics on failure
+        if: failure()
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Continue'
+          Write-Host '=== Windows Installer diagnostics ==='
+          $dataDir = Join-Path $env:ProgramData 'pmpd'
+          try { Get-Service -Name 'pmpd' -ErrorAction SilentlyContinue | Format-List Name, Status, DisplayName | Out-String | Write-Host } catch { }
+          try { & sc.exe query pmpd 2>&1 | ForEach-Object { Write-Host $_ } } catch { }
+          try { & sc.exe qc pmpd 2>&1 | ForEach-Object { Write-Host $_ } } catch { }
+          try { Write-Host ('PMP_SOCKET(machine)=' + [Environment]::GetEnvironmentVariable('PMP_SOCKET', [EnvironmentVariableTarget]::Machine)) } catch { }
+          try { Write-Host ('PMP_SOCKET(process)=' + [string]$env:PMP_SOCKET) } catch { }
+          try { Write-Host ('pmp pipes: ' + (@([System.IO.Directory]::GetFiles('\\.\pipe\') | Where-Object { $_ -like '*pmp-*' }) -join ', ')) } catch { Write-Host ('pipe listing failed: ' + $_.Exception.Message) }
+          try {
+            Write-Host '--- installer config (database_url redacted) ---'
+            $cfg = Join-Path $dataDir 'server_config.yml'
+            if (Test-Path -LiteralPath $cfg -PathType Leaf) {
+              Get-Content -LiteralPath $cfg -ErrorAction SilentlyContinue | ForEach-Object { Write-Host ($_ -replace '(?i)(database_url:\s*").*(")', '$1<redacted>$2') }
+            } else { Write-Host 'no config file' }
+          } catch { }
+          try {
+            $logDir = Join-Path $dataDir 'log'
+            if (Test-Path -LiteralPath $logDir -PathType Container) {
+              $files = @(Get-ChildItem -LiteralPath $logDir -File -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | Select-Object -First 3)
+              foreach ($file in $files) {
+                Write-Host ('--- log tail: ' + $file.FullName + ' ---')
+                try { Get-Content -LiteralPath $file.FullName -Tail 80 -ErrorAction SilentlyContinue | ForEach-Object { Write-Host $_ } } catch { }
+              }
+            } else { Write-Host ('no log dir at ' + $logDir) }
+          } catch { }
+          try { Get-Service -ErrorAction SilentlyContinue | Where-Object { $_.Name -like 'postgresql*' } | Format-List Name, Status | Out-String | Write-Host } catch { }
