@@ -107,7 +107,7 @@ cp target/wasm32-unknown-unknown/release/my_plugin.component.wasm \
    /path/to/phira-mp-plus/plugins/my-plugin.wasm
 ```
 
-启动服务器后插件自动加载。控制台执行 `plugin list` 确认。
+启动服务器后插件自动加载。用 `pmp exec "plugin list"`（或 `pmp attach --write` 后输入 `plugin list`）确认。
 
 ---
 
@@ -289,7 +289,7 @@ ABI：`abi-wit-v3`。插件使用 WIT 接口与宿主通信。定义文件：`wi
 
 PMP 插件状态机：`加载 → 验证 → 启用 → 运行 → 禁用 → 移除`
 
-**加载**：启动时扫描 `plugins_dir/*.wasm`，CLI 命令 `plugin reload` 手动重载。
+**加载**：启动时扫描 `plugins_dir/*.wasm`，`pmp exec "plugin reload"`（或 attach 后输入 `plugin reload`）手动重载。
 
 **资源限制**：
 
@@ -348,7 +348,9 @@ wasm_runtime:
 let config = self.api_call("config.get".into(), vec![json!("my_key")]);
 ```
 
-### 插件管理 CLI
+### 插件管理命令
+
+经 `pmp exec "<命令>"`（或 `pmp attach --write` 的控制台输入）执行，例如 `pmp exec "plugin list"`：
 
 ```bash
 plugin list                    # 列出所有插件

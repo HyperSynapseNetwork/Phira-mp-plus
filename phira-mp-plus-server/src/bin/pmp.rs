@@ -23,19 +23,26 @@ struct Args {
     /// same-user mode).
     #[arg(long, env = "PMP_OPENUDS_TOKEN", hide_env_values = true)]
     token: Option<String>,
-    /// Line-oriented mode instead of the interactive TUI.
+    /// Line-oriented mode instead of the interactive TUI (automatic when
+    /// stdout is not a terminal).
     #[arg(long)]
     plain: bool,
-    /// Read-only viewer: refuse interactive command input.
+    /// Read-only viewer (the default): refuse interactive command input.
     #[arg(long)]
     readonly: bool,
+    /// Allow interactive console commands in attach / plain mode.
+    ///
+    /// `pmp exec` always runs its explicit command regardless of this flag.
+    #[arg(long)]
+    write: bool,
     #[command(subcommand)]
     command: Option<ClientCommand>,
 }
 
 #[derive(Subcommand, Debug, Clone)]
 enum ClientCommand {
-    /// Attach to the daemon (interactive TUI; line mode with --plain).
+    /// Attach to the daemon (interactive TUI on a terminal; line mode with
+    /// --plain or when stdout is not a terminal).
     Attach,
     /// Print the host capability catalog of this client build.
     Capabilities {
@@ -82,22 +89,11 @@ async fn main() -> anyhow::Result<()> {
 #[cfg(unix)]
 mod unix {
     use super::*;
-    use phira_mp_plus_server::ui_client::{resolve_socket_path, OpenUdsClient};
+    use phira_mp_plus_server::ui_client::tui::{self, TuiOptions};
+    use phira_mp_plus_server::ui_client::{resolve_socket_path, OpenUdsClient, ATTACH_EVENTS};
     use serde_json::Value;
     use tokio::io::{AsyncBufReadExt, BufReader};
     use tokio::sync::mpsc;
-
-    /// Event types exposed by the OpenUDS event dispatcher.
-    const ATTACH_EVENTS: &[&str] = &[
-        "user.online",
-        "user.offline",
-        "room.created",
-        "room.joined",
-        "room.left",
-        "room.updated",
-        "round.started",
-        "round.completed",
-    ];
 
     pub async fn run(args: Args) -> anyhow::Result<()> {
         if let Some(ClientCommand::Capabilities { json }) = &args.command {
@@ -106,7 +102,12 @@ mod unix {
         }
         let path = resolve_socket_path(args.socket.clone());
         let mut client = OpenUdsClient::connect(&path, args.token.as_deref()).await?;
-        match args.command.clone().unwrap_or(ClientCommand::Attach) {
+        let command = args.command.clone().unwrap_or(ClientCommand::Attach);
+        if matches!(command, ClientCommand::Attach) && tui::should_use_tui(args.plain) {
+            let write = args.write && !args.readonly;
+            return tui::run(client, TuiOptions { write }).await;
+        }
+        match command {
             ClientCommand::Attach => attach(&mut client, &args).await?,
             ClientCommand::Capabilities { .. } => {}
             ClientCommand::Status => print_status(&mut client).await?,
@@ -200,7 +201,8 @@ mod unix {
         let Some(entries) = history.get("entries").and_then(Value::as_array) else {
             return;
         };
-        for entry in entries {
+        // `logs.history` returns newest-first; print chronological order.
+        for entry in entries.iter().rev() {
             if let Some(line) = entry.get("line").and_then(Value::as_str) {
                 if level_matches(line, level) {
                     println!("{line}");
@@ -295,11 +297,20 @@ mod unix {
     }
 
     async fn attach(client: &mut OpenUdsClient, args: &Args) -> anyhow::Result<()> {
+        let write = args.write && !args.readonly;
         print_status(client).await?;
         println!("--- recent log lines ---");
         let history = client.logs_history(20).await?;
         print_history(&history, None);
-        println!("--- attached (type a console command; `detach` or Ctrl-D to leave) ---");
+        if write {
+            println!(
+                "--- attached (write mode: type a console command; `detach` or Ctrl-D to leave) ---"
+            );
+        } else {
+            println!(
+                "--- attached (read-only viewer; restart with --write to run commands; `detach` or Ctrl-D to leave) ---"
+            );
+        }
         client.subscribe_logs().await?;
         client.subscribe_events(ATTACH_EVENTS).await?;
 
@@ -321,8 +332,8 @@ mod unix {
                     if matches!(text, "detach" | ":detach" | "exit" | "quit") {
                         break;
                     }
-                    if args.readonly {
-                        println!("read-only view: command ignored");
+                    if !write {
+                        println!("read-only view: restart `pmp attach --write` to run commands");
                         continue;
                     }
                     match client.exec(text).await {
