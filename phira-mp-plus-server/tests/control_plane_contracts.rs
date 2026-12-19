@@ -80,6 +80,27 @@ fn cargo_defines_the_daemon_and_client_binaries() {
 }
 
 #[test]
+fn openuds_server_and_streams_are_not_unix_only() {
+    let src = server_src();
+    let init = std::fs::read_to_string(src.join("server/init.rs")).expect("read server/init.rs");
+    assert!(
+        init.contains("crate::openuds::server::start"),
+        "the server must start the OpenUDS control listener"
+    );
+    assert!(
+        !init.contains("#[cfg(unix)]\n        if state.config.openuds.enabled"),
+        "the OpenUDS control server must start on Windows too"
+    );
+    let telemetry =
+        std::fs::read_to_string(src.join("session_telemetry.rs")).expect("read telemetry");
+    assert!(
+        !telemetry
+            .contains("#[cfg(unix)]\n    if let Some(mgr) = crate::openuds::get_stream_manager()"),
+        "OpenUDS touches/judges stream delivery must not be Unix-only"
+    );
+}
+
+#[test]
 fn openuds_defaults_to_enabled() {
     let config = std::fs::read_to_string(server_src().join("server/config.rs")).expect("config");
     assert!(

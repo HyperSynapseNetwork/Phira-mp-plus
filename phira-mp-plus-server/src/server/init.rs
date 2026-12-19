@@ -518,8 +518,8 @@ impl PlusServer {
             });
         }
 
-        // OpenUDS: start Unix Domain Socket API server if enabled (Unix only)
-        #[cfg(unix)]
+        // OpenUDS: start the local control server if enabled. The transport is
+        // platform-selected (Unix domain socket or Windows named pipe).
         if state.config.openuds.enabled {
             let uds_state = Arc::clone(&state);
             let uds_config = state.config.openuds.clone();
