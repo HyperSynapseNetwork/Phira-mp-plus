@@ -1943,7 +1943,7 @@ impl PluginManager {
         // be in the live registry.
         let stable_id = id.to_owned();
         let plugins_dir = self.plugins_dir.clone();
-        let plugins_path = std::path::PathBuf::from(&plugins_dir);
+        let plugins_path = std::path::PathBuf::from(plugins_dir.as_str());
         let plugin_path = std::path::Path::new(&plugins_dir).join(format!("{stable_id}.wasm"));
         let sidecar = plugin_path.with_extension("capabilities.json");
         let manifest = plugin_store::active_manifest_path(&plugins_path, &stable_id);

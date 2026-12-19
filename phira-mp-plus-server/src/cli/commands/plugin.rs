@@ -109,7 +109,7 @@ impl CliHandler {
         let sub = args.first().copied().unwrap_or("");
         match sub {
             "list" => self.list_plugins().await,
-            "" | "help" => self.print_plugin_usage().await,
+            "" | "help" => self.print_plugin_usage(),
             "enable" => {
                 if args.len() < 2 {
                     self.print_usage("plugin enable <插件名>");
@@ -158,7 +158,7 @@ impl CliHandler {
                         .plugin_manager
                         .approve_plugin_update(args[1])
                         .await;
-                    self.print_update_result(result).await;
+                    self.print_update_result(result);
                 }
             }
             "reject" => {
@@ -190,7 +190,7 @@ impl CliHandler {
                             manifest,
                         )
                         .await;
-                    self.print_update_result(result).await;
+                    self.print_update_result(result);
                 }
                 Err(error) => {
                     self.out(format!("  {} {}", c::red("✗"), error));
@@ -244,7 +244,7 @@ impl CliHandler {
         ));
     }
 
-    async fn print_plugin_usage(&self) {
+    fn print_plugin_usage(&self) {
         self.out(format!("  {} 插件管理命令", c::green("◆")));
         let lines = [
             ("plugin list", "列出已加载插件、待审批更新与状态"),
@@ -273,7 +273,7 @@ impl CliHandler {
         }
     }
 
-    async fn print_update_result(&self, result: Result<crate::plugin::UpdateOutcome, String>) {
+    fn print_update_result(&self, result: Result<crate::plugin::UpdateOutcome, String>) {
         match result {
             Ok(outcome @ crate::plugin::UpdateOutcome::Applied { .. }) => {
                 self.out(format!(
