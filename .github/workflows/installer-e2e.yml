@@ -1,21 +1,18 @@
 name: Installer E2E
 
 # End-to-end coverage for the real installer against real Release assets:
-# check out this branch's install.sh, download the selected tag's binaries
-# (server + pmp-admin + SHA256SUMS), install them on a real systemd host, start
-# the generated unit, probe /health/live + /health/ready, run doctor and
-# uninstall. Also covers --user installs. Installing published assets keeps
-# this fast and catches broken asset names/checksums, not just unit rendering.
-# The unit-file regression that broke system installs (quoted WorkingDirectory)
-# is only visible when systemd actually parses and starts the unit.
+# check out the selected branch's install.sh, download the selected tag's
+# binaries (pmpd + pmp + pmp-admin + SHA256SUMS), install them on a real
+# systemd host, start the generated unit, probe /health/live + /health/ready,
+# run doctor and uninstall. Also covers --user installs. Installing published
+# assets keeps this fast and catches broken asset names/checksums, not just
+# unit rendering.
+#
+# Runs after a release is published (manual dispatch with release_version, or
+# the weekly drift check); it is not a pull-request gate because the asset
+# names of an unreleased rename do not exist yet.
 
 on:
-  pull_request:
-    branches: [main]
-    paths:
-      - install.sh
-      - docs/deployment.md
-      - .github/workflows/installer-e2e.yml
   workflow_dispatch:
     inputs:
       release_version:
