@@ -234,8 +234,8 @@ mod tests {
         assert!(!authorize_peer(current_uid(), current_uid() + 1));
     }
 
-    #[test]
-    fn socket_is_0600_and_its_directory_is_0700() {
+    #[tokio::test]
+    async fn socket_is_0600_and_its_directory_is_0700() {
         // The directory does not exist yet: binding must create it private.
         let dir = std::env::temp_dir().join(format!("pmp-control-perms-{}", uuid::Uuid::new_v4()));
         let socket_path = dir.join("control.sock");
@@ -259,8 +259,8 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    #[test]
-    fn stale_socket_owned_by_us_is_replaced() {
+    #[tokio::test]
+    async fn stale_socket_owned_by_us_is_replaced() {
         let dir = private_test_dir("stale");
         let socket_path = dir.join("control.sock");
         {
