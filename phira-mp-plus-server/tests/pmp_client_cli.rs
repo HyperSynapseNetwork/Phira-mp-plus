@@ -1,111 +1,151 @@
 //! Process-level contracts for the `pmp` client against a stub OpenUDS daemon.
 //!
-//! These tests run the real `pmp` binary with piped stdio, so stdout is not a
-//! terminal: `attach` must fall back to line mode automatically, replay the
-//! snapshot + daemon log ring, publish live log frames, and keep the default
-//! read-only viewer from executing commands.
+//! Runs the real `pmp` binary with piped stdio, so stdout is not a terminal:
+//! `attach` must fall back to line mode automatically, replay the snapshot +
+//! daemon log ring, publish live log frames, and keep the default read-only
+//! viewer from executing commands. The stub binds the platform control
+//! endpoint (Unix domain socket or Windows named pipe), so the same tests
+//! exercise both transports.
 
-#![cfg(unix)]
+#![cfg(any(unix, windows))]
 
+use phira_mp_plus_server::openuds::protocol;
+use phira_mp_plus_server::openuds::socket::{self, ServerStream};
 use serde_json::{json, Value};
-use std::io::{Read, Write};
-use std::os::unix::net::{UnixListener, UnixStream};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
-use std::thread;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 const TIMEOUT: Duration = Duration::from_secs(20);
 
+static UNIQUE: AtomicU64 = AtomicU64::new(0);
+
+fn unique() -> String {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| duration.as_nanos())
+        .unwrap_or(0);
+    let counter = UNIQUE.fetch_add(1, Ordering::Relaxed);
+    format!("{nanos}-{counter}")
+}
+
+/// Per-platform control endpoint for a stub daemon.
+fn test_endpoint(tag: &str) -> (PathBuf, Option<PathBuf>) {
+    let id = unique();
+    let pid = std::process::id();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("pmp-cli-test-{tag}-{pid}-{id}"));
+        std::fs::create_dir_all(&dir).expect("create test dir");
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700))
+            .expect("chmod test dir");
+        (dir.join("pmp.sock"), Some(dir))
+    }
+    #[cfg(windows)]
+    {
+        (
+            PathBuf::from(format!(r"\\.\pipe\pmp-cli-test-{tag}-{pid}-{id}")),
+            None,
+        )
+    }
+}
+
 struct StubServer {
-    socket: PathBuf,
-    dir: PathBuf,
-    stop: Arc<AtomicBool>,
+    endpoint: PathBuf,
+    cleanup: Option<PathBuf>,
+    /// Kept alive for the duration of the stub so its accept loop keeps running.
+    _runtime: tokio::runtime::Runtime,
 }
 
 impl StubServer {
     fn start() -> Self {
-        let dir =
-            std::env::temp_dir().join(format!("pmp-cli-test-{}-{}", std::process::id(), unique()));
-        std::fs::create_dir_all(&dir).expect("create test dir");
-        let socket = dir.join("pmp.sock");
-        let listener = UnixListener::bind(&socket).expect("bind stub socket");
-        listener
-            .set_nonblocking(true)
-            .expect("nonblocking listener");
-        let stop = Arc::new(AtomicBool::new(false));
-        let stop_thread = Arc::clone(&stop);
-        thread::spawn(move || {
-            while !stop_thread.load(Ordering::SeqCst) {
-                match listener.accept() {
-                    Ok((stream, _)) => {
-                        stream.set_nonblocking(false).expect("blocking stream");
-                        thread::spawn(move || handle_connection(stream));
+        let (endpoint, cleanup) = test_endpoint("srv");
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .expect("stub runtime");
+        let bind_endpoint = endpoint.clone();
+        let (ready_tx, ready_rx) = std::sync::mpsc::channel::<Result<(), String>>();
+        runtime.spawn(async move {
+            match socket::bind(&bind_endpoint) {
+                Ok(listener) => {
+                    let _ = ready_tx.send(Ok(()));
+                    loop {
+                        match listener.accept().await {
+                            Ok(connection) => {
+                                tokio::spawn(handle_connection(connection.stream));
+                            }
+                            Err(error) => {
+                                eprintln!("stub accept error: {error}");
+                                tokio::time::sleep(Duration::from_millis(20)).await;
+                            }
+                        }
                     }
-                    Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
-                        thread::sleep(Duration::from_millis(5));
-                    }
-                    Err(_) => break,
+                }
+                Err(error) => {
+                    let _ = ready_tx.send(Err(error.to_string()));
                 }
             }
         });
-        Self { socket, dir, stop }
+        ready_rx
+            .recv_timeout(Duration::from_secs(10))
+            .expect("stub bind signal")
+            .expect("bind stub control endpoint");
+        Self {
+            endpoint,
+            cleanup,
+            _runtime: runtime,
+        }
     }
 
-    fn socket(&self) -> &Path {
-        &self.socket
+    fn endpoint(&self) -> &Path {
+        &self.endpoint
     }
 }
 
 impl Drop for StubServer {
     fn drop(&mut self) {
-        self.stop.store(true, Ordering::SeqCst);
-        let _ = std::fs::remove_dir_all(&self.dir);
+        if let Some(dir) = self.cleanup.take() {
+            let _ = std::fs::remove_dir_all(dir);
+        }
     }
 }
 
-fn unique() -> u128 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|duration| duration.as_nanos())
-        .unwrap_or(0)
+async fn write_json(stream: &mut ServerStream, value: &Value) {
+    let _ = protocol::write_frame_async(stream, value).await;
 }
 
-fn write_frame(stream: &mut UnixStream, value: &Value) -> std::io::Result<()> {
-    let bytes = serde_json::to_vec(value).expect("encode frame");
-    stream.write_all(&(bytes.len() as u32).to_le_bytes())?;
-    stream.write_all(&bytes)?;
-    stream.flush()
-}
-
-fn read_frame(stream: &mut UnixStream) -> std::io::Result<Value> {
-    let mut len = [0u8; 4];
-    stream.read_exact(&mut len)?;
-    let mut buf = vec![0u8; u32::from_le_bytes(len) as usize];
-    stream.read_exact(&mut buf)?;
-    serde_json::from_slice(&buf).map_err(std::io::Error::other)
-}
-
-fn handle_connection(mut stream: UnixStream) {
-    while let Ok(frame) = read_frame(&mut stream) {
+async fn handle_connection(mut stream: ServerStream) {
+    loop {
+        let frame = match protocol::read_frame_async(&mut stream).await {
+            Ok(frame) => frame,
+            Err(error) => {
+                eprintln!("stub read error: {error}");
+                break;
+            }
+        };
         match frame.get("type").and_then(Value::as_str) {
             Some("authenticate") => {
-                let _ = write_frame(
+                write_json(
                     &mut stream,
                     &json!({"type": "authenticated", "session_id": "test"}),
-                );
+                )
+                .await;
             }
             Some("subscribe") => {
-                let _ = write_frame(&mut stream, &json!({"type": "subscribed"}));
+                write_json(&mut stream, &json!({"type": "subscribed"})).await;
             }
             Some("subscribe_stream") => {
-                let _ = write_frame(
+                write_json(
                     &mut stream,
                     &json!({"type": "stream_subscribed", "stream": "logs"}),
-                );
-                let _ = write_frame(
+                )
+                .await;
+                write_json(
                     &mut stream,
                     &json!({
                         "type": "stream",
@@ -113,7 +153,8 @@ fn handle_connection(mut stream: UnixStream) {
                         "user_id": 0,
                         "frames": {"seq": 99, "line": "INFO stub live line"},
                     }),
-                );
+                )
+                .await;
             }
             Some("command") => {
                 let id = frame.get("id").cloned().unwrap_or(Value::Null);
@@ -163,7 +204,7 @@ fn handle_connection(mut stream: UnixStream) {
                         Err(("UNKNOWN".to_string(), format!("unknown command: {other}"))),
                     ),
                 };
-                let _ = write_frame(&mut stream, &reply);
+                write_json(&mut stream, &reply).await;
             }
             _ => {}
         }
@@ -199,15 +240,17 @@ fn wait_with_timeout(mut child: Child, stdin_text: &str) -> std::process::Output
                     String::from_utf8_lossy(&output.stderr)
                 );
             }
-            None => thread::sleep(Duration::from_millis(20)),
+            None => std::thread::sleep(Duration::from_millis(20)),
         }
     }
 }
 
-fn run_pmp(server: &StubServer, args: &[&str], stdin_text: &str) -> std::process::Output {
-    let child = Command::new(env!("CARGO_BIN_EXE_pmp"))
-        .arg("--socket")
-        .arg(server.socket())
+fn run_pmp(server: Option<&StubServer>, args: &[&str], stdin_text: &str) -> std::process::Output {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_pmp"));
+    if let Some(server) = server {
+        command.arg("--socket").arg(server.endpoint());
+    }
+    let child = command
         .args(args)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -224,7 +267,7 @@ fn text(output: &[u8]) -> String {
 #[test]
 fn plain_attach_replays_snapshot_logs_and_runs_commands_with_write() {
     let server = StubServer::start();
-    let output = run_pmp(&server, &["--plain", "--write"], "help\ndetach\n");
+    let output = run_pmp(Some(&server), &["--plain", "--write"], "help\ndetach\n");
     let stdout = text(&output.stdout);
     assert!(
         output.status.success(),
@@ -260,7 +303,7 @@ fn plain_attach_replays_snapshot_logs_and_runs_commands_with_write() {
 #[test]
 fn attach_defaults_to_read_only_and_rejects_commands() {
     let server = StubServer::start();
-    let output = run_pmp(&server, &["--plain"], "help\ndetach\n");
+    let output = run_pmp(Some(&server), &["--plain"], "help\ndetach\n");
     let stdout = text(&output.stdout);
     assert!(
         output.status.success(),
@@ -290,7 +333,7 @@ fn non_tty_attach_falls_back_to_line_mode() {
     let server = StubServer::start();
     // No --plain: piped stdout is not a terminal, so attach must degrade to
     // line mode instead of trying to drive the TUI.
-    let output = run_pmp(&server, &[], "detach\n");
+    let output = run_pmp(Some(&server), &[], "detach\n");
     let stdout = text(&output.stdout);
     assert!(
         output.status.success(),
@@ -311,7 +354,7 @@ fn non_tty_attach_falls_back_to_line_mode() {
 fn status_events_and_exec_work_over_openuds() {
     let server = StubServer::start();
 
-    let status = run_pmp(&server, &["status"], "");
+    let status = run_pmp(Some(&server), &["status"], "");
     let stdout = text(&status.stdout);
     assert!(status.status.success());
     assert!(
@@ -321,7 +364,7 @@ fn status_events_and_exec_work_over_openuds() {
     assert!(stdout.contains("room 1  state=playing  players=2  chart=Chart"));
     assert!(stdout.contains("user 1  name=a"));
 
-    let events = run_pmp(&server, &["events", "--limit", "5"], "");
+    let events = run_pmp(Some(&server), &["events", "--limit", "5"], "");
     let stdout = text(&events.stdout);
     assert!(events.status.success());
     let first = stdout.find("INFO first line").expect("first history line");
@@ -330,7 +373,7 @@ fn status_events_and_exec_work_over_openuds() {
         .expect("second history line");
     assert!(first < second, "events not chronological:\n{stdout}");
 
-    let exec = run_pmp(&server, &["exec", "help"], "");
+    let exec = run_pmp(Some(&server), &["exec", "help"], "");
     assert!(exec.status.success());
     assert!(text(&exec.stdout).contains("ran: help"));
 }
@@ -359,17 +402,11 @@ fn capabilities_are_available_without_a_daemon_and_expose_no_ui_interface() {
 }
 
 #[test]
-fn missing_socket_reports_a_clear_connection_error() {
-    let dir = std::env::temp_dir().join(format!(
-        "pmp-cli-missing-{}-{}",
-        std::process::id(),
-        unique()
-    ));
-    std::fs::create_dir_all(&dir).expect("create test dir");
-    let socket = dir.join("absent.sock");
+fn missing_endpoint_reports_a_clear_connection_error() {
+    let (endpoint, cleanup) = test_endpoint("missing");
     let child = Command::new(env!("CARGO_BIN_EXE_pmp"))
         .arg("--socket")
-        .arg(&socket)
+        .arg(&endpoint)
         .arg("status")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -377,11 +414,13 @@ fn missing_socket_reports_a_clear_connection_error() {
         .spawn()
         .expect("spawn pmp");
     let output = wait_with_timeout(child, "");
-    let _ = std::fs::remove_dir_all(&dir);
+    if let Some(dir) = cleanup {
+        let _ = std::fs::remove_dir_all(dir);
+    }
     assert!(!output.status.success(), "status unexpectedly succeeded");
     let stderr = text(&output.stderr);
     assert!(
-        stderr.contains("cannot connect to OpenUDS socket"),
+        stderr.contains("cannot connect to OpenUDS control endpoint"),
         "connection error missing:\n{stderr}"
     );
 }

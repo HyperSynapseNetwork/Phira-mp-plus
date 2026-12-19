@@ -207,10 +207,10 @@ impl Session {
 /// client as a `RESPONSE_TOO_LARGE` error carrying the original request id.
 /// Dropping it silently would leave the client waiting for a response that can
 /// never arrive.
-pub async fn session_writer(
-    mut write_half: tokio::net::unix::OwnedWriteHalf,
-    mut rx: mpsc::Receiver<Value>,
-) {
+pub async fn session_writer<W>(mut write_half: W, mut rx: mpsc::Receiver<Value>)
+where
+    W: tokio::io::AsyncWrite + Unpin,
+{
     while let Some(value) = rx.recv().await {
         let Some(buf) = encode_outbound_frame(&value) else {
             continue;
@@ -260,9 +260,12 @@ fn encode_outbound_frame(value: &Value) -> Option<Vec<u8>> {
 
 #[cfg(test)]
 mod tests {
-    use super::{encode_outbound_frame, session_writer, Session};
+    #[cfg(unix)]
+    use super::session_writer;
+    use super::{encode_outbound_frame, Session};
     use crate::openuds::protocol;
     use serde_json::Value;
+    #[cfg(unix)]
     use tokio::sync::mpsc;
 
     #[test]
@@ -293,6 +296,7 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn oversized_response_reports_error_with_original_id() {
         use tokio::io::AsyncReadExt;

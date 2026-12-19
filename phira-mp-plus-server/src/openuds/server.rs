@@ -1,9 +1,12 @@
-//! UDS listener and connection management for OpenUDS.
+//! Local control listener and connection management for OpenUDS.
 //!
-//! - Listens on a Unix Domain Socket path
-//! - Accepts connections, spawns per-connection session tasks
-//! - Manages connected session registry
-//! - Cleans up the socket file on shutdown
+//! - Listens on the platform local endpoint (Unix domain socket or Windows
+//!   named pipe) through [`crate::openuds::socket`]
+//! - Accepts connections, enforces the local peer boundary, spawns
+//!   per-connection session tasks
+//! - Manages the connected session registry
+//! - Cleans up the socket file on shutdown (Unix; named pipes disappear when
+//!   their handles close)
 
 use crate::openuds::auth::{build_auth_error_response, build_authenticated_response};
 use crate::openuds::protocol;
@@ -27,15 +30,15 @@ pub async fn start(state: Arc<PlusServerState>, config: &OpenUdsConfig) {
     let use_token_mode = !config.auth_token.is_empty();
     let auth_token = config.auth_token.clone();
 
-    // Bind through the private-socket helper: the parent directory must be
-    // 0700, the socket is created at a temporary path with mode 0600 and then
-    // atomically renamed into place, so the control socket is never reachable
-    // by another user, even transiently.
-    let listener = match crate::openuds::socket::bind_private_listener(&socket_path) {
+    // Bind through the transport helper: on Unix the parent directory must be
+    // 0700 and the socket is published atomically with mode 0600; on Windows a
+    // byte-mode named pipe is created with the default same-user/Administrators
+    // ACL and PIPE_REJECT_REMOTE_CLIENTS.
+    let listener = match crate::openuds::socket::bind(&socket_path) {
         Ok(listener) => listener,
         Err(e) => {
             tracing::error!(
-                "OpenUDS: failed to bind control socket {}: {e}",
+                "OpenUDS: failed to bind control endpoint {}: {e}",
                 socket_path.display()
             );
             return;
@@ -94,7 +97,8 @@ pub async fn start(state: Arc<PlusServerState>, config: &OpenUdsConfig) {
                 let session_count = sessions.read().await.len();
                 if session_count >= max_connections {
                     match listener.accept().await {
-                        Ok((mut stream, _)) => {
+                        Ok(connection) => {
+                            let mut stream = connection.stream;
                             let reject = build_auth_error_response("max connections reached");
                             let _ = protocol::write_frame_async(&mut stream, &reject).await;
                         }
@@ -108,27 +112,13 @@ pub async fn start(state: Arc<PlusServerState>, config: &OpenUdsConfig) {
             }
 
             match listener.accept().await {
-                Ok((stream, _addr)) => {
-                    // Local trust boundary: only the same uid may use the
-                    // control socket, regardless of token/direct mode.
-                    let peer_uid = match crate::openuds::socket::peer_uid(&stream).await {
-                        Ok(uid) => uid,
-                        Err(e) => {
-                            tracing::warn!("OpenUDS: cannot read peer credentials: {e}");
-                            continue;
-                        }
-                    };
-                    if !crate::openuds::socket::authorize_peer(
-                        peer_uid,
-                        crate::openuds::socket::current_uid(),
-                    ) {
-                        tracing::warn!(
-                            peer_uid,
-                            "OpenUDS: rejecting control connection from a different uid"
-                        );
-                        continue;
-                    }
-                    let (reader, writer) = stream.into_split();
+                Ok(connection) => {
+                    // Local trust boundary is enforced by `socket::accept`:
+                    // Unix checks SO_PEERCRED (same uid), Windows checks the
+                    // pipe ACL and the client process token SID (same user or
+                    // Administrators).
+                    let peer = connection.peer;
+                    let (read_half, write_half) = tokio::io::split(connection.stream);
                     let session_state = Arc::clone(&sessions);
                     let state_clone = Arc::clone(&state);
                     let auth_state_clone = Arc::clone(&auth_state);
@@ -136,8 +126,9 @@ pub async fn start(state: Arc<PlusServerState>, config: &OpenUdsConfig) {
                     crate::supervisor_actor::spawn_named(
                         "openuds-session",
                         handle_session(
-                            reader,
-                            writer,
+                            read_half,
+                            write_half,
+                            peer,
                             session_state,
                             state_clone,
                             auth_state_clone,
@@ -155,16 +146,21 @@ pub async fn start(state: Arc<PlusServerState>, config: &OpenUdsConfig) {
     });
 }
 
-/// Handle a single UDS client connection.
-async fn handle_session(
-    mut read_half: tokio::net::unix::OwnedReadHalf,
-    write_half: tokio::net::unix::OwnedWriteHalf,
+/// Handle a single local control client connection.
+async fn handle_session<R, W>(
+    mut read_half: R,
+    write_half: W,
+    peer: String,
     sessions: Arc<RwLock<HashMap<Uuid, Arc<Session>>>>,
     state: Arc<PlusServerState>,
     auth_state: Arc<crate::openuds::auth::AuthState>,
     send_buffer_size: usize,
     use_token_mode: bool,
-) {
+) where
+    R: tokio::io::AsyncRead + Unpin + Send + 'static,
+    W: tokio::io::AsyncWrite + Unpin + Send + 'static,
+{
+    tracing::debug!(peer = %peer, "OpenUDS: control connection accepted");
     // Create session with write half
     let (session, rx) = Session::new(send_buffer_size);
     let session = Arc::new(session);

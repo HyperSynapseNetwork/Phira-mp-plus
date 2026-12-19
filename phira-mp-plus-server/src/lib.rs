@@ -55,7 +55,6 @@ pub mod internal_hooks;
 pub mod l10n;
 pub mod logging;
 pub(crate) mod official_client_compat;
-#[cfg(unix)]
 pub mod openuds;
 pub mod persistence;
 pub mod phira_client;

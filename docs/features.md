@@ -208,7 +208,7 @@
 
 - **高频遥测**：Touch/Judge 独立通道批量写 PG；慢 monitor 有界 broadcast 不阻塞热路径
 - **基准测试**：进程内沙箱压测（两模式：fixed 维持会话/游玩房间上限、ramp 加压直到 CPU/RAM 触顶）；独立 `PlusServerState`（负数虚拟用户 + `__pmp_bench_` 房间、独立 mailbox/配额/round store/EventBus/SSE、空插件管理器、no-op 持久化），生产 `state.users` / `state.rooms` / PostgreSQL / 插件零污染，结束或取消后沙箱清空；一次性入口为无界面 JSON 输出（`pmpd benchmark run ... --output json --headless`）；报告指标（会话/房间/CPU/RSS/速率）
-- **OpenUDS（Unix Domain Socket API）**：唯一本地控制面，默认启用；socket 路径 `$PMP_SOCKET` → `$XDG_RUNTIME_DIR/pmp/pmp.sock` → `/run/pmp/pmp.sock`，0700/0600 + 同 UID `SO_PEERCRED`；命令（room/player/server/broadcast/plugin/runtime）+ 事件流（user.online/offline、room.*、round.*、touches/judges/logs）；`pmpd` 为 headless 守护进程，`pmp` 客户端（TUI/CLI）经 OpenUDS 连接；**仅 Unix 平台——Windows 版本不编译/不支持 UDS**
+- **OpenUDS（本地控制面：Unix UDS / Windows Named Pipe）**：唯一本地控制面，默认启用；Unix 路径 `$PMP_SOCKET` → `$XDG_RUNTIME_DIR/pmp/pmp.sock` → `/run/pmp/pmp.sock`（0700/0600 + 同 UID `SO_PEERCRED`）；Windows 命名管道 `\\.\pipe\pmp-<user-sid>-<hash>`（默认管道 ACL + `PIPE_REJECT_REMOTE_CLIENTS` + 客户端进程 token 校验：同用户或 Administrators）；命令（room/player/server/broadcast/plugin/runtime）+ 事件流（user.online/offline、room.*、round.*、touches/judges/logs）；`pmpd` 为 headless 守护进程，`pmp` 客户端（TUI/CLI）经 OpenUDS 连接；Windows 服务模式由 `pmpd --service` 托管（SCM）
 - **备份/恢复**（pmp-admin）：backup create/verify/restore（config、WAL/DLQ、extensions、plugins、PostgreSQL dump、SHA-256 manifest）；restore 默认拒绝覆盖与运行中恢复
 - **ServerStats / Web 快照**：房间/用户富快照（状态、ready/finished/aborted、当前轮、历史）
 

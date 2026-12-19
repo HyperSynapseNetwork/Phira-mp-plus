@@ -480,7 +480,8 @@ TUI 由独立客户端 `pmp` 提供（经 OpenUDS 连接 `pmpd`）；`pmpd` 自�
 - `attach` 默认是只读 viewer（观众模式）；需要执行管理命令时显式加 `--write`（`pmp exec <命令...>` 始终执行显式命令）。`Ctrl-P` 命令面板、`Tab` 补全、`PgUp/PgDn` 滚动、`Ctrl-B d` detach；完整按键见 [cli.md](cli.md)。
 - attach 先回放当前快照（状态/房间/用户）与 daemon 日志环最近 200 条（`logs.history`，含 WARN/ERROR），再订阅实时 `logs` 流与房间/用户/轮次事件；没有独立的事件历史环，告警/事件回放以该日志环为准。
 - 多客户端可同时 attach（受 `openuds.max_connections` 限制，默认 4）；一个客户端 detach/崩溃不影响 `pmpd` 与其他客户端；`pmpd` 退出时客户端显示 `disconnected` 并等待退出按键。
-- OpenUDS 默认启用（`openuds.enabled: true`）；socket 路径留空时按 `$PMP_SOCKET` → `$XDG_RUNTIME_DIR/pmp/pmp.sock` → `/run/pmp/pmp.sock` 解析，目录 `0700`、socket `0600`，只接受同 UID 对端（`SO_PEERCRED`）。
+- OpenUDS 默认启用（`openuds.enabled: true`）；Unix socket 路径留空时按 `$PMP_SOCKET` → `$XDG_RUNTIME_DIR/pmp/pmp.sock` → `/run/pmp/pmp.sock` 解析，目录 `0700`、socket `0600`，只接受同 UID 对端（`SO_PEERCRED`）。
+- Windows 上 OpenUDS 走命名管道 `\\.\pipe\pmp-<user-sid>-<hash>`；ACL 限当前用户/SYSTEM/Administrators 并校验客户端进程 token（同用户或 Administrators）。Windows 服务模式通过 `pmpd --service --config <file> --work-dir <dir>` 由 SCM 启动（前台运行不需要 `--service`）；服务账户（默认 LocalSystem）的 SID 决定管道名，管理员客户端设置 `PMP_SOCKET` 指向该管道。详见 [api.md](api.md) 的 OpenUDS 传输说明。
 
 ### 日志配置
 

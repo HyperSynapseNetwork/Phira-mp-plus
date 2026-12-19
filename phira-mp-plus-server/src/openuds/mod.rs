@@ -1,4 +1,4 @@
-//! OpenUDS API module — Unix Domain Socket interface for external tools.
+//! OpenUDS API module — local control interface for external tools and `pmp`.
 //!
 //! Exposes ALL CLI capabilities (room management, player management, server
 //! control, broadcasts, plugin control, runtime diagnostics) plus event
@@ -28,7 +28,12 @@
 //!
 //! # Transport
 //!
-//! - Unix Domain Socket (`tokio::net::UnixListener` / `UnixStream`)
+//! - Unix: Unix domain socket (`$PMP_SOCKET` → `$XDG_RUNTIME_DIR/pmp/pmp.sock`
+//!   → `/run/pmp/pmp.sock`), directory `0700`, socket `0600`, `SO_PEERCRED`
+//!   same-uid check.
+//! - Windows: byte-mode named pipe `\\.\pipe\pmp-<user-sid>-<hash>` with the
+//!   default same-user/Administrators ACL, `PIPE_REJECT_REMOTE_CLIENTS`, and
+//!   a client process token check (same user or Administrators).
 //! - Frame format: length prefix (u32 LE) + JSON (UTF-8 payload)
 //! - Max payload: 16 MiB
 //!

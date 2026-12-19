@@ -163,6 +163,13 @@ jobs:
           cache-on-failure: true
       - name: Check (Windows)
         run: cargo check --locked --workspace --all-targets --all-features --target x86_64-pc-windows-msvc
+      - name: Named-pipe transport tests (Windows)
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo test --locked -p phira-mp-plus-server --lib --all-features --target x86_64-pc-windows-msvc -- openuds
+          cargo test --locked -p phira-mp-plus-server --lib --all-features --target x86_64-pc-windows-msvc -- ui_client
+          cargo test --locked -p phira-mp-plus-server --test pmp_client_cli --all-features --target x86_64-pc-windows-msvc
 
   # Real PostgreSQL tests: JSONB batch shape, retention, migration
   # upgrades. The regular check job skips the PG-gated tests because it has no
