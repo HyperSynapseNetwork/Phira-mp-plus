@@ -2,6 +2,32 @@
 
 近期版本摘要如下；更早版本见 GitHub Releases 与对应 tag。
 
+## 1.0.115
+
+### Fixed
+
+- `install.sh` no longer quotes `WorkingDirectory` / `ReadWritePaths` in the
+  generated systemd unit, fixing `bad unit file setting` on startup.
+
+### CI
+
+- Installer end-to-end workflow downloads the published release assets and
+  covers both system and `--user` installs; it defaults to the latest release.
+
+## 1.0.114
+
+### Fixed
+
+- Installer verification is checksum-only against `SHA256SUMS`; signature and
+  provenance requirements that release assets do not carry were removed.
+- `pmp-admin` reads `/etc/phira-mp-plus` by default and `restore` refuses to
+  run against a live service unless explicitly forced.
+- Grace-period abort is bound to the original round, heartbeat readiness can
+  recover after a transient failure, and a slow plugin times out without
+  blocking the other plugins.
+- `auto_update`, benchmark, capacity notes, `CHANGELOG` and SDK documentation
+  are aligned with the actual behavior.
+
 ## 1.0.113
 
 ### Added

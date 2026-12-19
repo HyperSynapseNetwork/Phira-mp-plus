@@ -20,6 +20,17 @@ phira-mp-plus-server [OPTIONS]
 
 配置加载规则：默认读取 `server_config.yml`，也可通过 `--config <FILE>` 指定；只有显式提供的命令行参数才覆盖 YAML。配置文件存在但解析或校验失败时服务端拒绝启动。`RUST_LOG`、`NO_COLOR` 等环境变量只影响日志或终端显示。完整配置说明见 [deployment.md](deployment.md)。
 
+### 子命令
+
+| 子命令 | 说明 |
+|---|---|
+| `benchmark run <fixed\|ramp> ...` | 在进程内沙箱运行压测并输出报告，不启动服务器；见下文 benchmark 章节。 |
+| `serve` | 以无交互控制台方式运行服务端，并开启本地只读控制通道（仅 Unix）。 |
+| `ui [--socket <PATH>]` | 连接运行中的 `serve` 实例，打印只读 dashboard（仅 Unix）。 |
+| `capabilities [--json]` | 打印宿主能力目录（文本或 JSON）；JSON 与 CI 校验使用同一份能力表。 |
+
+无子命令启动时行为与之前一致（进程内服务端 + 交互控制台）。`serve` 的控制通道默认位于 `$PMP_CONTROL_SOCKET`，未设置时使用 `$XDG_RUNTIME_DIR/pmp/control.sock`，否则 `$TMPDIR/pmp-<uid>/control.sock`；socket 权限为 `0600`、目录为 `0700`，只接受同 UID 对端，且仅暴露只读查询（`server.status`、`rooms.list`）。
+
 ## 交互式管理控制台
 
 服务器在普通交互式终端和 tmux 中启动 ratatui 管理控制台。GNU Screen、Linux console、`ansi`/`cons25` 等兼容性较差的终端会进入保守 TUI：不启用备用屏幕、鼠标捕获或 Bracketed Paste，并修正 Ctrl+H Backspace；如果 TUI 初始化失败，会自动回落到逐行兼容控制台。重定向、systemd 和其他非 TTY 环境始终使用逐行控制台。设置 `NO_COLOR` 可关闭颜色。
