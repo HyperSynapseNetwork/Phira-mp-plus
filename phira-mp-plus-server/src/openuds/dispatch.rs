@@ -30,106 +30,79 @@ pub async fn dispatch_command(
 ) -> Value {
     // 记录 OpenUDS 输入到历史（供面板 `logs.input` 查询；只记方法名，避免泄露参数）。
     crate::history::record_input("openuds", command);
-    let result = match command {
-        // ── Room commands ──────────────────────────────────────────
-        "room.create" => cmd_room_create(state, params).await,
-        "room.close" => cmd_room_close(state, params).await,
-        "room.start" => cmd_room_start(state, params).await,
-        "room.cancel_start" => cmd_room_cancel_start(state, params).await,
-        "room.ready" => cmd_room_ready(state, params).await,
-        "room.lock" => cmd_room_lock(state, params).await,
-        "room.cycle" => cmd_room_cycle(state, params).await,
-        "room.set_host" => cmd_room_set_host(state, params).await,
-        "room.set_tournament" => cmd_room_set_tournament(state, params).await,
-        "room.set_live" => cmd_room_set_live(state, params).await,
-        "room.set_chart" => cmd_room_set_chart(state, params).await,
-        "room.kick" => cmd_room_kick(state, params).await,
-        "room.force_move" => cmd_room_force_move(state, params).await,
-        "room.info" => cmd_room_info(state, params).await,
-        "room.list" => cmd_room_list(state, params).await,
-        "room.history" => cmd_room_history(state, params).await,
-        "room.chat_history" => cmd_room_chat_history(state, params).await,
-        "room.chat_send" => cmd_room_chat_send(state, params).await,
-        "room.uuid" => cmd_room_uuid(state, params).await,
-        "room.rounds" => cmd_room_rounds(state, params).await,
-        "room.round" => cmd_room_round(state, params).await,
-        "room.set_hidden" => cmd_room_set_hidden(state, params).await,
-        "room.set_persistent" => cmd_room_set_persistent(state, params).await,
-        "room.set_degraded" => cmd_room_set_degraded(state, params).await,
-        "room.set_api_endpoint" => cmd_room_set_api_endpoint(state, params).await,
-        "room.ban" => cmd_room_ban(state, params).await,
-        "room.unban" => cmd_room_unban(state, params).await,
-        "room.banlist" => cmd_room_banlist(state, params).await,
-        "room.whitelist" => cmd_room_whitelist(state, params).await,
-        "room.whitelist_add" => cmd_room_whitelist_add(state, params).await,
-        "room.whitelist_remove" => cmd_room_whitelist_remove(state, params).await,
+    // Read-only commands are served by the core service registry; mutating
+    // commands keep the direct command dispatch below.
+    let result = if crate::core_service::openuds::is_readonly_method(command) {
+        crate::core_service::openuds::query_readonly(state, command, params).await
+    } else {
+        match command {
+            // ── Room commands ──────────────────────────────────────────
+            "room.create" => cmd_room_create(state, params).await,
+            "room.close" => cmd_room_close(state, params).await,
+            "room.start" => cmd_room_start(state, params).await,
+            "room.cancel_start" => cmd_room_cancel_start(state, params).await,
+            "room.ready" => cmd_room_ready(state, params).await,
+            "room.lock" => cmd_room_lock(state, params).await,
+            "room.cycle" => cmd_room_cycle(state, params).await,
+            "room.set_host" => cmd_room_set_host(state, params).await,
+            "room.set_tournament" => cmd_room_set_tournament(state, params).await,
+            "room.set_live" => cmd_room_set_live(state, params).await,
+            "room.set_chart" => cmd_room_set_chart(state, params).await,
+            "room.kick" => cmd_room_kick(state, params).await,
+            "room.force_move" => cmd_room_force_move(state, params).await,
+            "room.chat_send" => cmd_room_chat_send(state, params).await,
+            "room.set_hidden" => cmd_room_set_hidden(state, params).await,
+            "room.set_persistent" => cmd_room_set_persistent(state, params).await,
+            "room.set_degraded" => cmd_room_set_degraded(state, params).await,
+            "room.set_api_endpoint" => cmd_room_set_api_endpoint(state, params).await,
+            "room.ban" => cmd_room_ban(state, params).await,
+            "room.unban" => cmd_room_unban(state, params).await,
+            "room.whitelist_add" => cmd_room_whitelist_add(state, params).await,
+            "room.whitelist_remove" => cmd_room_whitelist_remove(state, params).await,
 
-        // ── Player commands ────────────────────────────────────────
-        "player.ban" => cmd_player_ban(state, params).await,
-        "player.unban" => cmd_player_unban(state, params).await,
-        "player.banlist" => cmd_player_banlist(state).await,
-        "player.ban_ip" => cmd_player_ban_ip(state, params).await,
-        "player.unban_ip" => cmd_player_unban_ip(state, params).await,
-        "player.ip_history" => cmd_player_ip_history(state, params).await,
-        "player.info" => cmd_player_info(state, params).await,
-        "player.kick" => cmd_player_kick(state, params).await,
+            // ── Player commands ────────────────────────────────────────
+            "player.ban" => cmd_player_ban(state, params).await,
+            "player.unban" => cmd_player_unban(state, params).await,
+            "player.ban_ip" => cmd_player_ban_ip(state, params).await,
+            "player.unban_ip" => cmd_player_unban_ip(state, params).await,
+            "player.kick" => cmd_player_kick(state, params).await,
 
-        // ── Admin / users ─────────────────────────────────────────
-        "admin.id_list" => cmd_admin_id_list(state, params).await,
-        "admin.id_add" => cmd_admin_id_add(state, params).await,
-        "admin.id_remove" => cmd_admin_id_remove(state, params).await,
-        "admin.id_set" => cmd_admin_id_set(state, params).await,
-        "users.list" => cmd_users_list(state, params).await,
+            // ── Admin / users ─────────────────────────────────────────
+            "admin.id_add" => cmd_admin_id_add(state, params).await,
+            "admin.id_remove" => cmd_admin_id_remove(state, params).await,
+            "admin.id_set" => cmd_admin_id_set(state, params).await,
 
-        // ── Server commands ────────────────────────────────────────
-        "server.stats" => cmd_server_stats(state).await,
-        "server.status" => cmd_server_status(state).await,
-        "server.config_reload" => cmd_server_config_reload(state).await,
-        "server.shutdown" => cmd_server_shutdown(state).await,
-        "server.roomcreation" => cmd_server_roomcreation(state, params).await,
-        "cli.execute" => cmd_cli_execute(state, params).await,
+            // ── Server commands ────────────────────────────────────────
+            "server.config_reload" => cmd_server_config_reload(state).await,
+            "server.shutdown" => cmd_server_shutdown(state).await,
+            "server.roomcreation" => cmd_server_roomcreation(state, params).await,
+            "cli.execute" => cmd_cli_execute(state, params).await,
 
-        // ── Broadcast commands ─────────────────────────────────────
-        "broadcast.all" => cmd_broadcast_all(state, params).await,
-        "broadcast.room" => cmd_broadcast_room(state, params).await,
-        "broadcast.user" => cmd_broadcast_user(state, params).await,
+            // ── Broadcast commands ─────────────────────────────────────
+            "broadcast.all" => cmd_broadcast_all(state, params).await,
+            "broadcast.room" => cmd_broadcast_room(state, params).await,
+            "broadcast.user" => cmd_broadcast_user(state, params).await,
 
-        // ── Plugin commands ────────────────────────────────────────
-        "plugin.list" => cmd_plugin_list(state).await,
-        "plugin.enable" => cmd_plugin_enable(state, params).await,
-        "plugin.disable" => cmd_plugin_disable(state, params).await,
-        "plugin.reload" => cmd_plugin_reload(state).await,
-        "plugin.info" => cmd_plugin_info(state, params).await,
-        "plugin.remove" => cmd_plugin_remove(state, params).await,
-        "plugin.call" => cmd_plugin_call(state, params).await,
+            // ── Plugin commands ────────────────────────────────────────
+            "plugin.enable" => cmd_plugin_enable(state, params).await,
+            "plugin.disable" => cmd_plugin_disable(state, params).await,
+            "plugin.reload" => cmd_plugin_reload(state).await,
+            "plugin.remove" => cmd_plugin_remove(state, params).await,
+            "plugin.call" => cmd_plugin_call(state, params).await,
 
-        // ── Runtime commands ───────────────────────────────────────
-        "runtime.status" => cmd_runtime_status(state).await,
-        "runtime.actors" => cmd_runtime_actors(state).await,
-        "runtime.persistence" => cmd_runtime_persistence(state).await,
-        "runtime.phira" => cmd_runtime_phira(state).await,
+            // ── Subscription commands (handled by session) ────────────
+            "subscribe" | "unsubscribe" | "subscribe_stream" => {
+                // These are handled in the session reader loop, not here.
+                Ok(Value::Null)
+            }
 
-        // ── 历史查询 ──────────────────────────────────────────────
-        "logs.history" => cmd_logs_history(state, params).await,
-        "logs.input" => cmd_logs_input(state, params).await,
-
-        // ── 持久化历史查询（对齐 WIT phira-persistence query-touches/judges）─
-        "persist.touches" => cmd_persist_touches(state, params).await,
-        "persist.judges" => cmd_persist_judges(state, params).await,
-        "persist.rounds" => cmd_persist_rounds(state, params).await,
-
-        // ── Subscription commands (handled by session) ────────────
-        "subscribe" | "unsubscribe" | "subscribe_stream" => {
-            // These are handled in the session reader loop, not here.
-            Ok(Value::Null)
-        }
-
-        _ => {
-            return Session::error_response(
-                req_id,
-                "UNKNOWN_COMMAND",
-                &format!("unknown command: {command}"),
-            );
+            _ => {
+                return Session::error_response(
+                    req_id,
+                    "UNKNOWN_COMMAND",
+                    &format!("unknown command: {command}"),
+                );
+            }
         }
     };
 
@@ -361,7 +334,7 @@ async fn cmd_room_force_move(
         .await
 }
 
-async fn cmd_room_info(state: &Arc<PlusServerState>, params: &Value) -> Result<Value, String> {
+pub(crate) async fn cmd_room_info(state: &Arc<PlusServerState>, params: &Value) -> Result<Value, String> {
     let room_id = params
         .get("room_id")
         .and_then(Value::as_str)
@@ -427,7 +400,7 @@ async fn cmd_room_info(state: &Arc<PlusServerState>, params: &Value) -> Result<V
     }))
 }
 
-async fn cmd_room_history(state: &Arc<PlusServerState>, params: &Value) -> Result<Value, String> {
+pub(crate) async fn cmd_room_history(state: &Arc<PlusServerState>, params: &Value) -> Result<Value, String> {
     let room_id = params
         .get("room_id")
         .and_then(Value::as_str)
@@ -452,7 +425,7 @@ async fn cmd_room_history(state: &Arc<PlusServerState>, params: &Value) -> Resul
 }
 
 /// `room.chat_history` — 读取房间聊天历史缓存（最近 `chat_history_limit` 条 Chat 消息）。
-async fn cmd_room_chat_history(
+pub(crate) async fn cmd_room_chat_history(
     state: &Arc<PlusServerState>,
     params: &Value,
 ) -> Result<Value, String> {
@@ -566,7 +539,7 @@ async fn resolve_room(
 }
 
 /// `room.uuid` — 房间 UUID。
-async fn cmd_room_uuid(state: &Arc<PlusServerState>, params: &Value) -> Result<Value, String> {
+pub(crate) async fn cmd_room_uuid(state: &Arc<PlusServerState>, params: &Value) -> Result<Value, String> {
     let room_id = params
         .get("room_id")
         .and_then(Value::as_str)
@@ -576,7 +549,7 @@ async fn cmd_room_uuid(state: &Arc<PlusServerState>, params: &Value) -> Result<V
 }
 
 /// `room.rounds` — 房间轮次列表（含轮次 UUID）。
-async fn cmd_room_rounds(state: &Arc<PlusServerState>, params: &Value) -> Result<Value, String> {
+pub(crate) async fn cmd_room_rounds(state: &Arc<PlusServerState>, params: &Value) -> Result<Value, String> {
     let room_id = params
         .get("room_id")
         .and_then(Value::as_str)
@@ -598,7 +571,7 @@ async fn cmd_room_rounds(state: &Arc<PlusServerState>, params: &Value) -> Result
 }
 
 /// `room.round` — 按轮次 UUID 查单轮详情。
-async fn cmd_room_round(state: &Arc<PlusServerState>, params: &Value) -> Result<Value, String> {
+pub(crate) async fn cmd_room_round(state: &Arc<PlusServerState>, params: &Value) -> Result<Value, String> {
     let room_id = params
         .get("room_id")
         .and_then(Value::as_str)
@@ -754,7 +727,7 @@ async fn cmd_room_unban(state: &Arc<PlusServerState>, params: &Value) -> Result<
 }
 
 /// `room.banlist` — 房间黑名单列表。
-async fn cmd_room_banlist(state: &Arc<PlusServerState>, params: &Value) -> Result<Value, String> {
+pub(crate) async fn cmd_room_banlist(state: &Arc<PlusServerState>, params: &Value) -> Result<Value, String> {
     let room_id = params
         .get("room_id")
         .and_then(Value::as_str)
@@ -775,7 +748,7 @@ async fn cmd_room_banlist(state: &Arc<PlusServerState>, params: &Value) -> Resul
 }
 
 /// `room.whitelist` — 房间白名单列表。
-async fn cmd_room_whitelist(state: &Arc<PlusServerState>, params: &Value) -> Result<Value, String> {
+pub(crate) async fn cmd_room_whitelist(state: &Arc<PlusServerState>, params: &Value) -> Result<Value, String> {
     let room_id = params
         .get("room_id")
         .and_then(Value::as_str)
@@ -824,7 +797,7 @@ async fn cmd_room_whitelist_remove(
     Ok(serde_json::json!({"ok": true, "room_id": room_id, "user_id": user_id}))
 }
 
-async fn cmd_room_list(state: &Arc<PlusServerState>, _params: &Value) -> Result<Value, String> {
+pub(crate) async fn cmd_room_list(state: &Arc<PlusServerState>, _params: &Value) -> Result<Value, String> {
     // Collect room references first, then query each outside the lock
     let rooms: Vec<Arc<crate::room::Room>> = {
         let rooms_guard = state.rooms.read().await;
@@ -878,7 +851,7 @@ async fn cmd_player_unban(state: &Arc<PlusServerState>, params: &Value) -> Resul
     Ok(serde_json::json!({"user_id": user_id}))
 }
 
-async fn cmd_player_banlist(state: &Arc<PlusServerState>) -> Result<Value, String> {
+pub(crate) async fn cmd_player_banlist(state: &Arc<PlusServerState>) -> Result<Value, String> {
     let bans = state.ban_manager.list_banned().await;
     Ok(serde_json::json!({"bans": bans}))
 }
@@ -935,7 +908,7 @@ async fn cmd_player_unban_ip(
     Ok(serde_json::json!({"ip": ip_str}))
 }
 
-async fn cmd_player_ip_history(
+pub(crate) async fn cmd_player_ip_history(
     state: &Arc<PlusServerState>,
     params: &Value,
 ) -> Result<Value, String> {
@@ -946,7 +919,7 @@ async fn cmd_player_ip_history(
     Ok(serde_json::json!({"user_id": user_id, "ip_history": history}))
 }
 
-async fn cmd_player_info(state: &Arc<PlusServerState>, params: &Value) -> Result<Value, String> {
+pub(crate) async fn cmd_player_info(state: &Arc<PlusServerState>, params: &Value) -> Result<Value, String> {
     let user_id = param_i32(params, "user_id")?;
 
     let users = state.users.read().await;
@@ -986,7 +959,7 @@ async fn cmd_player_kick(state: &Arc<PlusServerState>, params: &Value) -> Result
 }
 
 /// `admin.id_list` — 管理员 ID 列表。
-async fn cmd_admin_id_list(state: &Arc<PlusServerState>, _params: &Value) -> Result<Value, String> {
+pub(crate) async fn cmd_admin_id_list(state: &Arc<PlusServerState>, _params: &Value) -> Result<Value, String> {
     let mut ids: Vec<i32> = state.admin_ids.read().await.iter().copied().collect();
     ids.sort_unstable();
     Ok(serde_json::json!({ "admin_ids": ids }))
@@ -1017,7 +990,7 @@ async fn cmd_admin_id_set(state: &Arc<PlusServerState>, params: &Value) -> Resul
 }
 
 /// `users.list` — 在线用户列表（id>0 真实玩家）。
-async fn cmd_users_list(state: &Arc<PlusServerState>, _params: &Value) -> Result<Value, String> {
+pub(crate) async fn cmd_users_list(state: &Arc<PlusServerState>, _params: &Value) -> Result<Value, String> {
     let users = state.users.read().await;
     let list: Vec<Value> = users
         .iter()
@@ -1048,7 +1021,7 @@ async fn cmd_cli_execute(state: &Arc<PlusServerState>, params: &Value) -> Result
     Ok(serde_json::json!({ "output": lines }))
 }
 
-async fn cmd_server_stats(state: &Arc<PlusServerState>) -> Result<Value, String> {
+pub(crate) async fn cmd_server_stats(state: &Arc<PlusServerState>) -> Result<Value, String> {
     let user_count = state
         .users
         .read()
@@ -1072,7 +1045,7 @@ async fn cmd_server_stats(state: &Arc<PlusServerState>) -> Result<Value, String>
     }))
 }
 
-async fn cmd_server_status(state: &Arc<PlusServerState>) -> Result<Value, String> {
+pub(crate) async fn cmd_server_status(state: &Arc<PlusServerState>) -> Result<Value, String> {
     Ok(serde_json::json!({
         "server": "Phira-mp+",
         "version": env!("CARGO_PKG_VERSION"),
@@ -1199,7 +1172,7 @@ async fn cmd_broadcast_user(state: &Arc<PlusServerState>, params: &Value) -> Res
 // Plugin Commands
 // ════════════════════════════════════════════════════════════════════
 
-async fn cmd_plugin_list(state: &Arc<PlusServerState>) -> Result<Value, String> {
+pub(crate) async fn cmd_plugin_list(state: &Arc<PlusServerState>) -> Result<Value, String> {
     let plugins = state.plugin_manager.list_plugins().await;
     let list: Vec<Value> = plugins
         .iter()
@@ -1254,7 +1227,7 @@ fn plugin_state_label(state: &crate::plugin::PluginState) -> &'static str {
     }
 }
 
-async fn cmd_plugin_info(state: &Arc<PlusServerState>, params: &Value) -> Result<Value, String> {
+pub(crate) async fn cmd_plugin_info(state: &Arc<PlusServerState>, params: &Value) -> Result<Value, String> {
     let name = params
         .get("name")
         .and_then(Value::as_str)
@@ -1309,7 +1282,7 @@ async fn cmd_plugin_call(state: &Arc<PlusServerState>, params: &Value) -> Result
 // Runtime Commands
 // ════════════════════════════════════════════════════════════════════
 
-async fn cmd_runtime_status(state: &Arc<PlusServerState>) -> Result<Value, String> {
+pub(crate) async fn cmd_runtime_status(state: &Arc<PlusServerState>) -> Result<Value, String> {
     let persistence = state.persistence_worker.stats().await;
     let events = state
         .event_bus
@@ -1326,25 +1299,25 @@ async fn cmd_runtime_status(state: &Arc<PlusServerState>) -> Result<Value, Strin
     }))
 }
 
-async fn cmd_runtime_actors(state: &Arc<PlusServerState>) -> Result<Value, String> {
+pub(crate) async fn cmd_runtime_actors(state: &Arc<PlusServerState>) -> Result<Value, String> {
     let stats = state.room_commands.stats();
     Ok(serde_json::json!({
         "room_command_gateway": stats,
     }))
 }
 
-async fn cmd_runtime_persistence(state: &Arc<PlusServerState>) -> Result<Value, String> {
+pub(crate) async fn cmd_runtime_persistence(state: &Arc<PlusServerState>) -> Result<Value, String> {
     let stats = state.persistence_worker.stats().await;
     Ok(serde_json::to_value(stats).unwrap_or_default())
 }
 
-async fn cmd_runtime_phira(state: &Arc<PlusServerState>) -> Result<Value, String> {
+pub(crate) async fn cmd_runtime_phira(state: &Arc<PlusServerState>) -> Result<Value, String> {
     let stats = state.phira_client.stats();
     Ok(serde_json::to_value(stats).unwrap_or_default())
 }
 
 /// `logs.history` — 本进程运行以来的最近日志行（默认 100 条）。
-async fn cmd_logs_history(_state: &Arc<PlusServerState>, params: &Value) -> Result<Value, String> {
+pub(crate) async fn cmd_logs_history(_state: &Arc<PlusServerState>, params: &Value) -> Result<Value, String> {
     let limit = params
         .get("limit")
         .and_then(Value::as_u64)
@@ -1360,7 +1333,7 @@ async fn cmd_logs_history(_state: &Arc<PlusServerState>, params: &Value) -> Resu
 }
 
 /// `logs.input` — 本进程运行以来的最近管理输入（CLI/OpenUDS/管理员）。
-async fn cmd_logs_input(_state: &Arc<PlusServerState>, params: &Value) -> Result<Value, String> {
+pub(crate) async fn cmd_logs_input(_state: &Arc<PlusServerState>, params: &Value) -> Result<Value, String> {
     let limit = params
         .get("limit")
         .and_then(Value::as_u64)
@@ -1372,7 +1345,7 @@ async fn cmd_logs_input(_state: &Arc<PlusServerState>, params: &Value) -> Result
 }
 
 /// `persist.touches` — 查询持久化触控批次历史（对齐 WIT `query-touches`）。
-async fn cmd_persist_touches(
+pub(crate) async fn cmd_persist_touches(
     state: &Arc<PlusServerState>,
     params: &Value,
 ) -> Result<Value, String> {
@@ -1401,7 +1374,7 @@ async fn cmd_persist_touches(
 }
 
 /// `persist.judges` — 查询持久化判定批次历史（对齐 WIT `query-judges`）。
-async fn cmd_persist_judges(state: &Arc<PlusServerState>, params: &Value) -> Result<Value, String> {
+pub(crate) async fn cmd_persist_judges(state: &Arc<PlusServerState>, params: &Value) -> Result<Value, String> {
     let since = params
         .get("since")
         .and_then(Value::as_i64)
@@ -1428,7 +1401,7 @@ async fn cmd_persist_judges(state: &Arc<PlusServerState>, params: &Value) -> Res
 
 /// `persist.rounds` — list durable round metadata used to resolve Replay
 /// identity to its chart and room without scanning telemetry payloads.
-async fn cmd_persist_rounds(state: &Arc<PlusServerState>, params: &Value) -> Result<Value, String> {
+pub(crate) async fn cmd_persist_rounds(state: &Arc<PlusServerState>, params: &Value) -> Result<Value, String> {
     let limit = params
         .get("limit")
         .and_then(Value::as_u64)

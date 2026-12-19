@@ -16,7 +16,7 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use serde_json::Value;
 
-use crate::core_service::{CoreError, CoreHandler, CoreRegistry, CoreService, MethodKind};
+use crate::core_service::{handler_message, CoreHandler, CoreRegistry, CoreService, MethodKind};
 use crate::server::PlusServerState;
 
 /// Read-only methods served by the state query engine.
@@ -145,15 +145,6 @@ pub(crate) fn query_readonly_sync(
     let service = readonly_service(Arc::clone(state));
     match futures::executor::block_on(service.query(method, args)) {
         Ok(value) => Ok(value),
-        Err(error) => Err(core_error_message(error)),
-    }
-}
-
-/// Map a core service error back to the plain message the legacy query entry
-/// points returned, so callers observe byte-identical errors.
-pub(crate) fn core_error_message(error: CoreError) -> String {
-    match error {
-        CoreError::Handler { message, .. } => message,
-        other => other.to_string(),
+        Err(error) => Err(handler_message(error)),
     }
 }

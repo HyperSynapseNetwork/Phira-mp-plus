@@ -19,6 +19,7 @@ use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+pub mod openuds;
 pub mod state_query;
 
 /// Whether a registered method reads state or mutates it.
@@ -93,6 +94,18 @@ pub enum CoreError {
     /// The handler returned an error.
     #[error("core service method '{method}' failed: {message}")]
     Handler { method: String, message: String },
+}
+
+/// Recover the plain handler message from a [`CoreError`].
+///
+/// Transport adapters preserve the error strings callers observed before they
+/// routed through the core service, so handler failures are unwrapped back to
+/// their original message while registry-level failures keep their own text.
+pub(crate) fn handler_message(error: CoreError) -> String {
+    match error {
+        CoreError::Handler { message, .. } => message,
+        other => other.to_string(),
+    }
 }
 
 /// A handler for one registered method.
