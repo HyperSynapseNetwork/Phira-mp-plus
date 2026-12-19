@@ -2,7 +2,7 @@
 
 近期版本摘要如下；更早版本见 GitHub Releases 与对应 tag。
 
-## 2.0.0 (Unreleased)
+## 2.0.0
 
 ### Breaking changes
 
