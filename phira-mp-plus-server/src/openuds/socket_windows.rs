@@ -231,6 +231,11 @@ mod ffi {
     type Dword = u32;
 
     const TOKEN_QUERY: Dword = 0x0008;
+    const TOKEN_DUPLICATE: Dword = 0x0002;
+    const TOKEN_IMPERSONATE: Dword = 0x0004;
+    const TOKEN_QUERY_DUPLICATE: Dword = TOKEN_QUERY | TOKEN_DUPLICATE;
+    const SECURITY_IMPERSONATION: u32 = 2;
+    const TOKEN_TYPE_IMPERSONATION: u32 = 2;
     const TOKEN_USER_CLASS: Dword = 1;
     const PROCESS_QUERY_LIMITED_INFORMATION: Dword = 0x1000;
     const ERROR_INSUFFICIENT_BUFFER: Dword = 122;
@@ -248,6 +253,14 @@ mod ffi {
         ) -> Bool;
         fn ConvertSidToStringSidW(sid: *mut c_void, string_sid: *mut *mut u16) -> Bool;
         fn ConvertStringSidToSidW(string_sid: *const u16, sid: *mut *mut c_void) -> Bool;
+        fn DuplicateTokenEx(
+            existing_token: Handle,
+            desired_access: Dword,
+            token_attributes: *mut c_void,
+            impersonation_level: u32,
+            token_type: u32,
+            duplicate_token: *mut Handle,
+        ) -> Bool;
         fn CheckTokenMembership(
             token: Handle,
             sid_to_check: *mut c_void,
@@ -368,17 +381,48 @@ mod ffi {
         if sid.is_null() {
             return Err(io::Error::other("ConvertStringSidToSidW returned null"));
         }
+        // `CheckTokenMembership` requires an impersonation token (or NULL for
+        // the calling thread). A process token opened with OpenProcessToken is
+        // a primary token, so duplicate it into an impersonation token first;
+        // passing the primary token directly fails with
+        // ERROR_NO_IMPERSONATION_TOKEN (1309).
+        let mut impersonation: Handle = std::ptr::null_mut();
+        // SAFETY: `token` is an open primary token handle with TOKEN_DUPLICATE
+        // access; `impersonation` receives the duplicated token handle.
+        let ok = unsafe {
+            DuplicateTokenEx(
+                token,
+                TOKEN_QUERY | TOKEN_IMPERSONATE,
+                std::ptr::null_mut(),
+                SECURITY_IMPERSONATION,
+                TOKEN_TYPE_IMPERSONATION,
+                &mut impersonation,
+            )
+        };
+        if ok == 0 {
+            let error = last_error();
+            // SAFETY: `sid` was allocated by ConvertStringSidToSidW.
+            unsafe {
+                LocalFree(sid);
+            }
+            return Err(error);
+        }
         let mut member: Bool = 0;
-        // SAFETY: `token` is an open token handle and `sid` is a valid SID.
-        let ok = unsafe { CheckTokenMembership(token, sid, &mut member) };
-        // SAFETY: `sid` was allocated by ConvertStringSidToSidW.
+        // SAFETY: `impersonation` is a valid impersonation token handle and
+        // `sid` is a valid SID; the calling thread does not need to be
+        // impersonating because an impersonation token is supplied.
+        let ok = unsafe { CheckTokenMembership(impersonation, sid, &mut member) };
+        let error = if ok == 0 { Some(last_error()) } else { None };
+        // SAFETY: `impersonation` was created by DuplicateTokenEx and `sid` by
+        // ConvertStringSidToSidW.
         unsafe {
+            CloseHandle(impersonation);
             LocalFree(sid);
         }
-        if ok == 0 {
-            return Err(last_error());
+        match error {
+            Some(error) => Err(error),
+            None => Ok(member != 0),
         }
-        Ok(member != 0)
     }
 
     fn token_sid_and_admin(token: Handle) -> io::Result<(String, bool)> {
@@ -412,8 +456,9 @@ mod ffi {
             return Err(last_error());
         }
         let mut token: Handle = std::ptr::null_mut();
-        // SAFETY: `process` is a valid process handle for token queries.
-        let ok = unsafe { OpenProcessToken(process, TOKEN_QUERY, &mut token) };
+        // SAFETY: `process` is a valid process handle for token queries; the
+        // duplicated token later needs TOKEN_DUPLICATE.
+        let ok = unsafe { OpenProcessToken(process, TOKEN_QUERY_DUPLICATE, &mut token) };
         let result = if ok == 0 {
             Err(last_error())
         } else {
