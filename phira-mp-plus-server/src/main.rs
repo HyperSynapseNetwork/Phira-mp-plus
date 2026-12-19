@@ -375,15 +375,6 @@ async fn run() -> Result<()> {
         }
     }
 
-    // Stop accepting control connections before draining so `pmp` clients fail
-    // fast instead of observing a half-shut-down server.
-    #[cfg(unix)]
-    {
-        if let Some(control) = control_channel {
-            control.shutdown().await;
-        }
-    }
-
     // A second Ctrl+C during draining must not silently hang: exit
     // immediately so an operator can always stop the process.
     let force_exit = tokio::spawn(async {
