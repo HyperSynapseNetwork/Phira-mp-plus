@@ -16,7 +16,9 @@ use std::sync::{Arc, Mutex};
 /// only sees the subsystems it actually uses.  This makes the
 /// dependency boundary visible and simplifies testing.
 pub struct WitHostContext {
-    /// Generic query dispatch (wraps server_state_query_for_host).
+    /// Generic query dispatch; production wires it to the capability-checked
+    /// state query entry point, which routes read-only methods through the
+    /// core service registry.
     pub state_query: api::ServerStateQuery,
     /// Extension manager for user/room extra data.
     pub extensions: Arc<crate::extensions::ExtensionManager>,

@@ -25,7 +25,10 @@ pub(crate) use host::normalize_plugin_scoped_api_args;
 pub mod query;
 
 #[cfg(feature = "wit-bindgen")]
-pub(crate) use query::{build_room_players, extract_current_round, extract_snapshot_data};
+pub(crate) use query::{
+    build_room_players, extract_current_round, extract_snapshot_data, query_room_list,
+    query_room_snapshot,
+};
 
 // ══════════════════════════════════════════════════════════════════════
 // Generated trait implementations — only with wit-bindgen feature.
@@ -35,7 +38,7 @@ pub(crate) use query::{build_room_players, extract_current_round, extract_snapsh
 mod wit_trait_impls {
     use super::{
         build_room_players, extract_current_round, extract_snapshot_data,
-        normalize_plugin_scoped_api_args, WitPluginHost,
+        normalize_plugin_scoped_api_args, query_room_list, query_room_snapshot, WitPluginHost,
     };
     use crate::plugin_abi::wit_abi as wit;
     use phira_mp_plus_server_api as api;
@@ -867,10 +870,7 @@ mod wit_trait_impls {
             room_id: String,
         ) -> Result<wit::phira::plugin::phira_room_state::RoomState, String> {
             self.require_capability("room-state")?;
-            let v = self
-                .ctx
-                .state_query
-                .call("rooms.by_name", &[serde_json::json!(room_id)])?;
+            let v = query_room_snapshot(&self.ctx.state_query, &room_id)?;
             let data = extract_snapshot_data(&v)?;
 
             let rid = data
@@ -929,10 +929,7 @@ mod wit_trait_impls {
             room_id: String,
         ) -> Result<Vec<wit::phira::plugin::phira_room_state::RoomPlayer>, String> {
             self.require_capability("room-state")?;
-            let v = self
-                .ctx
-                .state_query
-                .call("rooms.by_name", &[serde_json::json!(room_id)])?;
+            let v = query_room_snapshot(&self.ctx.state_query, &room_id)?;
             let data = extract_snapshot_data(&v)?;
             Ok(build_room_players(data))
         }
@@ -948,7 +945,7 @@ mod wit_trait_impls {
 
         fn list_rooms(&mut self) -> Result<Vec<String>, String> {
             self.require_capability("room-state")?;
-            let v = self.ctx.state_query.call("rooms.list", &[])?;
+            let v = query_room_list(&self.ctx.state_query)?;
             let rooms: Vec<serde_json::Value> =
                 serde_json::from_value(v).map_err(|e| format!("list rooms parse error: {e}"))?;
             // Each room entry is a RoomSnapshot { name, data } — room ID is in data.id.

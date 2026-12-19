@@ -7,8 +7,10 @@
 //! method name in a [`CoreRegistry`], which rejects duplicate registrations and
 //! returns an explicit error for unknown methods.
 //!
-//! This module is a skeleton: it does not replace the existing CLI, OpenUDS or
-//! WIT call paths. Adapters will move onto it in a later change.
+//! The local control channel, OpenUDS read-only commands and the WIT host
+//! read-only state queries are served through this registry; the query engine
+//! (`server::query`) and OpenUDS command handlers remain the single
+//! implementations behind the registered handlers.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -16,6 +18,10 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+
+#[cfg(unix)]
+pub mod openuds;
+pub mod state_query;
 
 /// Whether a registered method reads state or mutates it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -89,6 +95,18 @@ pub enum CoreError {
     /// The handler returned an error.
     #[error("core service method '{method}' failed: {message}")]
     Handler { method: String, message: String },
+}
+
+/// Recover the plain handler message from a [`CoreError`].
+///
+/// Transport adapters preserve the error strings callers observed before they
+/// routed through the core service, so handler failures are unwrapped back to
+/// their original message while registry-level failures keep their own text.
+pub(crate) fn handler_message(error: CoreError) -> String {
+    match error {
+        CoreError::Handler { message, .. } => message,
+        other => other.to_string(),
+    }
 }
 
 /// A handler for one registered method.
