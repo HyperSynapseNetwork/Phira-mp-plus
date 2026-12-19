@@ -1430,10 +1430,16 @@ mod core_service_query_tests {
             );
         }
 
-        // Unknown methods keep the engine fallback (including plugin lookup).
+        // Unknown methods keep the engine fallback (including plugin lookup),
+        // while the read-only registry itself rejects anything unregistered.
         let engine = run_engine(&state, "no.such.method", &[]);
         assert_eq!(run_inner(&state, "no.such.method", &[]), engine);
-        assert_eq!(run_registry(&state, "no.such.method", &[]), engine);
+        let service = readonly_service(Arc::clone(&state));
+        let error = service
+            .query("no.such.method", &[])
+            .await
+            .expect_err("unregistered methods are not served by the registry");
+        assert!(matches!(error, CoreError::UnknownMethod { .. }));
     }
 
     #[tokio::test]
