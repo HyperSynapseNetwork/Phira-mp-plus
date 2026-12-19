@@ -71,11 +71,7 @@ async fn append_dead_letter(path: &Path, record: &serde_json::Value) -> Result<(
         .map_err(|error| format!("sync {}: {error}", path.display()))?;
     drop(file);
     if let Some(parent) = path.parent().filter(|p| p.as_os_str() != "") {
-        if let Ok(dir) = tokio::fs::File::open(parent).await {
-            dir.sync_all()
-                .await
-                .map_err(|error| format!("sync parent directory {}: {error}", parent.display()))?;
-        }
+        let _ = crate::persistence::wal::sync_parent_dir(parent).await;
     }
     Ok(())
 }

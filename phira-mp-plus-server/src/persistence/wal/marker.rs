@@ -7,7 +7,7 @@
 //! Extracted from `wal/mod.rs` to keep the core admit/ack/replay/compact state
 //! machine separate from the instance-lifecycle bookkeeping.
 
-use super::PersistenceWal;
+use super::{sync_parent_dir, PersistenceWal};
 use std::sync::atomic::Ordering;
 
 impl PersistenceWal {
@@ -92,14 +92,11 @@ impl PersistenceWal {
                         marker_path.display()
                     )
                 })?;
-            // Parent fsync failures are propagated.
+            // Parent fsync failures are propagated (no-op on Windows).
             if let Some(parent) = marker_path.parent().filter(|p| !p.as_os_str().is_empty()) {
-                let dir = tokio::fs::File::open(parent)
+                sync_parent_dir(parent)
                     .await
-                    .map_err(|e| format!("open marker parent {}: {e}", parent.display()))?;
-                dir.sync_all()
-                    .await
-                    .map_err(|e| format!("sync marker parent {}: {e}", parent.display()))?;
+                    .map_err(|e| format!("sync marker parent: {e}"))?;
             }
             Ok::<(), String>(())
         }
