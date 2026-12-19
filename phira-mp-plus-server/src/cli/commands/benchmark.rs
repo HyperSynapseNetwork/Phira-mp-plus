@@ -177,11 +177,13 @@ impl CliHandler {
         // ── 锁定 CLI 输入（进度矩形 + x 键取消）──────────────────
         let status = Arc::clone(&self.state.cli_status);
         let guard = crate::cli_status::CliStatusGuard::new(&status, "benchmark", "准备中…", 'x');
-        self.out(format!(
-            "  {} 开始压测: {}  (x 键结束)",
-            c::green("◆"),
-            params_desc(&params)
-        ));
+        if prints_human_status(output_format) {
+            self.out(format!(
+                "  {} 开始压测: {}  (x 键结束)",
+                c::green("◆"),
+                params_desc(&params)
+            ));
+        }
 
         let mut harness = match crate::benchmark::harness::BenchmarkHarness::new(
             Arc::clone(&self.state),
@@ -204,6 +206,16 @@ impl CliHandler {
 
         self.state.publish_benchmark_completed(&report);
 
+        // `--output json` prints the report document alone so the console
+        // stream can be piped straight into a JSON parser.
+        if !prints_human_status(output_format) {
+            match report.format_json() {
+                Ok(json) => self.out(json),
+                Err(e) => eprintln!("  {} JSON serialization failed: {e}", c::red("✗")),
+            }
+            return;
+        }
+
         self.out(String::new());
         self.out(format!("  {} {}", c::green("✓"), report.one_line_summary()));
         if report.aborted {
@@ -220,15 +232,20 @@ impl CliHandler {
                     self.out(line.to_string());
                 }
             }
-            OutputFormat::Json => match report.format_json() {
-                Ok(json) => self.out(json),
-                Err(e) => self.out(format!("  {} JSON serialization failed: {e}", c::red("✗"))),
-            },
             OutputFormat::Markdown => {
                 self.out(report.format_markdown());
             }
+            OutputFormat::Json => unreachable!("JSON output is emitted above"),
         }
     }
+}
+
+/// Whether console benchmark output includes human-readable status lines.
+///
+/// JSON output must contain the report document alone so tooling reading the
+/// console stream can parse it without stripping ANSI or status lines.
+fn prints_human_status(output_format: OutputFormat) -> bool {
+    !matches!(output_format, OutputFormat::Json)
 }
 
 fn params_desc(params: &ModeParams) -> String {
@@ -378,5 +395,21 @@ mod duration_tests {
         assert!(parse_benchmark_duration("18446744073709551615m").is_err());
         assert!(parse_benchmark_duration("18446744073709551615h").is_err());
         assert!(parse_benchmark_duration("not-a-number").is_err());
+    }
+}
+
+#[cfg(test)]
+mod output_mode_tests {
+    use super::{prints_human_status, OutputFormat};
+
+    #[test]
+    fn json_output_skips_human_status_lines() {
+        assert!(!prints_human_status(OutputFormat::Json));
+    }
+
+    #[test]
+    fn text_and_markdown_keep_human_status_lines() {
+        assert!(prints_human_status(OutputFormat::Text));
+        assert!(prints_human_status(OutputFormat::Markdown));
     }
 }
