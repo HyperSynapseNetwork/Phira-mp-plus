@@ -260,12 +260,10 @@ fn encode_outbound_frame(value: &Value) -> Option<Vec<u8>> {
 
 #[cfg(test)]
 mod tests {
-    use super::{encode_outbound_frame, Session};
     #[cfg(unix)]
     use super::session_writer;
-    #[cfg(unix)]
+    use super::{encode_outbound_frame, Session};
     use crate::openuds::protocol;
-    #[cfg(unix)]
     use serde_json::Value;
     #[cfg(unix)]
     use tokio::sync::mpsc;
