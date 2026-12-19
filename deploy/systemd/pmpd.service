@@ -12,12 +12,16 @@ User=pmp
 Group=pmp
 
 # Working directory
-WorkingDirectory=/var/lib/pmp
+WorkingDirectory=/var/lib/pmpd
 
 # Executable and arguments
-ExecStart=/usr/local/bin/phira-mp-plus-server \
-    --config /etc/pmp/server_config.yml \
-    --no-cli
+ExecStart=/usr/local/bin/pmpd \
+    --config /etc/pmpd/server_config.yml
+
+# OpenUDS control socket directory ($XDG_RUNTIME_DIR/pmp/pmp.sock falls back
+# to /run/pmp/pmp.sock): created 0700 and owned by the service user.
+RuntimeDirectory=pmp
+RuntimeDirectoryMode=0700
 
 # Graceful shutdown
 KillSignal=SIGTERM
@@ -47,7 +51,7 @@ SystemCallArchitectures=native
 SystemCallFilter=@system-service
 
 # Read-only paths (except data/plugins)
-ReadWritePaths=/var/lib/pmp/data /var/lib/pmp/plugins /var/lib/pmp/log
+ReadWritePaths=/var/lib/pmpd/data /var/lib/pmpd/plugins /var/lib/pmpd/log
 
 # Restart policy
 Restart=on-failure

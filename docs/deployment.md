@@ -15,7 +15,7 @@ sudo sh install.sh
 
 下载通过 HTTPS 完成，并用 Release 的 `SHA256SUMS` 校验每个二进制；缺失或不匹配时退出 `4`。
 
-默认 `install` 未指定 `--db-url`/`--db-url-file` 时会自动准备本机 PostgreSQL：识别 `apt-get`/`dnf`/`yum`/`apk`，安装缺失的 `curl`、`ca-certificates` 与 PostgreSQL，启动数据库，创建角色 `pmp` 和数据库 `phira_mp_plus`，并把随机密码写入 `/etc/phira-mp-plus/database_url`（`0600`）。使用外部数据库传 `--db-url`/`--db-url-file`；完全跳过自动依赖传 `--no-deps`（此时必须自备数据库）。`--dry-run` 只打印将执行的包与建库动作，不改系统。
+默认 `install` 未指定 `--db-url`/`--db-url-file` 时会自动准备本机 PostgreSQL：识别 `apt-get`/`dnf`/`yum`/`apk`，安装缺失的 `curl`、`ca-certificates` 与 PostgreSQL，启动数据库，创建角色 `pmp` 和数据库 `phira_mp_plus`，并把随机密码写入 `/etc/pmpd/database_url`（`0600`）。使用外部数据库传 `--db-url`/`--db-url-file`；完全跳过自动依赖传 `--no-deps`（此时必须自备数据库）。`--dry-run` 只打印将执行的包与建库动作，不改系统。
 
 用户级安装（无需 root，不创建 systemd，也不会安装依赖或 PostgreSQL）：
 
@@ -23,7 +23,7 @@ sudo sh install.sh
 sh install.sh --user --db-url 'postgres://user:password@host:5432/phira_mp_plus'
 ```
 
-默认目录：`PREFIX=~/.local`（二进制在 `~/.local/bin`）、`ETC_DIR=~/.config/phira-mp-plus`、`DATA_DIR=~/.local/share/phira-mp-plus`、`LOG_DIR=~/.local/state/phira-mp-plus/log`、`BACKUP_DIR=~/.local/state/phira-mp-plus/backups`；可用 `--prefix`/`--etc-dir`/`--data-dir`/`--log-dir`/`--backup-dir` 覆盖。未提供 `--db-url`/`--db-url-file` 时退出 `5`。安装会把 `$PREFIX/bin` 幂等写入当前 shell 的 rc（bash/zsh/fish/sh/ash，带 `# phira-mp-plus` 标记），`--no-modify-path` 关闭；GitHub Actions 写入 `$GITHUB_PATH`。`install`/`upgrade`/`rollback`/`uninstall`/`doctor` 均支持 `--user`；升级保留 `.bak`，卸载默认保留 data/config。
+默认目录：`PREFIX=~/.local`（二进制在 `~/.local/bin`）、`ETC_DIR=~/.config/pmpd`、`DATA_DIR=~/.local/share/pmpd`、`LOG_DIR=~/.local/state/pmpd/log`、`BACKUP_DIR=~/.local/state/pmpd/backups`；可用 `--prefix`/`--etc-dir`/`--data-dir`/`--log-dir`/`--backup-dir` 覆盖。未提供 `--db-url`/`--db-url-file` 时退出 `5`。安装会把 `$PREFIX/bin` 幂等写入当前 shell 的 rc（bash/zsh/fish/sh/ash，带 `# pmpd` 标记），`--no-modify-path` 关闭；GitHub Actions 写入 `$GITHUB_PATH`。`install`/`upgrade`/`rollback`/`uninstall`/`doctor` 均支持 `--user`；升级保留 `.bak`，卸载默认保留 data/config。
 
 | 命令 | 说明 |
 |---|---|
@@ -73,7 +73,7 @@ sudo -u postgres createdb phira_mp_plus
 ### 启动（环境变量方式）
 
 ```bash
-PM_DATABASE_URL="postgres://postgres:your_password@localhost:5432/phira_mp_plus" ./phira-mp-plus-server-linux-musl
+PM_DATABASE_URL="postgres://postgres:your_password@localhost:5432/phira_mp_plus" ./pmpd-linux-musl
 # （如需自定义其它配置，可用 --config 指定 server_config.yml）
 ```
 
@@ -106,7 +106,7 @@ _phira._tcp.example.com. 300 IN SRV 0 5 12346 game.example.com.
 - 配置文件不存在时自动生成完整模板；生成需要创建父目录并写盘。父目录不可创建、目标不可写、写盘后被截断或生成内容无法被 `config reload` 解析时，启动直接失败并返回非零退出码，错误信息包含具体路径与权限提示；不会静默降级为默认配置。
 - 配置文件存在但 YAML 解析失败或校验不通过时直接拒绝启动。
 - YAML 可以只写需要覆盖的字段，其余字段使用结构体默认值；未知字段会被忽略。
-- 只有显式提供的命令行参数才覆盖 YAML：`--port`、`--http-port`、`--forwarded-http-port`、`--monitor`、`--plugins-dir`、`--ext-file`、`--no-cli`。未提供的 CLI 参数不会再用其默认值覆盖 YAML。
+- 只有显式提供的命令行参数才覆盖 YAML：`--port`、`--http-port`、`--forwarded-http-port`、`--monitor`、`--plugins-dir`、`--ext-file`。未提供的 CLI 参数不会再用其默认值覆盖 YAML。
 - `config reload` 仍遵循同一优先级：显式 `--monitor` 不会被 YAML 重载覆盖；运行时或数据库维护的管理员/压测凭据在 YAML 与持久化文件均未声明时保持不变。
 - CLI `config reload` 与 OpenUDS `server.config_reload` 共用同一实现：先完整读取/解析/规范化/校验，全部成功后才提交到运行时；失败保留当前配置，两者失败语义一致（不会因为运行时锁被短暂持有而返回“忙”）。
 - `phira_api_endpoint` 在启动和重载时会去除首尾空白及末尾 `/`，并校验必须为 HTTP(S) URL。
@@ -199,7 +199,7 @@ wasm_runtime:
 | `phira_api_endpoint` | `String` | `https://phira.5wyxi.com` | 全局 Phira API 地址。认证默认访问它；房间未配置覆盖时，查谱面、查成绩也访问它。 |
 | `plugins_dir` | `String` | `plugins` | WASM 插件目录。服务端启动时会自动创建。 |
 | `extensions_file` | `String?` | `data/extensions.json` | 扩展数据持久化 JSON 路径。 |
-| `cli_enabled` | `bool` | `true` | 是否启用交互式 TUI/CLI 管理控制台。`--no-cli` 会覆盖为 false。 |
+| `cli_enabled` | `bool` | `true` | 已弃用：管理控制台已拆分到独立 `pmp` 客户端（经 OpenUDS 连接）；该键保留兼容，不再启动进程内控制台。 |
 | `chat_enabled` | `bool` | `true` | 是否允许聊天；可通过 `config reload` 热更新。 |
 | `max_rooms` | `usize?` | 不限制 | 最大房间数。达到上限后会拒绝继续创建房间；`production` profile 必须设为正整数。 |
 | `max_users_per_room` | `usize?` | 不限制 | 每个房间最大玩家数；设置时必须大于 0 且不超过 `max_sessions`。 |
@@ -440,7 +440,7 @@ filtered_player_ids:
   - 888888
 ```
 
-也可在 TUI/CLI 中维护：
+也可在 `pmp` 客户端中维护（`pmp exec ...` / attach 后输入）：
 
 ```text
 admin-id list
@@ -473,21 +473,20 @@ admin.set_ids
 
 ### TUI / 终端相关配置
 
-TUI 不使用 YAML 业务配置控制终端能力，而是根据运行环境自动判断：
+TUI 由独立客户端 `pmp` 提供（经 OpenUDS 连接 `pmpd`）；`pmpd` 自身不读取终端，也不受 `TERM`/tmux/Screen 影响。`pmp` 按运行环境自动选择 TUI 或行式输出：
 
-- `TERM`、`STY`、`TMUX` 用于识别 GNU Screen、tmux、Linux console 等环境。
-- GNU Screen、Linux console、`ansi`、`cons25` 等会进入保守模式，尽量避免备用屏幕、鼠标捕获和复杂控制序列。
-- `NO_COLOR=1` 会禁用颜色。
-- 非 TTY、systemd、重定向环境使用逐行控制台。
-- `--no-cli` 或 `cli_enabled: false` 会完全关闭交互式管理控制台。
+- 普通终端（tmux、xterm、WezTerm、iTerm、Kitty 等）使用完整 TUI；GNU Screen、Linux console、`ansi`/`cons25` 等低兼容终端使用保守 TUI（不启用备用屏幕、鼠标捕获与 Bracketed Paste，修正 Ctrl+H Backspace）。
+- 重定向、非 TTY 或 `--plain` 使用逐行模式；`NO_COLOR` 关闭颜色输出。
+- `pmp` 崩溃或断开不影响 `pmpd`；重新 attach 会重新读取当前快照与最近的日志历史。
+- OpenUDS 默认启用（`openuds.enabled: true`）；socket 路径留空时按 `$PMP_SOCKET` → `$XDG_RUNTIME_DIR/pmp/pmp.sock` → `/run/pmp/pmp.sock` 解析，目录 `0700`、socket `0600`，只接受同 UID 对端（`SO_PEERCRED`）。
 
 ### 日志配置
 
-日志文件基础名称来自启动参数 `--log-file`，默认 `phira-mp-plus`。日志等级使用 `RUST_LOG`：
+日志文件基础名称来自启动参数 `--log-file`，默认 `pmpd`。日志等级使用 `RUST_LOG`：
 
 ```bash
-RUST_LOG=info ./phira-mp-plus-server
-RUST_LOG=debug ./phira-mp-plus-server
+RUST_LOG=info ./pmpd
+RUST_LOG=debug ./pmpd
 ```
 
 `RUST_LOG` 只控制日志过滤级别，不会覆盖 `server_config.yml` 的业务字段。
@@ -517,10 +516,10 @@ Linux 下使用 `tikv-jemallocator` 替代 musl/glibc 默认分配器，并启�
 
 ```bash
 # 还原为 jemalloc 出厂默认值
-MALLOC_CONF=background_thread:false,dirty_decay_ms:10000,muzzy_decay_ms:10000 ./phira-mp-plus-server
+MALLOC_CONF=background_thread:false,dirty_decay_ms:10000,muzzy_decay_ms:10000 ./pmpd
 
 # 更激进：3 秒回收 + 打印统计
-MALLOC_CONF=background_thread:true,dirty_decay_ms:3000,muzzy_decay_ms:3000,stats_print:true ./phira-mp-plus-server
+MALLOC_CONF=background_thread:true,dirty_decay_ms:3000,muzzy_decay_ms:3000,stats_print:true ./pmpd
 ```
 
 ### 数据文件路径
@@ -562,7 +561,7 @@ WAL 提供本地节点持久性，不是复制。它无法在宿主机文件系�
 pmp-admin backup create /path/to/backup/dir
 ```
 
-`pmp-admin` 依次查找 `--config` > `$PMP_CONFIG` > `./server_config.yml` > `/etc/phira-mp-plus/server_config.yml`（`PMP_ETC_DIR` 可改标准配置目录）。标准安装可省略 `--config`；`data`/`plugins` 默认相对当前目录，建议在 systemd `WorkingDirectory`（`/var/lib/phira-mp-plus`）执行，或显式传 `--data-dir`/`--plugins-dir`。
+`pmp-admin` 依次查找 `--config` > `$PMP_CONFIG` > `./server_config.yml` > `/etc/pmpd/server_config.yml`（`PMP_ETC_DIR` 可改标准配置目录）。标准安装可省略 `--config`；`data`/`plugins` 默认相对当前目录，建议在 systemd `WorkingDirectory`（`/var/lib/pmpd`）执行，或显式传 `--data-dir`/`--plugins-dir`。
 
 备份内容（必需项缺失时备份失败）：
 - `server_config.yml`
@@ -587,7 +586,7 @@ pmp-admin backup verify /path/to/backup/dir
 
 ```bash
 # 0. 停止服务（Docker 用 docker compose stop）
-sudo systemctl stop phira-mp-plus
+sudo systemctl stop pmpd
 
 # 1. 预演：只列出将恢复/覆盖的文件，不写入
 pmp-admin backup restore --dry-run /path/to/backup/dir
@@ -599,7 +598,7 @@ pmp-admin backup create /path/to/pre-restore-backup
 pmp-admin backup restore /path/to/backup/dir --yes --overwrite
 ```
 
-`pmp-admin` 检测到 `phira-mp-plus` systemd 服务（`PMP_SERVICE_NAME` 可改）active，或 `$PMP_PID_FILE`（默认 `$XDG_RUNTIME_DIR/phira-mp-plus.pid`、`~/.local/state/phira-mp-plus/phira-mp-plus.pid`）指向的进程存活时，默认拒绝恢复；确认服务已停止，或显式加 `--allow-running`。
+`pmp-admin` 检测到 `pmpd` systemd 服务（`PMP_SERVICE_NAME` 可改）active，或 `$PMP_PID_FILE`（默认 `$XDG_RUNTIME_DIR/pmpd.pid`、`~/.local/state/pmpd/pmpd.pid`）指向的进程存活时，默认拒绝恢复；确认服务已停止，或显式加 `--allow-running`。
 
 `pmp-admin restore ...` 是 `backup restore` 的别名。没有 `--yes` 不会写任何文件；目标文件已存在且未给 `--overwrite` 时明确拒绝覆盖。恢复要求 PATH 中有 `pg_restore`；`pg_restore` 缺失或失败时整体失败，文件恢复不会执行，并提示使用恢复前备份的 `postgres.dump` 手工回滚数据库。
 
@@ -687,29 +686,29 @@ PMP 配置支持 YAML 文件、环境变量、CLI 参数三层覆盖（优先 CL
 pmp-admin backup create /tmp/pre-upgrade-backup
 
 # 2. 替换二进制
-cp phira-mp-plus-server /usr/local/bin/
-systemctl restart phira-mp-plus
+cp pmpd /usr/local/bin/
+systemctl restart pmpd
 
 # 3. 验证
-systemctl status phira-mp-plus
-journalctl -u phira-mp-plus -n 50
+systemctl status pmpd
+journalctl -u pmpd -n 50
 ```
 
 #### 回滚步骤
 
 ```bash
 # 1. 停止服务
-systemctl stop phira-mp-plus
+systemctl stop pmpd
 
 # 2. 恢复旧二进制
-cp phira-mp-plus-server.bak /usr/local/bin/phira-mp-plus-server
+cp pmpd.bak /usr/local/bin/pmpd
 
 # 3. 如需恢复数据：先 --dry-run 检查计划；实际恢复需要 --yes；目标已存在时加 --overwrite
 pmp-admin backup restore /tmp/pre-upgrade-backup --yes --overwrite
 
 # 4. 启动并验证
-systemctl start phira-mp-plus
-systemctl status phira-mp-plus
+systemctl start pmpd
+systemctl status pmpd
 ```
 
 #### 迁移注意事项
@@ -739,20 +738,20 @@ systemctl status phira-mp-plus
 #### 服务器无法启动
 
 ```bash
-# 检查配置（服务器交互式控制台内执行 check-config）
+# 检查配置（`pmp exec check-config` 或 attach 后在控制台执行）
 # 无服务器时直接检查 server_config.yml
 
 # 检查端口占用
 ss -tlnp | grep 12346
 
 # 查看日志
-journalctl -u phira-mp-plus -n 100 --no-pager
+journalctl -u pmpd -n 100 --no-pager
 ```
 
 #### 玩家无法连接
 
-1. `systemctl status phira-mp-plus` 确认服务器运行
-2. 在服务器交互式控制台执行 `rooms` 查看房间列表
+1. `systemctl status pmpd` 确认服务器运行
+2. 在 `pmp` 客户端执行 `rooms` 查看房间列表（`pmp exec rooms`）
 3. 检查防火墙端口
 4. 检查认证服务可用性
 
@@ -780,7 +779,7 @@ plugin reload         # 重载全部插件
 **处理**：
 1. 检查 PostgreSQL 状态：`systemctl status postgresql`
 2. 数据库恢复后 PMP 自动重试并恢复
-3. 如自动恢复失败：`systemctl restart phira-mp-plus`
+3. 如自动恢复失败：`systemctl restart pmpd`
 
 #### 2. WAL 损坏
 

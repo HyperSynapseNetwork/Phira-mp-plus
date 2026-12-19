@@ -13,12 +13,12 @@ REPO=${PMP_REPO:-HyperSynapseNetwork/Phira-mp-plus}
 DEFAULT_BASE_URL="https://github.com/${REPO}/releases/download"
 API_LATEST="https://api.github.com/repos/${REPO}/releases/latest"
 
-PREFIX=${PMP_PREFIX:-/opt/phira-mp-plus}
-ETC_DIR=${PMP_ETC_DIR:-/etc/phira-mp-plus}
-DATA_DIR=${PMP_DATA_DIR:-/var/lib/phira-mp-plus}
-LOG_DIR=${PMP_LOG_DIR:-/var/log/phira-mp-plus}
-BACKUP_DIR=${PMP_BACKUP_DIR:-/var/lib/phira-mp-plus-backups}
-SERVICE_NAME=${PMP_SERVICE_NAME:-phira-mp-plus}
+PREFIX=${PMP_PREFIX:-/opt/pmpd}
+ETC_DIR=${PMP_ETC_DIR:-/etc/pmpd}
+DATA_DIR=${PMP_DATA_DIR:-/var/lib/pmpd}
+LOG_DIR=${PMP_LOG_DIR:-/var/log/pmpd}
+BACKUP_DIR=${PMP_BACKUP_DIR:-/var/lib/pmpd-backups}
+SERVICE_NAME=${PMP_SERVICE_NAME:-pmpd}
 SERVICE_USER=${PMP_USER:-pmp}
 # Path overrides given through the environment keep priority over the --user
 # defaults; explicit flags always win (applied after argument parsing).
@@ -46,6 +46,7 @@ COMMAND=""
 VERSION=""
 BASE_URL=${PMP_BASE_URL:-$DEFAULT_BASE_URL}
 LOCAL_BINARY=""
+LOCAL_CLIENT=""
 LOCAL_ADMIN=""
 JSON=0
 YES=0
@@ -73,6 +74,7 @@ UPDATED=0
 INSTALLED_VERSION=""
 NO_FINAL_JSON=0
 STAGED_ADMIN=""
+STAGED_CLIENT=""
 PG_PKG_MANAGER=""
 BIN_DIR=""
 PREFIX_SET=0
@@ -172,20 +174,21 @@ usage() {
   --version vX.Y.Z        精确版本；默认取 GitHub 最新 Release。
   --base-url URL          Release 下载基址（默认官方 GitHub Releases；必须 https）。
                           可用环境变量 PMP_BASE_URL 设置镜像/代理基址。
-  --local-binary PATH     离线安装/升级（跳过下载）。
+  --local-binary PATH     离线安装/升级 pmpd（跳过下载）。
+  --local-client PATH     离线安装 pmp 客户端（省略时尝试 local-binary 同目录）。
   --local-admin PATH      离线安装 pmp-admin（省略时尝试 local-binary 同目录）。
 
 路径与身份:
-  --prefix DIR            二进制与 VERSION 标记（默认 /opt/phira-mp-plus；--user 时 ~/.local）。
-  --etc-dir DIR           server_config.yml（默认 /etc/phira-mp-plus；--user 时 ~/.config/phira-mp-plus）。
-  --data-dir DIR          data/WAL（默认 /var/lib/phira-mp-plus；--user 时 ~/.local/share/phira-mp-plus）。
-  --log-dir DIR           日志目录（默认 /var/log/phira-mp-plus；--user 时 ~/.local/state/phira-mp-plus/log）。
-  --backup-dir DIR        升级快照（默认 /var/lib/phira-mp-plus-backups；--user 时 ~/.local/state/phira-mp-plus/backups）。
+  --prefix DIR            二进制与 VERSION 标记（默认 /opt/pmpd；--user 时 ~/.local）。
+  --etc-dir DIR           server_config.yml（默认 /etc/pmpd；--user 时 ~/.config/pmpd）。
+  --data-dir DIR          data/WAL（默认 /var/lib/pmpd；--user 时 ~/.local/share/pmpd）。
+  --log-dir DIR           日志目录（默认 /var/log/pmpd；--user 时 ~/.local/state/pmpd/log）。
+  --backup-dir DIR        升级快照（默认 /var/lib/pmpd-backups；--user 时 ~/.local/state/pmpd/backups）。
   --user                  用户级安装：无需 root、不创建 systemd、不自动安装依赖/PostgreSQL；
                           二进制装入 DIR/bin，必须自备 --db-url/--db-url-file。
   --user NAME             系统级安装时指定服务账号（默认 pmp，不存在时创建）。
   --no-modify-path        --user 时不把 DIR/bin 写入 shell rc 与 $GITHUB_PATH。
-  --service-name NAME     systemd unit 名称（默认 phira-mp-plus）。
+  --service-name NAME     systemd unit 名称（默认 pmpd）。
   --no-service            不写/不启动 systemd（容器或测试环境）。
 
 配置:
@@ -219,12 +222,12 @@ usage() {
 默认 install 未指定 --db-url/--db-url-file 时，会自动识别 apt-get/dnf/yum/apk，
 安装缺失的 curl、ca-certificates 与本机 PostgreSQL，启动数据库并创建
 角色 pmp / 数据库 phira_mp_plus；随机密码写入
-$ETC_DIR/database_url（0600，默认 /etc/phira-mp-plus/database_url）。
+$ETC_DIR/database_url（0600，默认 /etc/pmpd/database_url）。
 --no-deps 可完全关闭自动依赖；--dry-run 只打印计划。
 
 --user 模式不会执行上述自动依赖/建库步骤；缺少数据库 URL 时直接退出 5。
 安装完成后会把 $PREFIX/bin 写入当前 shell 的 rc（bash/zsh/fish/sh/ash，
-带 # phira-mp-plus 标记；GitHub Actions 写入 $GITHUB_PATH），并打印
+带 # pmpd 标记；GitHub Actions 写入 $GITHUB_PATH），并打印
 source/新终端提示。发布产物为静态 musl；x86_64 为通用 baseline（不要求 AVX2），
 仅支持 Linux x86_64/aarch64，不支持 macOS/Windows 服务端。
 
@@ -344,9 +347,18 @@ print_platform_hint() {
 asset_name() {
   arch=$1
   case $arch in
-    x86_64) printf 'phira-mp-plus-server-linux-musl' ;;
-    aarch64) printf 'phira-mp-plus-server-linux-arm64-musl' ;;
+    x86_64) printf 'pmpd-linux-musl' ;;
+    aarch64) printf 'pmpd-linux-arm64-musl' ;;
     *) fail 3 "no release asset for $arch" ;;
+  esac
+}
+
+client_asset_name() {
+  arch=$1
+  case $arch in
+    x86_64) printf 'pmp-linux-musl' ;;
+    aarch64) printf 'pmp-linux-arm64-musl' ;;
+    *) fail 3 "no pmp client release asset for $arch" ;;
   esac
 }
 
@@ -503,7 +515,9 @@ Type=simple
 User=${SERVICE_USER}
 Group=${SERVICE_USER}
 WorkingDirectory=${DATA_DIR}
-ExecStart=${PREFIX}/phira-mp-plus-server --config ${ETC_DIR}/server_config.yml --no-cli
+ExecStart=${PREFIX}/pmpd --config ${ETC_DIR}/server_config.yml
+RuntimeDirectory=pmp
+RuntimeDirectoryMode=0700
 Restart=on-failure
 RestartSec=5
 KillSignal=SIGTERM
@@ -608,17 +622,21 @@ verify_artifact() {
 download_release() {
   arch=$(detect_arch)
   asset=$(asset_name "$arch")
+  client_asset=$(client_asset_name "$arch")
   admin_asset=$(admin_asset_name "$arch")
   TMP_DIR=$(mktemp -d "${TMPDIR:-/tmp}/pmp-install.XXXXXX")
   trap 'cleanup_tmp' EXIT INT TERM HUP
-  say "downloading ${VERSION} (${asset} + ${admin_asset})…"
+  say "downloading ${VERSION} (${asset} + ${client_asset} + ${admin_asset})…"
   fetch "${BASE_URL}/${VERSION}/${asset}" "${TMP_DIR}/server"
   fetch "${BASE_URL}/${VERSION}/SHA256SUMS" "${TMP_DIR}/SHA256SUMS"
   verify_artifact "${TMP_DIR}/server" "${TMP_DIR}/SHA256SUMS" "$asset"
+  fetch "${BASE_URL}/${VERSION}/${client_asset}" "${TMP_DIR}/pmp"
+  verify_artifact "${TMP_DIR}/pmp" "${TMP_DIR}/SHA256SUMS" "$client_asset"
   fetch "${BASE_URL}/${VERSION}/${admin_asset}" "${TMP_DIR}/pmp-admin"
   verify_artifact "${TMP_DIR}/pmp-admin" "${TMP_DIR}/SHA256SUMS" "$admin_asset"
-  chmod 0755 "${TMP_DIR}/server" "${TMP_DIR}/pmp-admin"
+  chmod 0755 "${TMP_DIR}/server" "${TMP_DIR}/pmp" "${TMP_DIR}/pmp-admin"
   STAGED_BINARY="${TMP_DIR}/server"
+  STAGED_CLIENT="${TMP_DIR}/pmp"
   STAGED_ADMIN="${TMP_DIR}/pmp-admin"
 }
 
@@ -1067,7 +1085,7 @@ ensure_dirs() {
 path_entry_present() {
   path_rc=$1
   [ -f "$path_rc" ] || return 1
-  grep -Fq '# phira-mp-plus' "$path_rc" && grep -Fq "$BIN_DIR" "$path_rc"
+  grep -Fq '# pmpd' "$path_rc" && grep -Fq "$BIN_DIR" "$path_rc"
 }
 
 write_path_entry() {
@@ -1102,7 +1120,7 @@ write_path_entry() {
   case ${SHELL##*/} in
     fish)
       if {
-        printf '\n# phira-mp-plus\n'
+        printf '\n# pmpd\n'
         printf 'if not contains "%s" $PATH\n' "$BIN_DIR"
         printf '    set -gx PATH "%s" $PATH\n' "$BIN_DIR"
         printf 'end\n'
@@ -1115,7 +1133,7 @@ write_path_entry() {
       ;;
     *)
       if {
-        printf '\n# phira-mp-plus\n'
+        printf '\n# pmpd\n'
         printf 'export PATH="%s:$PATH"\n' "$BIN_DIR"
       } >>"$PATH_RC" 2>/dev/null; then
         PATH_RC_UPDATED=1
@@ -1143,7 +1161,8 @@ print_next_steps() {
       esac
     fi
   fi
-  say "start: cd ${DATA_DIR} && ${BIN_DIR}/phira-mp-plus-server --config ${ETC_DIR}/server_config.yml"
+  say "start: cd ${DATA_DIR} && ${BIN_DIR}/pmpd --config ${ETC_DIR}/server_config.yml"
+  say "client: ${BIN_DIR}/pmp (attach over OpenUDS; default socket \$PMP_SOCKET / \$XDG_RUNTIME_DIR/pmp/pmp.sock / /run/pmp/pmp.sock)"
 }
 
 write_config() {
@@ -1170,11 +1189,11 @@ write_config() {
 
 install_binary() {
   binary=$1
-  staged="${BIN_DIR}/.phira-mp-plus-server.$$"
+  staged="${BIN_DIR}/.pmpd.$$"
   cp "$binary" "$staged" || fail 7 "cannot stage binary"
   chmod 0755 "$staged" || { rm -f "$staged"; fail 7 "cannot chmod staged binary"; }
   sync 2>/dev/null || true
-  if ! mv -f "$staged" "${BIN_DIR}/phira-mp-plus-server"; then
+  if ! mv -f "$staged" "${BIN_DIR}/pmpd"; then
     rm -f "$staged"
     fail 7 "cannot install binary"
   fi
@@ -1192,6 +1211,34 @@ install_admin_binary() {
     rm -f "$staged"
     fail 7 "cannot install pmp-admin"
   fi
+}
+
+install_client_binary() {
+  [ -n "$STAGED_CLIENT" ] || return 0
+  staged="${BIN_DIR}/.pmp.$$"
+  cp "$STAGED_CLIENT" "$staged" || fail 7 "cannot stage pmp client"
+  chmod 0755 "$staged" || { rm -f "$staged"; fail 7 "cannot chmod staged pmp client"; }
+  sync 2>/dev/null || true
+  if ! mv -f "$staged" "${BIN_DIR}/pmp"; then
+    rm -f "$staged"
+    fail 7 "cannot install pmp client"
+  fi
+}
+
+stage_local_client() {
+  if [ -n "$LOCAL_CLIENT" ]; then
+    [ -x "$LOCAL_CLIENT" ] || fail 4 "local pmp client binary is not executable: $LOCAL_CLIENT"
+    STAGED_CLIENT=$LOCAL_CLIENT
+    return 0
+  fi
+  if [ -n "$LOCAL_BINARY" ]; then
+    candidate="$(dirname "$LOCAL_BINARY")/pmp"
+    if [ -x "$candidate" ]; then
+      STAGED_CLIENT=$candidate
+      return 0
+    fi
+  fi
+  warn "pmp client not provided (--local-client PATH); install the matching release asset to use the TUI/CLI"
 }
 
 stage_local_admin() {
@@ -1281,7 +1328,7 @@ health_check() {
 cmd_install() {
   print_platform_hint
   need_root
-  if [ ! -x "${BIN_DIR}/phira-mp-plus-server" ]; then
+  if [ ! -x "${BIN_DIR}/pmpd" ]; then
     if port_in_use "$PORT"; then
       fail 3 "TCP port $PORT is already in use"
     fi
@@ -1308,6 +1355,7 @@ cmd_install() {
     [ -x "$LOCAL_BINARY" ] || fail 4 "local binary is not executable: $LOCAL_BINARY"
     STAGED_BINARY=$LOCAL_BINARY
     VERSION=${VERSION:-vlocal}
+    stage_local_client
     stage_local_admin
   else
     resolve_version
@@ -1318,6 +1366,7 @@ cmd_install() {
   ensure_user
   ensure_dirs
   install_binary "$STAGED_BINARY"
+  install_client_binary
   install_admin_binary
   write_config "${ETC_DIR}/server_config.yml"
   if [ "$NO_SERVICE" -eq 0 ] && [ "$INIT" = "systemd" ]; then
@@ -1340,7 +1389,7 @@ cmd_install() {
 
 cmd_upgrade() {
   need_root
-  [ -x "${BIN_DIR}/phira-mp-plus-server" ] || fail 3 "no existing installation in $BIN_DIR"
+  [ -x "${BIN_DIR}/pmpd" ] || fail 3 "no existing installation in $BIN_DIR"
   current=$(cat "${BIN_DIR}/VERSION" 2>/dev/null || echo unknown)
   resolve_version
   if [ "$VERSION" = "v${current}" ] && [ -z "$LOCAL_BINARY" ]; then
@@ -1359,6 +1408,7 @@ cmd_upgrade() {
   if [ -n "$LOCAL_BINARY" ]; then
     [ -x "$LOCAL_BINARY" ] || fail 4 "local binary is not executable: $LOCAL_BINARY"
     STAGED_BINARY=$LOCAL_BINARY
+    stage_local_client
     stage_local_admin
   else
     download_release
@@ -1366,8 +1416,12 @@ cmd_upgrade() {
 
   snapshot="${BACKUP_DIR}/$(date -u +%Y%m%dT%H%M%SZ)"
   mkdir -p "$snapshot" || fail 6 "cannot create backup dir $snapshot"
-  cp "${BIN_DIR}/phira-mp-plus-server" "${BIN_DIR}/phira-mp-plus-server.bak" || fail 7 "cannot back up binary"
-  chmod 0755 "${BIN_DIR}/phira-mp-plus-server.bak"
+  cp "${BIN_DIR}/pmpd" "${BIN_DIR}/pmpd.bak" || fail 7 "cannot back up binary"
+  chmod 0755 "${BIN_DIR}/pmpd.bak"
+  if [ -x "${BIN_DIR}/pmp" ]; then
+    cp "${BIN_DIR}/pmp" "${BIN_DIR}/pmp.bak" || fail 7 "cannot back up pmp client"
+    chmod 0755 "${BIN_DIR}/pmp.bak"
+  fi
   cp "${BIN_DIR}/VERSION" "${BIN_DIR}/VERSION.bak" 2>/dev/null || true
   cp "${BIN_DIR}/VERSION" "$snapshot/VERSION" 2>/dev/null || true
   cp "${ETC_DIR}/server_config.yml" "$snapshot/server_config.yml" 2>/dev/null || true
@@ -1382,6 +1436,7 @@ cmd_upgrade() {
 
   stop_service
   install_binary "$STAGED_BINARY"
+  install_client_binary
   install_admin_binary
   write_config "${ETC_DIR}/server_config.yml"
   if [ "$USER_MODE" -eq 1 ]; then
@@ -1392,7 +1447,10 @@ cmd_upgrade() {
     stop_service
     schema_after=$(read_schema_version)
     if [ "$schema_before" != "unknown" ] && [ "$schema_after" != "unknown" ] && [ "$schema_before" = "$schema_after" ]; then
-      cp "${BIN_DIR}/phira-mp-plus-server.bak" "${BIN_DIR}/phira-mp-plus-server" || true
+      cp "${BIN_DIR}/pmpd.bak" "${BIN_DIR}/pmpd" || true
+      if [ -x "${BIN_DIR}/pmp.bak" ]; then
+        cp "${BIN_DIR}/pmp.bak" "${BIN_DIR}/pmp" || true
+      fi
       printf '%s\n' "$current" >"${BIN_DIR}/VERSION"
       start_service || warn "service restart failed after restoring the previous binary"
     fi
@@ -1417,7 +1475,11 @@ cmd_upgrade() {
   schema_guard
   warn "health checks failed; rolling back to ${current}"
   stop_service
-  cp "${BIN_DIR}/phira-mp-plus-server.bak" "${BIN_DIR}/phira-mp-plus-server" || fail 9 "cannot restore .bak"
+  cp "${BIN_DIR}/pmpd.bak" "${BIN_DIR}/pmpd" || fail 9 "cannot restore .bak"
+  if [ -x "${BIN_DIR}/pmp.bak" ]; then
+    cp "${BIN_DIR}/pmp.bak" "${BIN_DIR}/pmp" || fail 9 "cannot restore pmp client .bak"
+    chmod 0755 "${BIN_DIR}/pmp"
+  fi
   printf '%s\n' "$current" >"${BIN_DIR}/VERSION"
   start_service || warn "service restart failed after rollback"
   health_check || warn "rolled back but health checks still fail; inspect the service"
@@ -1426,7 +1488,7 @@ cmd_upgrade() {
 
 cmd_rollback() {
   need_root
-  [ -x "${BIN_DIR}/phira-mp-plus-server.bak" ] || fail 9 "no .bak binary to roll back to"
+  [ -x "${BIN_DIR}/pmpd.bak" ] || fail 9 "no .bak binary to roll back to"
   if [ "$ALLOW_SCHEMA_MISMATCH" -ne 1 ]; then
     snapshot=$(ls -1d "${BACKUP_DIR}"/[0-9]* 2>/dev/null | sort | tail -n 1)
     if [ -n "$snapshot" ] && [ -r "$snapshot/db_schema_version" ]; then
@@ -1441,8 +1503,12 @@ cmd_rollback() {
   current=$(cat "${BIN_DIR}/VERSION" 2>/dev/null || echo unknown)
   rolled=$(cat "${BIN_DIR}/VERSION.bak" 2>/dev/null || echo "$current")
   stop_service
-  cp "${BIN_DIR}/phira-mp-plus-server.bak" "${BIN_DIR}/phira-mp-plus-server" || fail 9 "cannot restore .bak"
-  chmod 0755 "${BIN_DIR}/phira-mp-plus-server"
+  cp "${BIN_DIR}/pmpd.bak" "${BIN_DIR}/pmpd" || fail 9 "cannot restore .bak"
+  chmod 0755 "${BIN_DIR}/pmpd"
+  if [ -x "${BIN_DIR}/pmp.bak" ]; then
+    cp "${BIN_DIR}/pmp.bak" "${BIN_DIR}/pmp" || fail 9 "cannot restore pmp client .bak"
+    chmod 0755 "${BIN_DIR}/pmp"
+  fi
   printf '%s\n' "$rolled" >"${BIN_DIR}/VERSION"
   if [ "$USER_MODE" -eq 1 ]; then
     say "rolled back to ${rolled} in ${BIN_DIR}; restart the running server to use the restored binary"
@@ -1465,7 +1531,7 @@ cmd_uninstall() {
     rm -f "/etc/systemd/system/${SERVICE_NAME}.service"
     systemctl daemon-reload >/dev/null 2>&1 || true
   fi
-  rm -f "${BIN_DIR}/phira-mp-plus-server" "${BIN_DIR}/phira-mp-plus-server.bak" "${BIN_DIR}/pmp-admin" "${BIN_DIR}/VERSION" "${BIN_DIR}/VERSION.bak"
+  rm -f "${BIN_DIR}/pmpd" "${BIN_DIR}/pmpd.bak" "${BIN_DIR}/pmp" "${BIN_DIR}/pmp.bak" "${BIN_DIR}/pmp-admin" "${BIN_DIR}/VERSION" "${BIN_DIR}/VERSION.bak"
   if [ "$USER_MODE" -eq 1 ]; then
     say "removed binaries from ${BIN_DIR} (data/config kept; shell rc PATH entries left unchanged)"
   else
@@ -1481,10 +1547,15 @@ cmd_doctor() {
   doctor_mode=system
   [ "$USER_MODE" -eq 1 ] && doctor_mode=user
   say "environment: os=$(detect_os) arch=$(detect_arch) libc=$(detect_libc) init=$INIT mode=$doctor_mode"
-  if [ -x "${BIN_DIR}/phira-mp-plus-server" ]; then
+  if [ -x "${BIN_DIR}/pmpd" ]; then
     say "binary: $(cat "${BIN_DIR}/VERSION" 2>/dev/null || echo unknown) at ${BIN_DIR}"
   else
     warn "binary missing at ${BIN_DIR}"
+  fi
+  if [ -x "${BIN_DIR}/pmp" ]; then
+    say "client: ${BIN_DIR}/pmp"
+  else
+    warn "client missing at ${BIN_DIR}/pmp (TUI/CLI unavailable)"
   fi
   if [ -x "${BIN_DIR}/pmp-admin" ]; then
     say "admin tool: ${BIN_DIR}/pmp-admin"
@@ -1530,8 +1601,10 @@ self_test() {
   trap 'rm -rf "$tmp"' EXIT INT TERM HUP
   TMP_DIR=$tmp
 
-  [ "$(asset_name x86_64)" = "phira-mp-plus-server-linux-musl" ] || fail 1 "asset x86_64"
-  [ "$(asset_name aarch64)" = "phira-mp-plus-server-linux-arm64-musl" ] || fail 1 "asset aarch64"
+  [ "$(asset_name x86_64)" = "pmpd-linux-musl" ] || fail 1 "asset x86_64"
+  [ "$(asset_name aarch64)" = "pmpd-linux-arm64-musl" ] || fail 1 "asset aarch64"
+  [ "$(client_asset_name x86_64)" = "pmp-linux-musl" ] || fail 1 "client asset x86_64"
+  [ "$(client_asset_name aarch64)" = "pmp-linux-arm64-musl" ] || fail 1 "client asset aarch64"
   [ "$(admin_asset_name x86_64)" = "pmp-admin-linux-musl" ] || fail 1 "admin asset x86_64"
   [ "$(admin_asset_name aarch64)" = "pmp-admin-linux-arm64-musl" ] || fail 1 "admin asset aarch64"
 
@@ -1595,13 +1668,16 @@ self_test() {
   backups="$sandbox/backups"
   fake1="$tmp/fake-v1"
   fake2="$tmp/fake-v2"
+  fake_client="$tmp/fake-pmp"
   fake_admin="$tmp/fake-admin"
   cp /bin/true "$fake1"
   cp /bin/true "$fake2"
+  cp /bin/true "$fake_client"
   cp /bin/true "$fake_admin"
   run_installer() {
     sh "$0" "$@" --prefix "$prefix" --etc-dir "$etc" --data-dir "$data" \
       --log-dir "$logs" --backup-dir "$backups" --user "$(id -un)" \
+      --local-client "$fake_client" \
       --local-admin "$fake_admin" \
       --no-service --no-deps --skip-health --skip-db-check --non-interactive \
       --db-url 'postgres://u:p@127.0.0.1/db'
@@ -1622,7 +1698,8 @@ self_test() {
     fail 1 "dry-run --json is not valid JSON"
 
   run_installer install --local-binary "$fake1" --version v1.0.0 >/dev/null
-  [ -x "$prefix/phira-mp-plus-server" ] || fail 1 "install did not place the binary"
+  [ -x "$prefix/pmpd" ] || fail 1 "install did not place the binary"
+  [ -x "$prefix/pmp" ] || fail 1 "install did not place the pmp client"
   [ -x "$prefix/pmp-admin" ] || fail 1 "install did not place pmp-admin"
   "$prefix/pmp-admin" >/dev/null 2>&1 || fail 1 "installed pmp-admin is not executable"
   [ "$(cat "$prefix/VERSION")" = "1.0.0" ] || fail 1 "install version marker"
@@ -1635,7 +1712,8 @@ self_test() {
   grep -Fq 'sentinel: true' "$etc/server_config.yml" || fail 1 "re-install overwrote config"
 
   run_installer upgrade --local-binary "$fake2" --version v1.1.0 >/dev/null
-  [ -x "$prefix/phira-mp-plus-server.bak" ] || fail 1 "upgrade did not keep .bak"
+  [ -x "$prefix/pmpd.bak" ] || fail 1 "upgrade did not keep .bak"
+  [ -x "$prefix/pmp.bak" ] || fail 1 "upgrade did not keep the client .bak"
   latest_snapshot=$(ls -1d "$backups"/* 2>/dev/null | sort | tail -n 1)
   [ -r "$latest_snapshot/db_schema_version" ] || fail 1 "upgrade did not record schema"
   [ -f "$latest_snapshot/wal_dlq_manifest" ] || fail 1 "upgrade did not record WAL/DLQ layout"
@@ -1645,7 +1723,8 @@ self_test() {
   [ "$(cat "$prefix/VERSION")" = "1.0.0" ] || fail 1 "rollback did not restore version"
 
   run_installer uninstall >/dev/null
-  [ ! -e "$prefix/phira-mp-plus-server" ] || fail 1 "uninstall kept the binary"
+  [ ! -e "$prefix/pmpd" ] || fail 1 "uninstall kept the binary"
+  [ ! -e "$prefix/pmp" ] || fail 1 "uninstall kept the pmp client"
   [ ! -e "$prefix/pmp-admin" ] || fail 1 "uninstall kept pmp-admin"
   [ -f "$etc/server_config.yml" ] || fail 1 "uninstall deleted config without --purge"
 
@@ -1962,15 +2041,15 @@ EOF
   sums_file="$tmp/SHA256SUMS"
   printf 'release payload\n' >"$asset_file"
   asset_sum=$(sha256sum "$asset_file" | awk '{print $1}')
-  printf '%s  %s\n' "$asset_sum" phira-mp-plus-server-linux-musl >"$sums_file"
-  verify_artifact "$asset_file" "$sums_file" phira-mp-plus-server-linux-musl >/dev/null ||
+  printf '%s  %s\n' "$asset_sum" pmpd-linux-musl >"$sums_file"
+  verify_artifact "$asset_file" "$sums_file" pmpd-linux-musl >/dev/null ||
     fail 1 "checksum verification rejected a matching asset"
   check_status=0
   ( verify_artifact "$asset_file" "$sums_file" pmp-admin-linux-musl ) >/dev/null 2>&1 || check_status=$?
   [ "$check_status" -eq 4 ] || fail 1 "missing checksum entry exited $check_status (want 4)"
   printf 'tampered payload\n' >"$asset_file"
   check_status=0
-  ( verify_artifact "$asset_file" "$sums_file" phira-mp-plus-server-linux-musl ) >/dev/null 2>&1 || check_status=$?
+  ( verify_artifact "$asset_file" "$sums_file" pmpd-linux-musl ) >/dev/null 2>&1 || check_status=$?
   [ "$check_status" -eq 4 ] || fail 1 "checksum mismatch exited $check_status (want 4)"
   unknown_status=0
   /bin/sh "$0" --unsupported-option --dry-run --non-interactive >/dev/null 2>&1 || unknown_status=$?
@@ -2012,7 +2091,8 @@ EOF
       PM_DATABASE_URL= PM_DATABASE_URL_FILE= \
       PATH="$user_tools:$PATH" USER_TOOL_LOG="$user_tool_log" \
       PMP_PG_SERVER_BIN=/nonexistent \
-      /bin/sh "$0" --user --local-binary "$fake1" --local-admin "$fake_admin" \
+      /bin/sh "$0" --user --local-binary "$fake1" --local-client "$fake_client" \
+        --local-admin "$fake_admin" \
         --version v1.0.0 --db-url 'postgres://u:p@127.0.0.1/db' --skip-db-check --skip-health \
         --non-interactive "$@"
   }
@@ -2021,21 +2101,22 @@ EOF
   mkdir -p "$user_home"
   run_user_installer "$user_home" /bin/bash install >/dev/null ||
     fail 1 "user-mode install failed"
-  [ -x "$user_home/.local/bin/phira-mp-plus-server" ] || fail 1 "user-mode server binary missing"
+  [ -x "$user_home/.local/bin/pmpd" ] || fail 1 "user-mode server binary missing"
+  [ -x "$user_home/.local/bin/pmp" ] || fail 1 "user-mode pmp client missing"
   [ -x "$user_home/.local/bin/pmp-admin" ] || fail 1 "user-mode pmp-admin missing"
-  [ -f "$user_home/.config/phira-mp-plus/server_config.yml" ] || fail 1 "user-mode config missing"
-  [ -d "$user_home/.local/share/phira-mp-plus" ] || fail 1 "user-mode data dir missing"
-  [ -d "$user_home/.local/state/phira-mp-plus/log" ] || fail 1 "user-mode log dir missing"
-  [ -d "$user_home/.local/state/phira-mp-plus/backups" ] || fail 1 "user-mode backup dir missing"
+  [ -f "$user_home/.config/pmpd/server_config.yml" ] || fail 1 "user-mode config missing"
+  [ -d "$user_home/.local/share/pmpd" ] || fail 1 "user-mode data dir missing"
+  [ -d "$user_home/.local/state/pmpd/log" ] || fail 1 "user-mode log dir missing"
+  [ -d "$user_home/.local/state/pmpd/backups" ] || fail 1 "user-mode backup dir missing"
   [ "$(cat "$user_home/.local/bin/VERSION")" = "1.0.0" ] || fail 1 "user-mode version marker"
-  grep -Fq '# phira-mp-plus' "$user_home/.bashrc" || fail 1 "bashrc marker missing"
+  grep -Fq '# pmpd' "$user_home/.bashrc" || fail 1 "bashrc marker missing"
   grep -Fq "$user_home/.local/bin" "$user_home/.bashrc" || fail 1 "bashrc PATH missing"
-  [ "$(grep -c '# phira-mp-plus' "$user_home/.bashrc")" = "1" ] || fail 1 "bashrc marker duplicated"
+  [ "$(grep -c '# pmpd' "$user_home/.bashrc")" = "1" ] || fail 1 "bashrc marker duplicated"
 
   # Second install is idempotent and must not call systemctl/package managers.
   run_user_installer "$user_home" /bin/bash install >/dev/null ||
     fail 1 "repeat user-mode install failed"
-  [ "$(grep -c '# phira-mp-plus' "$user_home/.bashrc")" = "1" ] ||
+  [ "$(grep -c '# pmpd' "$user_home/.bashrc")" = "1" ] ||
     fail 1 "repeat install duplicated the PATH entry"
   [ ! -s "$user_tool_log" ] || fail 1 "user-mode install invoked systemctl or a package manager"
 
@@ -2045,13 +2126,13 @@ EOF
   mkdir -p "$user_home_custom"
   run_user_installer "$user_home_custom" /bin/bash install --prefix "$user_custom" >/dev/null ||
     fail 1 "user-mode install with --prefix failed"
-  [ -x "$user_custom/bin/phira-mp-plus-server" ] || fail 1 "--prefix was not honored in user mode"
+  [ -x "$user_custom/bin/pmpd" ] || fail 1 "--prefix was not honored in user mode"
 
   # Upgrade keeps .bak; rollback restores it; uninstall keeps config by default.
   run_user_installer "$user_home" /bin/bash upgrade --local-binary "$fake2" --version v1.1.0 >/dev/null ||
     fail 1 "user-mode upgrade failed"
   [ "$(cat "$user_home/.local/bin/VERSION")" = "1.1.0" ] || fail 1 "user-mode upgrade version"
-  [ -x "$user_home/.local/bin/phira-mp-plus-server.bak" ] || fail 1 "user-mode upgrade kept no .bak"
+  [ -x "$user_home/.local/bin/pmpd.bak" ] || fail 1 "user-mode upgrade kept no .bak"
   run_user_installer "$user_home" /bin/bash rollback >/dev/null || fail 1 "user-mode rollback failed"
   [ "$(cat "$user_home/.local/bin/VERSION")" = "1.0.0" ] || fail 1 "user-mode rollback version"
   run_user_installer "$user_home" /bin/bash doctor >"$tmp/user-doctor.out" ||
@@ -2059,9 +2140,10 @@ EOF
   grep -Fq 'mode=user' "$tmp/user-doctor.out" || fail 1 "doctor did not report user mode"
   grep -Fq 'health: skipped' "$tmp/user-doctor.out" || fail 1 "doctor claimed a service health check"
   run_user_installer "$user_home" /bin/bash uninstall >/dev/null || fail 1 "user-mode uninstall failed"
-  [ ! -e "$user_home/.local/bin/phira-mp-plus-server" ] || fail 1 "user uninstall kept the binary"
+  [ ! -e "$user_home/.local/bin/pmpd" ] || fail 1 "user uninstall kept the binary"
+  [ ! -e "$user_home/.local/bin/pmp" ] || fail 1 "user uninstall kept the pmp client"
   [ ! -e "$user_home/.local/bin/pmp-admin" ] || fail 1 "user uninstall kept pmp-admin"
-  [ -f "$user_home/.config/phira-mp-plus/server_config.yml" ] || fail 1 "user uninstall deleted config"
+  [ -f "$user_home/.config/pmpd/server_config.yml" ] || fail 1 "user uninstall deleted config"
   [ ! -s "$user_tool_log" ] || fail 1 "user-mode lifecycle invoked systemctl or a package manager"
 
   # --no-modify-path leaves shell rc files untouched.
@@ -2069,7 +2151,7 @@ EOF
   mkdir -p "$user_home_np"
   run_user_installer "$user_home_np" /bin/bash install --no-modify-path >/dev/null ||
     fail 1 "user-mode install with --no-modify-path failed"
-  if [ -e "$user_home_np/.bashrc" ] && grep -Fq '# phira-mp-plus' "$user_home_np/.bashrc"; then
+  if [ -e "$user_home_np/.bashrc" ] && grep -Fq '# pmpd' "$user_home_np/.bashrc"; then
     fail 1 "--no-modify-path still wrote the shell rc"
   fi
 
@@ -2086,9 +2168,9 @@ EOF
     fail 1 "repeat user-mode install with GITHUB_PATH failed"
   [ "$(grep -cxF "$user_home_gh/.local/bin" "$gh_path_file")" = "1" ] ||
     fail 1 "GITHUB_PATH entry duplicated"
-  grep -Fq '# phira-mp-plus' "$user_home_gh/.bashrc" ||
+  grep -Fq '# pmpd' "$user_home_gh/.bashrc" ||
     fail 1 "GITHUB_PATH mode did not also write the shell rc"
-  [ "$(grep -c '# phira-mp-plus' "$user_home_gh/.bashrc")" = "1" ] ||
+  [ "$(grep -c '# pmpd' "$user_home_gh/.bashrc")" = "1" ] ||
     fail 1 "GITHUB_PATH mode duplicated the shell rc entry"
   user_run_github_path=""
 
@@ -2102,7 +2184,7 @@ EOF
     mkdir -p "$us_home"
     run_user_installer "$us_home" "$us_shell" install >/dev/null ||
       fail 1 "user-mode install for $us_name failed"
-    grep -Fq '# phira-mp-plus' "$us_home/$us_rc" || fail 1 "$us_name rc marker missing"
+    grep -Fq '# pmpd' "$us_home/$us_rc" || fail 1 "$us_name rc marker missing"
     grep -Fq "$us_home/.local/bin" "$us_home/$us_rc" || fail 1 "$us_name PATH missing"
   done
 
@@ -2117,7 +2199,7 @@ EOF
       >"$tmp/user-nodb.out" 2>&1 || user_db_status=$?
   [ "$user_db_status" -eq 5 ] || fail 1 "--user without database URL exited $user_db_status (want 5)"
   grep -Fq -- '--db-url' "$tmp/user-nodb.out" || fail 1 "missing --user database guidance"
-  [ ! -e "$user_home_nodb/.local/bin/phira-mp-plus-server" ] ||
+  [ ! -e "$user_home_nodb/.local/bin/pmpd" ] ||
     fail 1 "--user without database URL still installed a binary"
 
   # CPU baseline probe must warn, not abort, on missing flags.
@@ -2144,7 +2226,7 @@ EOF
 # ── argument parsing ───────────────────────────────────────────────────
 while [ $# -gt 0 ]; do
   case $1 in
-    --version|--base-url|--local-binary|--local-admin|--prefix|--etc-dir|--data-dir|--log-dir|--backup-dir|--service-name|--port|--http-port|--http-bind|--db-url|--db-url-file|--admin-ids|--monitors|--server-name|--log-retention|--shutdown-timeout)
+    --version|--base-url|--local-binary|--local-client|--local-admin|--prefix|--etc-dir|--data-dir|--log-dir|--backup-dir|--service-name|--port|--http-port|--http-bind|--db-url|--db-url-file|--admin-ids|--monitors|--server-name|--log-retention|--shutdown-timeout)
       [ $# -ge 2 ] || fail 2 "missing value for $1" ;;
   esac
   case $1 in
@@ -2153,6 +2235,7 @@ while [ $# -gt 0 ]; do
     --version) VERSION=$2; shift 2 ;;
     --base-url) BASE_URL=$2; shift 2 ;;
     --local-binary) LOCAL_BINARY=$2; shift 2 ;;
+    --local-client) LOCAL_CLIENT=$2; shift 2 ;;
     --local-admin) LOCAL_ADMIN=$2; shift 2 ;;
     --prefix) PREFIX=$2; PREFIX_SET=1; shift 2 ;;
     --etc-dir) ETC_DIR=$2; ETC_DIR_SET=1; shift 2 ;;
@@ -2213,10 +2296,10 @@ done
 if [ "$USER_MODE" -eq 1 ]; then
   [ -n "${HOME:-}" ] || fail 3 "--user requires HOME to resolve default directories"
   [ "$PREFIX_SET" -eq 0 ] && [ "$PREFIX_ENV" -eq 0 ] && PREFIX="$HOME/.local"
-  [ "$ETC_DIR_SET" -eq 0 ] && [ "$ETC_DIR_ENV" -eq 0 ] && ETC_DIR="$HOME/.config/phira-mp-plus"
-  [ "$DATA_DIR_SET" -eq 0 ] && [ "$DATA_DIR_ENV" -eq 0 ] && DATA_DIR="$HOME/.local/share/phira-mp-plus"
-  [ "$LOG_DIR_SET" -eq 0 ] && [ "$LOG_DIR_ENV" -eq 0 ] && LOG_DIR="$HOME/.local/state/phira-mp-plus/log"
-  [ "$BACKUP_DIR_SET" -eq 0 ] && [ "$BACKUP_DIR_ENV" -eq 0 ] && BACKUP_DIR="$HOME/.local/state/phira-mp-plus/backups"
+  [ "$ETC_DIR_SET" -eq 0 ] && [ "$ETC_DIR_ENV" -eq 0 ] && ETC_DIR="$HOME/.config/pmpd"
+  [ "$DATA_DIR_SET" -eq 0 ] && [ "$DATA_DIR_ENV" -eq 0 ] && DATA_DIR="$HOME/.local/share/pmpd"
+  [ "$LOG_DIR_SET" -eq 0 ] && [ "$LOG_DIR_ENV" -eq 0 ] && LOG_DIR="$HOME/.local/state/pmpd/log"
+  [ "$BACKUP_DIR_SET" -eq 0 ] && [ "$BACKUP_DIR_ENV" -eq 0 ] && BACKUP_DIR="$HOME/.local/state/pmpd/backups"
   NO_SERVICE=1
 fi
 BIN_DIR=$PREFIX

@@ -173,7 +173,7 @@ def main_rs_long_options() -> set[str]:
 def check_startup_options() -> None:
     supported = main_rs_long_options()
     block_re = re.compile(
-        r"```[^\n]*\n(phira-mp-plus-server \[OPTIONS\].*?)```", re.S
+        r"```[^\n]*\n(pmpd \[OPTIONS\].*?)```", re.S
     )
     for path, text in doc_texts():
         for match in block_re.finditer(text):

@@ -6,7 +6,7 @@
 //! 语义（空闲不满只返回原因，不预约）。检查失败只记 warn（静默降级），
 //! 不影响服务器启动与运行。
 //!
-//! 资产选择优先 `linux-musl`（纯静态、无 glibc 依赖，兼容旧版 Linux）；
+//! 资产选择优先 `pmpd-linux-musl`（纯静态、无 glibc 依赖，兼容旧版 Linux）；
 //! 替换二进制后置 `restart_requested`，由 main 的统一优雅停机管线 drain
 //! 完会话/WAL 再以 `RESTART_EXIT_CODE` 退出。进程不会 spawn 新进程：自管
 //! 进程需由操作者或自管 supervisor 重新拉起；容器、systemd 与只读目录在
@@ -280,7 +280,7 @@ pub async fn check(repo: &str) -> Result<UpdateInfo> {
         // GitHub API 要求显式 User-Agent，否则返回 403。
         .header(
             reqwest::header::USER_AGENT,
-            format!("phira-mp-plus-server/{}", env!("CARGO_PKG_VERSION")),
+            format!("pmpd/{}", env!("CARGO_PKG_VERSION")),
         )
         .send()
         .await?;
@@ -337,16 +337,24 @@ pub async fn check(repo: &str) -> Result<UpdateInfo> {
 /// 错误资产。
 fn pick_asset(assets: &[ReleaseAsset]) -> Option<&ReleaseAsset> {
     #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
-    let needles: &[&str] = &["linux-musl", "x86_64-musl", "amd64-musl"];
+    let needles: &[&str] = &["pmpd-linux-musl", "pmpd-x86_64-musl", "pmpd-amd64-musl"];
     #[cfg(all(target_arch = "aarch64", target_os = "linux"))]
-    let needles: &[&str] = &["linux-arm64-musl", "aarch64-musl", "arm64-musl"];
+    let needles: &[&str] = &["pmpd-linux-arm64-musl", "pmpd-aarch64-musl", "pmpd-arm64-musl"];
+    #[cfg(all(target_arch = "x86_64", target_os = "windows"))]
+    let needles: &[&str] = &["pmpd-windows-x86_64", "pmpd-windows"];
     #[cfg(not(any(
         all(target_arch = "x86_64", target_os = "linux"),
-        all(target_arch = "aarch64", target_os = "linux")
+        all(target_arch = "aarch64", target_os = "linux"),
+        all(target_arch = "x86_64", target_os = "windows")
     )))]
-    let needles: &[&str] = &["linux"];
+    let needles: &[&str] = &["pmpd-"];
+    // Only the daemon artifact is eligible: `pmp-*` / `pmp-admin-*` must never
+    // be picked as a self-update payload.
     for needle in needles {
-        if let Some(asset) = assets.iter().find(|a| a.name.contains(needle)) {
+        if let Some(asset) = assets
+            .iter()
+            .find(|a| a.name.starts_with("pmpd-") && a.name.contains(needle))
+        {
             return Some(asset);
         }
     }
@@ -995,7 +1003,7 @@ mod tests {
             assert_eq!(super::sanitize_asset_name(bad), None, "{bad:?}");
         }
         for good in [
-            "phira-mp-plus-server-linux-musl",
+            "pmpd-linux-musl",
             "pmp.v1.2.3_linux",
             "SHA256SUMS",
         ] {
@@ -1037,6 +1045,28 @@ mod tests {
             "the previous executable must stay available for rollback"
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn asset_selection_never_picks_client_or_admin_binaries() {
+        let assets = vec![
+            super::ReleaseAsset {
+                name: "pmp-admin-linux-musl".to_string(),
+                download_url: "https://example.invalid/admin".to_string(),
+            },
+            super::ReleaseAsset {
+                name: "pmp-linux-musl".to_string(),
+                download_url: "https://example.invalid/client".to_string(),
+            },
+            super::ReleaseAsset {
+                name: "pmpd-linux-musl".to_string(),
+                download_url: "https://example.invalid/daemon".to_string(),
+            },
+        ];
+        let picked = super::pick_asset(&assets).expect("daemon asset");
+        assert_eq!(picked.name, "pmpd-linux-musl");
+        let only_client = assets[..2].to_vec();
+        assert!(super::pick_asset(&only_client).is_none());
     }
 
     #[test]

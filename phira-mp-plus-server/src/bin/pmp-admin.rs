@@ -11,8 +11,8 @@
 //!   pmp-admin restore <BACKUP_DIR> ...   (alias of `backup restore`)
 //!
 //! Config discovery: --config, $PMP_CONFIG, ./server_config.yml, then
-//! ${PMP_ETC_DIR:-/etc/phira-mp-plus}/server_config.yml.
-//! A real restore is refused while the phira-mp-plus systemd unit is active or
+//! ${PMP_ETC_DIR:-/etc/pmpd}/server_config.yml.
+//! A real restore is refused while the pmpd systemd unit is active or
 //! a live $PMP_PID_FILE exists unless --allow-running is passed.
 
 use std::path::{Path, PathBuf};
@@ -25,8 +25,8 @@ use std::path::{Path, PathBuf};
 #[path = "../backup.rs"]
 mod backup;
 
-const DEFAULT_ETC_DIR: &str = "/etc/phira-mp-plus";
-const DEFAULT_SERVICE_NAME: &str = "phira-mp-plus";
+const DEFAULT_ETC_DIR: &str = "/etc/pmpd";
+const DEFAULT_SERVICE_NAME: &str = "pmpd";
 const CONFIG_ENV_VAR: &str = "PMP_CONFIG";
 const ETC_DIR_ENV_VAR: &str = "PMP_ETC_DIR";
 const PID_FILE_ENV_VAR: &str = "PMP_PID_FILE";
@@ -58,7 +58,7 @@ Backup:
 
 Config discovery (create/restore):
   --config PATH, then $PMP_CONFIG, then ./server_config.yml, then
-  ${PMP_ETC_DIR:-/etc/phira-mp-plus}/server_config.yml.
+  ${PMP_ETC_DIR:-/etc/pmpd}/server_config.yml.
 
 Options:
   --config PATH       server_config.yml to back up / restore target
@@ -69,7 +69,7 @@ Options:
   --dry-run           restore: print the plan without writing
   --yes, -y           restore: confirm a real restore
   --overwrite         restore: replace existing target files
-  --allow-running     restore: proceed although the phira-mp-plus service or
+  --allow-running     restore: proceed although the pmpd service or
                       $PMP_PID_FILE appears active; pg_restore --clean drops
                       and recreates live tables
   -h, --help          show this help";
@@ -487,10 +487,10 @@ fn pid_file_candidates() -> Vec<PathBuf> {
     }
     let mut candidates = Vec::new();
     if let Some(runtime_dir) = env_path("XDG_RUNTIME_DIR") {
-        candidates.push(runtime_dir.join("phira-mp-plus.pid"));
+        candidates.push(runtime_dir.join("pmpd.pid"));
     }
     if let Some(home) = env_path("HOME") {
-        candidates.push(home.join(".local/state/phira-mp-plus/phira-mp-plus.pid"));
+        candidates.push(home.join(".local/state/pmpd/pmpd.pid"));
     }
     candidates
 }

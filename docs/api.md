@@ -1133,10 +1133,14 @@ Get registered command stats.
 
 ### 概述
 
-PMP 通过 Unix Domain Socket 向外部工具（PPB、Web 后端、运维脚本等）暴露大部分管理能力。
+PMP 通过 Unix Domain Socket 向外部工具（`pmp` 客户端、PPB、Web 后端、运维脚本等）暴露管理能力。
 
 **设计原则：**
 - PMP 不依赖任何消费者——没有连接时 PMP 正常运行
+- **OpenUDS 是唯一的本地控制面 RPC**：`pmp` TUI/CLI 客户端与外部工具都走它；不再存在第二套本地 UDS 通道
+- 默认启用（`openuds.enabled: true`）；socket 路径留空时按 `$PMP_SOCKET` → `$XDG_RUNTIME_DIR/pmp/pmp.sock` → `/run/pmp/pmp.sock` 解析
+- 本地信任：目录 `0700`、socket `0600`，接受连接时用 `SO_PEERCRED` 校验对端与 `pmpd` 同 UID；`auth_token` 非空时额外要求 token
+- `pmpd` 是 headless 守护进程；`pmp` 是独立客户端（TUI/CLI），不内嵌于服务端
 - 接口能力 = CLI 能做的事 + 事件订阅 + 数据流
 - 不支持 Windows（UDS 是 Linux 特性）
 - 消费者无关——接口不绑定 外部工具，任何外部工具都可以接入
@@ -1359,6 +1363,7 @@ src/openuds/
 ├── server.rs    # UDS listener + 连接管理
 ├── session.rs   # 每个客户端连接的会话
 ├── protocol.rs  # 帧编码/解码
+├── socket.rs    # 控制 socket：路径优先级、0700/0600、同 UID peercred
 ├── auth.rs      # 认证（token / direct）
 ├── dispatch.rs  # 命令路由（复用 PMP 现有 handler）
 ├── events.rs    # 事件订阅 + 推送
@@ -1369,8 +1374,8 @@ src/openuds/
 
 ```yaml
 openuds:
-  enabled: true
-  socket_path: "/var/run/pmp-openuds.sock"
+  enabled: true          # 默认开启；唯一本地控制面
+  socket_path: ""        # 留空：$PMP_SOCKET → $XDG_RUNTIME_DIR/pmp/pmp.sock → /run/pmp/pmp.sock
   auth_token: ""
   max_connections: 4
   event_buffer_size: 1024

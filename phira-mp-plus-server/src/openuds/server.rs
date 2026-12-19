@@ -12,106 +12,36 @@ use crate::server::config::OpenUdsConfig;
 use crate::server::PlusServerState;
 use serde_json::Value;
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use tokio::net::UnixListener;
 use tokio::sync::RwLock;
 use uuid::Uuid;
-
-#[cfg(unix)]
-use std::os::unix::fs::FileTypeExt;
-
-/// Build a unique temporary path in the socket's directory.  The temporary
-/// socket must live on the same filesystem as the target so publishing it is
-/// an atomic rename.
-fn temp_socket_path(socket_path: &Path, pid: u32, nonce: &str) -> PathBuf {
-    let mut name = socket_path.as_os_str().to_os_string();
-    name.push(format!(".tmp.{pid}.{nonce}"));
-    PathBuf::from(name)
-}
-
-/// Publish a fully prepared socket at `socket_path`.
-///
-/// A stale socket is removed first, but any other existing file type is left
-/// untouched and reported as an error.  The caller only ever deletes the
-/// temporary socket, never the destination.
-async fn publish_socket(temp_path: &Path, socket_path: &Path) -> std::io::Result<()> {
-    match tokio::fs::symlink_metadata(socket_path).await {
-        Ok(meta) if meta.file_type().is_socket() => {
-            tokio::fs::remove_file(socket_path).await?;
-        }
-        Ok(_) => {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::AlreadyExists,
-                format!(
-                    "refusing to replace non-socket path {}",
-                    socket_path.display()
-                ),
-            ));
-        }
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-        Err(e) => return Err(e),
-    }
-    tokio::fs::rename(temp_path, socket_path).await
-}
 
 /// Start the OpenUDS server. Spawns the accept loop and returns immediately.
 ///
 /// Called from `PlusServer::new()` when `config.openuds.enabled` is true.
 pub async fn start(state: Arc<PlusServerState>, config: &OpenUdsConfig) {
-    let socket_path = &config.socket_path;
+    let socket_path = crate::openuds::socket::control_socket_path(&config.socket_path);
     let max_connections = config.max_connections.max(1) as usize;
     let send_buffer_size = config.event_buffer_size.max(64) as usize;
     let heartbeat_interval = std::time::Duration::from_secs(config.heartbeat_interval_secs.max(5));
     let use_token_mode = !config.auth_token.is_empty();
     let auth_token = config.auth_token.clone();
-    let sock_path = socket_path.clone();
 
-    // Bind to a private temporary path first.  Checking the destination and
-    // then binding to it leaves a window where the path can be replaced; the
-    // temporary socket also ensures a chmod failure can only delete our own
-    // file.
-    let temp_path = temp_socket_path(
-        Path::new(&sock_path),
-        std::process::id(),
-        &Uuid::new_v4().to_string(),
-    );
-    let listener = match UnixListener::bind(&temp_path) {
-        Ok(l) => l,
+    // Bind through the private-socket helper: the parent directory must be
+    // 0700, the socket is created at a temporary path with mode 0600 and then
+    // atomically renamed into place, so the control socket is never reachable
+    // by another user, even transiently.
+    let listener = match crate::openuds::socket::bind_private_listener(&socket_path) {
+        Ok(listener) => listener,
         Err(e) => {
             tracing::error!(
-                "OpenUDS: failed to bind temporary socket {}: {e}",
-                temp_path.display()
+                "OpenUDS: failed to bind control socket {}: {e}",
+                socket_path.display()
             );
             return;
         }
     };
-
-    // Set permissions to 660 (owner+group read/write) before the socket is
-    // visible at its final path.
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        if let Err(e) =
-            tokio::fs::set_permissions(&temp_path, std::fs::Permissions::from_mode(0o660)).await
-        {
-            // Never keep a world-accessible control socket; abort startup and
-            // remove only the temporary entry we created.
-            tracing::error!(
-                "OpenUDS: failed to chmod temporary socket {} to 0660: {e}",
-                temp_path.display()
-            );
-            let _ = tokio::fs::remove_file(&temp_path).await;
-            return;
-        }
-    }
-
-    if let Err(e) = publish_socket(&temp_path, Path::new(&sock_path)).await {
-        tracing::error!("OpenUDS: failed to publish socket {}: {e}", sock_path);
-        let _ = tokio::fs::remove_file(&temp_path).await;
-        return;
-    }
-    tracing::info!("OpenUDS listening on {}", sock_path);
+    tracing::info!("OpenUDS listening on {}", socket_path.display());
 
     // Shared session registry
     let sessions: Arc<RwLock<HashMap<Uuid, Arc<Session>>>> = Arc::new(RwLock::new(HashMap::new()));
@@ -179,6 +109,25 @@ pub async fn start(state: Arc<PlusServerState>, config: &OpenUdsConfig) {
 
             match listener.accept().await {
                 Ok((stream, _addr)) => {
+                    // Local trust boundary: only the same uid may use the
+                    // control socket, regardless of token/direct mode.
+                    let peer_uid = match crate::openuds::socket::peer_uid(&stream).await {
+                        Ok(uid) => uid,
+                        Err(e) => {
+                            tracing::warn!("OpenUDS: cannot read peer credentials: {e}");
+                            continue;
+                        }
+                    };
+                    if !crate::openuds::socket::authorize_peer(
+                        peer_uid,
+                        crate::openuds::socket::current_uid(),
+                    ) {
+                        tracing::warn!(
+                            peer_uid,
+                            "OpenUDS: rejecting control connection from a different uid"
+                        );
+                        continue;
+                    }
                     let (reader, writer) = stream.into_split();
                     let session_state = Arc::clone(&sessions);
                     let state_clone = Arc::clone(&state);
@@ -452,114 +401,4 @@ async fn deliver_heartbeat(
 /// Clean up the UDS socket file on shutdown.
 pub async fn cleanup(socket_path: &str) {
     let _ = tokio::fs::remove_file(socket_path).await;
-}
-
-#[cfg(all(test, unix))]
-mod tests {
-    use super::*;
-    use std::os::unix::fs::FileTypeExt;
-    use std::os::unix::net::UnixListener as StdUnixListener;
-
-    struct TempDir(PathBuf);
-
-    impl TempDir {
-        fn new(label: &str) -> Self {
-            let path = std::env::temp_dir().join(format!("pmp-openuds-{label}-{}", Uuid::new_v4()));
-            std::fs::create_dir_all(&path).unwrap();
-            Self(path)
-        }
-
-        fn join(&self, name: &str) -> PathBuf {
-            self.0.join(name)
-        }
-    }
-
-    impl Drop for TempDir {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
-        }
-    }
-
-    #[test]
-    fn temp_socket_path_stays_in_socket_directory_and_is_unique() {
-        let target = Path::new("/run/pmp/openuds.sock");
-        let first = temp_socket_path(target, 123, "aaaaaaaa");
-        let second = temp_socket_path(target, 123, "bbbbbbbb");
-
-        assert_eq!(first.parent(), target.parent());
-        assert_ne!(first, second);
-        assert!(first
-            .to_string_lossy()
-            .ends_with("openuds.sock.tmp.123.aaaaaaaa"));
-    }
-
-    #[tokio::test]
-    async fn publish_refuses_regular_file_target_and_keeps_both_files() {
-        let dir = TempDir::new("reject");
-        let target = dir.join("openuds.sock");
-        let temp = temp_socket_path(&target, 42, "test");
-        std::fs::write(&target, b"keep me").unwrap();
-        std::fs::write(&temp, b"staged").unwrap();
-
-        let err = publish_socket(&temp, &target).await.unwrap_err();
-
-        assert_eq!(err.kind(), std::io::ErrorKind::AlreadyExists);
-        assert_eq!(std::fs::read(&target).unwrap(), b"keep me");
-        assert_eq!(std::fs::read(&temp).unwrap(), b"staged");
-    }
-
-    #[tokio::test]
-    async fn publish_refuses_symlink_target() {
-        let dir = TempDir::new("symlink");
-        let target = dir.join("openuds.sock");
-        let planted = dir.join("planted");
-        let temp = temp_socket_path(&target, 42, "test");
-        std::fs::write(&planted, b"keep me").unwrap();
-        std::os::unix::fs::symlink(&planted, &target).unwrap();
-        std::fs::write(&temp, b"staged").unwrap();
-
-        let err = publish_socket(&temp, &target).await.unwrap_err();
-
-        assert_eq!(err.kind(), std::io::ErrorKind::AlreadyExists);
-        assert_eq!(std::fs::read(&planted).unwrap(), b"keep me");
-        assert!(std::fs::symlink_metadata(&target)
-            .unwrap()
-            .file_type()
-            .is_symlink());
-    }
-
-    #[tokio::test]
-    async fn publish_replaces_stale_socket() {
-        let dir = TempDir::new("replace");
-        let target = dir.join("openuds.sock");
-        let temp = temp_socket_path(&target, 42, "test");
-
-        // Dropping a std listener leaves the socket filesystem entry behind.
-        drop(StdUnixListener::bind(&target).unwrap());
-        drop(StdUnixListener::bind(&temp).unwrap());
-
-        publish_socket(&temp, &target).await.unwrap();
-
-        assert!(std::fs::symlink_metadata(&target)
-            .unwrap()
-            .file_type()
-            .is_socket());
-        assert!(!temp.exists(), "temporary socket must be moved to target");
-    }
-
-    #[tokio::test]
-    async fn publish_installs_socket_when_target_is_absent() {
-        let dir = TempDir::new("install");
-        let target = dir.join("openuds.sock");
-        let temp = temp_socket_path(&target, 42, "test");
-        drop(StdUnixListener::bind(&temp).unwrap());
-
-        publish_socket(&temp, &target).await.unwrap();
-
-        assert!(std::fs::symlink_metadata(&target)
-            .unwrap()
-            .file_type()
-            .is_socket());
-        assert!(!temp.exists());
-    }
 }

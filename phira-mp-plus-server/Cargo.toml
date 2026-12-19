@@ -4,6 +4,18 @@ version = "1.0.116"
 edition.workspace = true
 license = "Apache-2.0"
 
+[[bin]]
+name = "pmpd"
+path = "src/main.rs"
+
+[[bin]]
+name = "pmp"
+path = "src/bin/pmp.rs"
+
+[[bin]]
+name = "pmp-admin"
+path = "src/bin/pmp-admin.rs"
+
 [dependencies]
 anyhow = { workspace = true }
 async-trait = "0.1"

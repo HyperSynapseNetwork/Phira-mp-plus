@@ -59,7 +59,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          cargo run --locked -q -p phira-mp-plus-server --bin phira-mp-plus-server -- \
+          cargo run --locked -q -p phira-mp-plus-server --bin pmpd -- \
             benchmark run ramp --ram 8g --duration 1 --output json --headless \
             > /tmp/pmp-benchmark-smoke.json
           python3 - <<'PY'
@@ -135,14 +135,14 @@ jobs:
           python3 - <<'PY'
           import pathlib, yaml
           compose = yaml.safe_load(pathlib.Path("docker-compose.yml").read_text())
-          service = compose["services"]["phira-mp-plus"]
+          service = compose["services"]["pmpd"]
           assert service.get("stop_grace_period") == "30s"
           assert any("127.0.0.1:12347" in p for p in service["ports"])
           assert pathlib.Path(".dockerignore").exists()
-          unit = pathlib.Path("deploy/systemd/phira-mp-plus.service").read_text()
+          unit = pathlib.Path("deploy/systemd/pmpd.service").read_text()
           assert "TimeoutStopSec=30" in unit
           assert "MemoryDenyWriteExecute" not in unit
-          assert "/var/lib/pmp/log" in unit
+          assert "/var/lib/pmpd/log" in unit
           PY
 
   # Windows 编译验证独立于 Linux build——失败不阻塞 build（Linux 产物照出）。
@@ -211,16 +211,16 @@ jobs:
         include:
           - os: ubuntu-latest
             target: x86_64-unknown-linux-musl
-            artifact: phira-mp-plus-server-linux
-            artifact-path: target/x86_64-unknown-linux-musl/release/phira-mp-plus-server
+            artifact: pmpd-linux
+            artifact-path: target/x86_64-unknown-linux-musl/release/pmpd
             setup: sudo apt-get update && sudo apt-get install -y musl-tools
             env:
               CC_x86_64_unknown_linux_musl: musl-gcc
               CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER: musl-gcc
           - os: windows-latest
             target: x86_64-pc-windows-msvc
-            artifact: phira-mp-plus-server-windows-x86_64
-            artifact-path: target/x86_64-pc-windows-msvc/release/phira-mp-plus-server.exe
+            artifact: pmpd-windows-x86_64
+            artifact-path: target/x86_64-pc-windows-msvc/release/pmpd.exe
             setup: ""
             env: {}
     runs-on: ${{ matrix.os }}

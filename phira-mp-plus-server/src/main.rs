@@ -6,21 +6,19 @@ use anyhow::{anyhow, Result};
 use clap::Parser;
 use phira_mp_plus_server::benchmark::mode::{BenchmarkMode, ModeParams};
 use phira_mp_plus_server::benchmark::BenchmarkHarness;
-use phira_mp_plus_server::cli::CliHandler;
 use phira_mp_plus_server::cli_status::CliStatus;
 use phira_mp_plus_server::server::accept::AcceptBackoff;
 use phira_mp_plus_server::server::{PlusConfig, PlusConfigCli, PlusServer};
-use phira_mp_plus_server::terminal::{ConsoleMode, TerminalProfile};
+use phira_mp_plus_server::terminal::TerminalProfile;
 use std::io::IsTerminal;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-use tokio::sync::mpsc;
 use tracing::{info, warn};
 
 #[derive(Parser, Debug)]
 #[command(
-    name = "phira-mp-plus-server",
+    name = "pmpd",
     author,
     version,
     about = "Enhanced Phira multiplayer server",
@@ -48,7 +46,7 @@ struct Args {
     )]
     extensions_file: Option<String>,
 
-    #[arg(short, long, default_value = "phira-mp-plus", help = "Log file prefix")]
+    #[arg(short, long, default_value = "pmpd", help = "Log file prefix")]
     log_file: String,
 
     #[arg(
@@ -70,9 +68,6 @@ struct Args {
     )]
     trusted_forwarded_http_port: Option<u16>,
 
-    #[arg(long = "no-cli", help = "Disable the interactive management console")]
-    no_cli: bool,
-
     #[arg(
         short = 'c',
         long = "config",
@@ -91,20 +86,6 @@ enum Command {
     Benchmark {
         #[command(subcommand)]
         command: BenchmarkCommand,
-    },
-    /// Run the server as a non-interactive daemon with a local read-only control channel.
-    Serve,
-    /// Print a read-only dashboard from a running `serve` instance.
-    Ui {
-        /// Control socket path (defaults to $PMP_CONTROL_SOCKET or the per-user default).
-        #[arg(long)]
-        socket: Option<std::path::PathBuf>,
-    },
-    /// Print the host capability catalog.
-    Capabilities {
-        /// Emit the machine-readable JSON catalog instead of the text form.
-        #[arg(long)]
-        json: bool,
     },
 }
 
@@ -180,39 +161,19 @@ fn main() -> Result<()> {
     configure_jemalloc();
     let terminal = TerminalProfile::detect();
     terminal.apply_environment();
-    run(terminal)
+    run()
 }
 
 #[tokio::main]
 #[allow(clippy::collapsible_if)]
-async fn run(terminal: TerminalProfile) -> Result<()> {
+async fn run() -> Result<()> {
     let mut args = Args::parse();
 
-    // `pmp serve` / `pmp ui` / `pmp capabilities` are explicit opt-in modes.
-    // Without a subcommand the process keeps the previous behavior: the
-    // in-process server.
-    let serve_mode = match args.command.take() {
-        Some(Command::Benchmark { command }) => {
-            return run_benchmark_command(command).await;
-        }
-        Some(Command::Ui { socket }) => {
-            return phira_mp_plus_server::ui_client::run(socket).await;
-        }
-        Some(Command::Capabilities { json }) => {
-            return print_capabilities(json);
-        }
-        Some(Command::Serve) => true,
-        None => false,
-    };
-    if serve_mode {
-        // `serve` is the non-interactive daemon mode: no console reads stdin.
-        args.no_cli = true;
-    }
-    #[cfg(not(unix))]
-    {
-        if serve_mode {
-            return Err(anyhow!("local control channel is only supported on Unix"));
-        }
+    // `pmpd benchmark` runs the in-process sandbox without starting the
+    // server. The daemon is always headless; the TUI/CLI lives in the separate
+    // `pmp` client over OpenUDS.
+    if let Some(Command::Benchmark { command }) = args.command.take() {
+        return run_benchmark_command(command).await;
     }
 
     let (mut base_config, config_load) = load_config(&args.config)?;
@@ -224,7 +185,7 @@ async fn run(terminal: TerminalProfile) -> Result<()> {
         monitors: args.monitors.clone(),
         plugins_dir: args.plugins_dir.clone(),
         extensions_file: args.extensions_file.clone(),
-        disable_cli: args.no_cli,
+        disable_cli: true,
     });
     config.normalize()?;
     std::fs::create_dir_all("data")?;
@@ -234,11 +195,7 @@ async fn run(terminal: TerminalProfile) -> Result<()> {
         return Err(e.into());
     }
 
-    let cli_enabled = config.cli_enabled;
-    let (cmd_tx, cmd_rx) = optional_channel(cli_enabled);
-    let (out_tx, out_rx) = optional_channel(cli_enabled);
-    let (log_tx, log_rx) = optional_channel(cli_enabled);
-    let _log_guard = phira_mp_plus_server::logging::init(&args.log_file, log_tx)?;
+    let _log_guard = phira_mp_plus_server::logging::init(&args.log_file, None)?;
     config_load.report(&args.config);
 
     // 日志保留清理：启动时清一次，之后每天清一次（`log_retention_days`，默认 7 天；
@@ -300,14 +257,6 @@ async fn run(terminal: TerminalProfile) -> Result<()> {
         }
     };
 
-    if let (Some(cmd_rx), Some(out_tx)) = (cmd_rx, out_tx) {
-        let state = Arc::clone(&server.state);
-        phira_mp_plus_server::supervisor_actor::spawn_named("cli-handler", async move {
-            CliHandler::new(state, out_tx).start(cmd_rx).await;
-        });
-        info!("CLI management console started");
-    }
-
     // 自动更新检查器：启动时检查一次，之后按配置间隔定期检查。
     // 检查失败只记 warn（静默降级），不影响启动。
     {
@@ -316,120 +265,6 @@ async fn run(terminal: TerminalProfile) -> Result<()> {
             phira_mp_plus_server::auto_update::run_checker(state).await;
         });
     }
-
-    let console_handle = match (cmd_tx, out_rx, log_rx) {
-        (Some(cmd_tx), Some(out_rx), Some(log_rx)) => {
-            let mode = terminal.console_mode();
-            let screen_compat = terminal.is_screen();
-            // 闭包外克隆 cli_status，避免把 server 移进控制台线程。
-            let cli_status = Arc::clone(&server.state.cli_status);
-            if screen_compat {
-                info!("GNU Screen detected; using conservative TUI capabilities with Ctrl+H backspace compatibility");
-            }
-            Some(std::thread::spawn(move || {
-                // 在非 tmux 的低兼容性终端下，提示安装 tmux 获得更好的 TUI 体验
-                let has_tmux = std::env::var_os("TMUX").is_some();
-                let term = std::env::var("TERM").unwrap_or_default();
-                let is_low_compat = term.is_empty()
-                    || term == "dumb"
-                    || term.starts_with("screen")
-                    || term == "linux"
-                    || term == "ansi"
-                    || term == "cons25";
-                if is_low_compat && !has_tmux {
-                    // 交互终端才提示；自动更新重启进程（PMP_RESTARTED）跳过，
-                    // 避免打断重启。首次选 y 写入 data/low-compat-ack，之后不再提示。
-                    use std::io::IsTerminal;
-                    let ack_path = std::path::Path::new("data").join("low-compat-ack");
-                    let restarted = std::env::var_os("PMP_RESTARTED").is_some();
-                    if std::io::stdin().is_terminal() && !ack_path.exists() && !restarted {
-                        eprintln!("\n  ⚠ 当前终端兼容性较低，管理控制台将以降级模式运行。");
-                        eprintln!("  💡 建议安装 tmux 以获得完整的 TUI 体验：");
-                        if std::fs::metadata("/etc/debian_version").is_ok() {
-                            eprintln!("     apt install tmux");
-                        } else if std::fs::metadata("/etc/redhat-release").is_ok() {
-                            eprintln!("     yum install tmux");
-                        } else if std::fs::metadata("/etc/arch-release").is_ok() {
-                            eprintln!("     pacman -S tmux");
-                        } else if std::path::Path::new("/usr/local/bin/brew").exists() {
-                            eprintln!("     brew install tmux");
-                        } else {
-                            eprintln!("     # 请使用系统包管理器安装 tmux");
-                        }
-                        eprint!("\n  输入 y 继续启动 [y/N]: ");
-                        use std::io::Write;
-                        let _ = std::io::stdout().flush();
-                        let mut input = String::new();
-                        let proceed = std::io::stdin()
-                            .read_line(&mut input)
-                            .map(|_| input.trim().to_lowercase() == "y")
-                            .unwrap_or(false);
-                        if !proceed {
-                            eprintln!("  已取消启动。");
-                            return;
-                        }
-                        let _ = std::fs::create_dir_all("data");
-                        let _ = std::fs::write(&ack_path, b"1");
-                    }
-                }
-                match mode {
-                    ConsoleMode::Tui(capabilities) => {
-                        if let Err(err) = phira_mp_plus_server::cli_tui::run_tui(
-                            cmd_tx,
-                            out_rx,
-                            log_rx,
-                            capabilities,
-                            Arc::clone(&cli_status),
-                        ) {
-                            eprintln!("TUI error: {err}");
-                        }
-                    }
-                    ConsoleMode::Line => {
-                        phira_mp_plus_server::cli_tui::run_stdin_cli_with_logs(
-                            cmd_tx,
-                            out_rx,
-                            log_rx,
-                            screen_compat,
-                            Arc::clone(&cli_status),
-                        );
-                    }
-                }
-            }))
-        }
-        _ => {
-            info!("CLI management console disabled; logs are written to stdout");
-            None
-        }
-    };
-
-    // `pmp serve` also opens the local read-only control channel used by
-    // `pmp ui`. The default (no subcommand) path never creates a socket.
-    #[cfg(unix)]
-    let control_channel = if serve_mode {
-        let socket_path = phira_mp_plus_server::local_transport::socket::control_socket_path();
-        match phira_mp_plus_server::local_transport::start_control_channel(
-            &socket_path,
-            Arc::clone(&server.state),
-        )
-        .await
-        {
-            Ok(handle) => {
-                info!(
-                    socket = %handle.socket_path().display(),
-                    "local control channel listening (pmp ui)"
-                );
-                Some(handle)
-            }
-            Err(error) => {
-                return Err(anyhow!(
-                    "local control channel failed to start on {}: {error}",
-                    socket_path.display()
-                ));
-            }
-        }
-    } else {
-        None
-    };
 
     info!(
         tcp_port = server.state.config.port,
@@ -540,8 +375,8 @@ async fn run(terminal: TerminalProfile) -> Result<()> {
         }
     }
 
-    // Stop the local control channel before draining so `pmp ui` fails fast
-    // instead of observing a half-shut-down server.
+    // Stop accepting control connections before draining so `pmp` clients fail
+    // fast instead of observing a half-shut-down server.
     #[cfg(unix)]
     {
         if let Some(control) = control_channel {
@@ -568,10 +403,12 @@ async fn run(terminal: TerminalProfile) -> Result<()> {
     server.state.pre_auth_gate.close();
     server.state.session_gate.close();
 
-    // Clean up OpenUDS socket file if enabled
+    // Clean up the OpenUDS control socket if this process created it.
     if server.state.config.openuds.enabled {
-        let socket_path = server.state.config.openuds.socket_path.clone();
-        let _ = tokio::fs::remove_file(&socket_path).await;
+        let socket_path = phira_mp_plus_server::openuds::socket::control_socket_path(
+            &server.state.config.openuds.socket_path,
+        );
+        phira_mp_plus_server::openuds::socket::remove_if_ours(&socket_path);
     }
 
     let shutdown_timeout =
@@ -849,7 +686,6 @@ async fn run(terminal: TerminalProfile) -> Result<()> {
         shutdown.fail(ShutdownStage::SupervisorStop);
     }
 
-    drop(console_handle);
     force_exit.abort();
 
     // An auto-update replaced the binary and asked for a restart: use the
@@ -984,18 +820,6 @@ impl ShutdownOutcome {
     }
 }
 
-/// Print the host capability catalog (`pmp capabilities [--json]`).
-fn print_capabilities(json: bool) -> Result<()> {
-    use phira_mp_plus_server::capabilities;
-    if json {
-        let catalog = capabilities::catalog_json();
-        println!("{}", serde_json::to_string_pretty(&catalog)?);
-    } else {
-        print!("{}", capabilities::catalog_text());
-    }
-    Ok(())
-}
-
 async fn run_benchmark_command(command: BenchmarkCommand) -> Result<()> {
     let BenchmarkCommand::Run(run) = command;
     let (params, common) = match run.mode {
@@ -1075,15 +899,6 @@ fn durable_shutdown_ok(shutdown_ok: bool, dropped: u64, pending: u64) -> bool {
     shutdown_ok && dropped == 0 && pending == 0
 }
 
-fn optional_channel<T>(enabled: bool) -> (Option<mpsc::Sender<T>>, Option<mpsc::Receiver<T>>) {
-    if enabled {
-        let (tx, rx) = mpsc::channel(1024);
-        (Some(tx), Some(rx))
-    } else {
-        (None, None)
-    }
-}
-
 enum ConfigLoad {
     Loaded,
     Missing,
@@ -1109,7 +924,7 @@ fn print_startup_guidance(stage: &str, err_text: &str) {
         );
         eprintln!("  2. 设置 postgres 密码：sudo -u postgres psql -c \"ALTER USER postgres PASSWORD '你的密码';\"");
         eprintln!("  3. 建库：sudo -u postgres createdb phira_mp_plus");
-        eprintln!("  4. 启动时指定连接：PM_DATABASE_URL=\"postgres://postgres:你的密码@localhost:5432/phira_mp_plus\" ./phira-mp-plus-server-linux-musl");
+        eprintln!("  4. 启动时指定连接：PM_DATABASE_URL=\"postgres://postgres:你的密码@localhost:5432/phira_mp_plus\" ./pmpd-linux-musl");
     } else if msg.contains("wal") {
         eprintln!("  ─ 解决方案 ─");
         eprintln!(
@@ -1218,7 +1033,8 @@ plugins_dir: plugins
 # 启用聊天
 chat_enabled: true
 
-# 启用管理控制台
+# 已弃用：管理控制台已拆分到独立的 `pmp` 客户端（经 OpenUDS 连接）。
+# 该键保留用于兼容旧配置，不再启动进程内控制台。
 cli_enabled: true
 
 # 日志保留天数（0 = 不清理），默认 7 天。
@@ -1314,7 +1130,7 @@ mod benchmark_headless_tests {
     #[test]
     fn parses_the_ci_headless_benchmark_invocation() {
         let parsed = Args::try_parse_from([
-            "phira-mp-plus-server",
+            "pmpd",
             "benchmark",
             "run",
             "ramp",
@@ -1349,7 +1165,7 @@ mod benchmark_headless_tests {
     #[test]
     fn rejects_non_json_output_for_the_one_shot_entry_point() {
         assert!(Args::try_parse_from([
-            "phira-mp-plus-server",
+            "pmpd",
             "benchmark",
             "run",
             "fixed",

@@ -115,8 +115,8 @@
     "openuds": {
       "type": "object",
       "properties": {
-        "enabled": { "type": "boolean", "default": false },
-        "socket_path": { "type": "string", "default": "/var/run/pmp-openuds.sock" },
+        "enabled": { "type": "boolean", "default": true },
+        "socket_path": { "type": "string", "default": "" },
         "auth_token": { "type": "string", "default": "" },
         "max_connections": { "type": "integer", "minimum": 1, "default": 4 },
         "event_buffer_size": { "type": "integer", "minimum": 1, "default": 1024 },

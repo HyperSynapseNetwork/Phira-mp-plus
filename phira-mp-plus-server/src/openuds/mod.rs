@@ -17,7 +17,7 @@
 //!     │          OpenUDS API Module          │
 //!     │  dispatch.rs   events.rs  streams.rs │
 //!     │             session.rs              │
-//!     │        protocol.rs  auth.rs         │
+//!     │    protocol.rs  auth.rs  socket.rs  │
 //!     │             server.rs               │
 //!     └─────────────────┬───────────────────┘
 //!                       │ UDS
@@ -39,6 +39,10 @@
 //!    `{"type":"authenticate","token":"xxx"}` → validated → `authenticated`
 //! 2. **Direct mode** (auth_token empty): the Unix socket's filesystem
 //!    permissions isolate access, so any `authenticate` frame → `authenticated`
+//!
+//! In both modes the accepted connection must come from the same effective uid
+//! as the daemon (`SO_PEERCRED`); the socket is `0600` inside a `0700`
+//! directory and is the only local control RPC.
 
 pub mod auth;
 pub mod dispatch;
@@ -46,6 +50,7 @@ pub mod events;
 pub mod protocol;
 pub mod server;
 pub mod session;
+pub mod socket;
 pub mod streams;
 
 use crate::openuds::streams::StreamManager;

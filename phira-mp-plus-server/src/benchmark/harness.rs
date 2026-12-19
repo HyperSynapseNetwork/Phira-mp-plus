@@ -190,7 +190,7 @@ impl BenchmarkHarness {
 
     /// 只使用给定配置创建独立沙箱，不启动服务器、不读取生产状态。
     ///
-    /// 供 `phira-mp-plus-server benchmark ...` 一次性入口使用：配置只作为
+    /// 供 `pmpd benchmark ...` 一次性入口使用：配置只作为
     /// 不可变快照，用户/房间/持久化句柄全部属于独立沙箱。
     pub fn from_config(
         config: PlusConfig,

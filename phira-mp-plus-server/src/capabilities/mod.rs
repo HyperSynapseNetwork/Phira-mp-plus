@@ -349,6 +349,27 @@ mod tests {
     }
 
     #[test]
+    fn no_plugin_ui_capability_or_host_function_is_exposed() {
+        for spec in CAPABILITIES {
+            assert!(
+                !spec.name.starts_with("ui."),
+                "plugin UI capability must not exist: {}",
+                spec.name
+            );
+            for function in spec.wit_functions {
+                assert!(
+                    !function.contains("ui-request") && !function.contains("ui."),
+                    "plugin UI host function must not exist: {function}"
+                );
+            }
+        }
+        assert!(
+            !WIT_SOURCE.contains("ui-request") && !WIT_SOURCE.contains("ui.request"),
+            "WIT must not expose a plugin UI host function"
+        );
+    }
+
+    #[test]
     fn catalog_json_is_parseable_sorted_and_stable() {
         let catalog = catalog_json();
         let entries = catalog.as_array().expect("catalog must be a JSON array");

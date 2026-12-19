@@ -141,7 +141,7 @@ pub async fn read_frame_async(
 
 /// Async write a JSON value as a length-prefixed frame to a tokio UnixStream.
 pub async fn write_frame_async(
-    stream: &mut tokio::net::UnixStream,
+    stream: &mut (impl tokio::io::AsyncWrite + Unpin),
     value: &Value,
 ) -> Result<(), ProtocolError> {
     use tokio::io::AsyncWriteExt;

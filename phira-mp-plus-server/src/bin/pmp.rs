@@ -1,0 +1,340 @@
+//! `pmp` — control client for the `pmpd` daemon (TUI/CLI over OpenUDS).
+//!
+//! The client never talks to server state in process: it connects to the
+//! OpenUDS control socket (a second RPC channel does not exist), authenticates
+//! in direct same-uid or token mode, queries status/rooms/users/logs and runs
+//! administrative console commands through `cli.execute`.
+
+use clap::{Parser, Subcommand};
+use std::path::PathBuf;
+
+#[derive(Parser, Debug)]
+#[command(
+    name = "pmp",
+    version,
+    about = "Phira-mp+ control client (TUI/CLI over OpenUDS)"
+)]
+struct Args {
+    /// OpenUDS socket path (defaults to $PMP_SOCKET, then
+    /// $XDG_RUNTIME_DIR/pmp/pmp.sock, then /run/pmp/pmp.sock).
+    #[arg(long)]
+    socket: Option<PathBuf>,
+    /// OpenUDS auth token (defaults to $PMP_OPENUDS_TOKEN; omit for direct
+    /// same-user mode).
+    #[arg(long, env = "PMP_OPENUDS_TOKEN", hide_env_values = true)]
+    token: Option<String>,
+    /// Line-oriented mode instead of the interactive TUI.
+    #[arg(long)]
+    plain: bool,
+    /// Read-only viewer: refuse interactive command input.
+    #[arg(long)]
+    readonly: bool,
+    #[command(subcommand)]
+    command: Option<ClientCommand>,
+}
+
+#[derive(Subcommand, Debug, Clone)]
+enum ClientCommand {
+    /// Attach to the daemon (interactive TUI; line mode with --plain).
+    Attach,
+    /// Print the host capability catalog of this client build.
+    Capabilities {
+        /// Emit the machine-readable JSON catalog instead of the text form.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Print a one-shot status snapshot from the daemon.
+    Status,
+    /// Execute an administrative console command on the daemon.
+    Exec {
+        /// Command text, for example `room list`.
+        #[arg(required = true, trailing_var_arg = true, allow_hyphen_values = true)]
+        command: Vec<String>,
+    },
+    /// Print recent daemon log lines; optionally follow the live log stream.
+    Events {
+        #[arg(long, default_value_t = 50)]
+        limit: usize,
+        /// Only show lines containing this level marker (case-insensitive),
+        /// for example WARN or ERROR.
+        #[arg(long)]
+        level: Option<String>,
+        /// Keep following live log lines after the initial history.
+        #[arg(long)]
+        follow: bool,
+    },
+}
+
+#[tokio::main]
+async fn main() -> anyhow::Result<()> {
+    let args = Args::parse();
+    #[cfg(not(unix))]
+    {
+        let _ = args;
+        anyhow::bail!("OpenUDS control channel is only supported on Unix");
+    }
+    #[cfg(unix)]
+    {
+        unix::run(args).await
+    }
+}
+
+#[cfg(unix)]
+mod unix {
+    use super::*;
+    use phira_mp_plus_server::ui_client::{resolve_socket_path, OpenUdsClient};
+    use serde_json::Value;
+    use tokio::io::{AsyncBufReadExt, BufReader};
+    use tokio::sync::mpsc;
+
+    /// Event types exposed by the OpenUDS event dispatcher.
+    const ATTACH_EVENTS: &[&str] = &[
+        "user.online",
+        "user.offline",
+        "room.created",
+        "room.joined",
+        "room.left",
+        "room.updated",
+        "round.started",
+        "round.completed",
+    ];
+
+    pub async fn run(args: Args) -> anyhow::Result<()> {
+        if let Some(ClientCommand::Capabilities { json }) = &args.command {
+            print_capabilities(*json);
+            return Ok(());
+        }
+        let path = resolve_socket_path(args.socket.clone());
+        let mut client = OpenUdsClient::connect(&path, args.token.as_deref()).await?;
+        match args.command.clone().unwrap_or(ClientCommand::Attach) {
+            ClientCommand::Attach => attach(&mut client, &args).await?,
+            ClientCommand::Capabilities { .. } => {}
+            ClientCommand::Status => print_status(&mut client).await?,
+            ClientCommand::Exec { command } => {
+                let text = command.join(" ");
+                for line in client.exec(&text).await? {
+                    println!("{line}");
+                }
+            }
+            ClientCommand::Events {
+                limit,
+                level,
+                follow,
+            } => events(&mut client, limit, level.as_deref(), follow).await?,
+        }
+        Ok(())
+    }
+
+    fn print_capabilities(json: bool) -> () {
+        use phira_mp_plus_server::capabilities;
+        if json {
+            match serde_json::to_string_pretty(&capabilities::catalog_json()) {
+                Ok(text) => println!("{text}"),
+                Err(error) => eprintln!("capabilities: cannot render JSON: {error}"),
+            }
+        } else {
+            print!("{}", capabilities::catalog_text());
+        }
+    }
+
+    async fn print_status(client: &mut OpenUdsClient) -> anyhow::Result<()> {
+        let status = client.server_status().await?;
+        let rooms = client.room_list().await?;
+        let users = client.users_list().await?;
+        let server = status
+            .get("server")
+            .and_then(Value::as_str)
+            .unwrap_or("Phira-mp+");
+        let version = status.get("version").and_then(Value::as_str).unwrap_or("?");
+        let running = status.get("running").and_then(Value::as_bool).unwrap_or(false);
+        let room_count = rooms
+            .get("rooms")
+            .and_then(Value::as_array)
+            .map_or(0, Vec::len);
+        let user_count = users
+            .get("users")
+            .and_then(Value::as_array)
+            .map_or(0, Vec::len);
+        println!("{server} v{version}  running={running}  rooms={room_count}  users={user_count}");
+        if let Some(room_list) = rooms.get("rooms").and_then(Value::as_array) {
+            for room in room_list {
+                let room_id = room.get("room_id").and_then(Value::as_str).unwrap_or("?");
+                let state = room
+                    .get("state")
+                    .and_then(Value::as_str)
+                    .unwrap_or("unknown");
+                let players = room
+                    .get("player_count")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let chart = room
+                    .get("chart_name")
+                    .and_then(Value::as_str)
+                    .unwrap_or("-");
+                println!("  room {room_id}  state={state}  players={players}  chart={chart}");
+            }
+        }
+        if let Some(user_list) = users.get("users").and_then(Value::as_array) {
+            for user in user_list {
+                let user_id = user.get("user_id").and_then(Value::as_i64).unwrap_or(0);
+                let name = user.get("name").and_then(Value::as_str).unwrap_or("?");
+                println!("  user {user_id}  name={name}");
+            }
+        }
+        Ok(())
+    }
+
+    fn level_matches(line: &str, level: Option<&str>) -> bool {
+        match level {
+            None => true,
+            Some(wanted) => line
+                .to_ascii_uppercase()
+                .contains(&wanted.to_ascii_uppercase()),
+        }
+    }
+
+    fn print_history(history: &Value, level: Option<&str>) {
+        let Some(entries) = history.get("entries").and_then(Value::as_array) else {
+            return;
+        };
+        for entry in entries {
+            if let Some(line) = entry.get("line").and_then(Value::as_str) {
+                if level_matches(line, level) {
+                    println!("{line}");
+                }
+            }
+        }
+    }
+
+    /// Extract the printable log line from a `logs` stream frame, if any.
+    fn log_line(frame: &Value) -> Option<&str> {
+        if frame.get("type").and_then(Value::as_str) != Some("stream") {
+            return None;
+        }
+        if frame.get("stream").and_then(Value::as_str) != Some("logs") {
+            return None;
+        }
+        let frames = frame.get("frames")?;
+        if let Some(line) = frames.get("line").and_then(Value::as_str) {
+            return Some(line);
+        }
+        frames
+            .as_array()
+            .and_then(|items| items.last())
+            .and_then(|item| item.get("line"))
+            .and_then(Value::as_str)
+    }
+
+    fn print_frame(frame: &Value) {
+        if let Some(line) = log_line(frame) {
+            println!("{line}");
+            return;
+        }
+        match frame.get("type").and_then(Value::as_str) {
+            Some("event") => {
+                let event_type = frame
+                    .get("event_type")
+                    .and_then(Value::as_str)
+                    .unwrap_or("event");
+                let data = frame.get("data").cloned().unwrap_or(Value::Null);
+                println!("[event] {event_type} {data}");
+            }
+            Some("stream") => {
+                let stream = frame.get("stream").and_then(Value::as_str).unwrap_or("stream");
+                println!("[stream] {stream}");
+            }
+            _ => {}
+        }
+    }
+
+    async fn events(
+        client: &mut OpenUdsClient,
+        limit: usize,
+        level: Option<&str>,
+        follow: bool,
+    ) -> anyhow::Result<()> {
+        let history = client.logs_history(limit.clamp(1, 2000)).await?;
+        print_history(&history, level);
+        if !follow {
+            return Ok(());
+        }
+        client.subscribe_logs().await?;
+        loop {
+            let frame = client.next_event().await?;
+            if let Some(line) = log_line(&frame) {
+                if level_matches(line, level) {
+                    println!("{line}");
+                }
+            }
+        }
+    }
+
+    fn spawn_stdin_lines() -> mpsc::Receiver<String> {
+        let (tx, rx) = mpsc::channel::<String>(64);
+        tokio::spawn(async move {
+            let stdin = tokio::io::stdin();
+            let mut lines = BufReader::new(stdin).lines();
+            while let Ok(Some(line)) = lines.next_line().await {
+                if tx.send(line).await.is_err() {
+                    break;
+                }
+            }
+        });
+        rx
+    }
+
+    enum Step {
+        Line(Option<String>),
+        Event(Result<Value, phira_mp_plus_server::ui_client::ClientError>),
+    }
+
+    async fn attach(client: &mut OpenUdsClient, args: &Args) -> anyhow::Result<()> {
+        print_status(client).await?;
+        println!("--- recent log lines ---");
+        let history = client.logs_history(20).await?;
+        print_history(&history, None);
+        println!("--- attached (type a console command; `detach` or Ctrl-D to leave) ---");
+        client.subscribe_logs().await?;
+        client.subscribe_events(ATTACH_EVENTS).await?;
+
+        let mut line_rx = spawn_stdin_lines();
+        loop {
+            // Each branch only builds a `Step`; the client is borrowed again
+            // after the select, so events and stdin commands never overlap.
+            let step = tokio::select! {
+                line = line_rx.recv() => Step::Line(line),
+                event = client.next_event() => Step::Event(event),
+            };
+            match step {
+                Step::Line(None) => break,
+                Step::Line(Some(line)) => {
+                    let text = line.trim();
+                    if text.is_empty() {
+                        continue;
+                    }
+                    if matches!(text, "detach" | ":detach" | "exit" | "quit") {
+                        break;
+                    }
+                    if args.readonly {
+                        println!("read-only view: command ignored");
+                        continue;
+                    }
+                    match client.exec(text).await {
+                        Ok(lines) => {
+                            for output in lines {
+                                println!("{output}");
+                            }
+                        }
+                        Err(error) => println!("error: {error}"),
+                    }
+                }
+                Step::Event(Ok(frame)) => print_frame(&frame),
+                Step::Event(Err(error)) => {
+                    eprintln!("connection closed: {error}");
+                    break;
+                }
+            }
+        }
+        Ok(())
+    }
+}

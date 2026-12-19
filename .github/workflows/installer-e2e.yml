@@ -124,7 +124,8 @@ jobs:
           test "$live" = "live"
           printf '%s' "$ready" | grep -q '"status":"ready"'
           sudo test -f /etc/pmp-ci/server_config.yml
-          sudo test -x /opt/pmp-ci/phira-mp-plus-server
+          sudo test -x /opt/pmp-ci/pmpd
+          sudo test -x /opt/pmp-ci/pmp
           sudo test -x /opt/pmp-ci/pmp-admin
           sudo /opt/pmp-ci/pmp-admin --help >/dev/null
       - name: Run installer doctor
@@ -158,7 +159,8 @@ jobs:
             exit 1
           fi
           sudo test ! -e /etc/systemd/system/pmp-ci.service
-          sudo test ! -e /opt/pmp-ci/phira-mp-plus-server
+          sudo test ! -e /opt/pmp-ci/pmpd
+          sudo test ! -e /opt/pmp-ci/pmp
           sudo test ! -e /opt/pmp-ci/pmp-admin
 
   user-install:
@@ -229,17 +231,20 @@ jobs:
           PMP_FAKE_HOME: ${{ runner.temp }}/pmp-user-home
         run: |
           set -euo pipefail
-          server="$PMP_FAKE_HOME/.local/bin/phira-mp-plus-server"
+          server="$PMP_FAKE_HOME/.local/bin/pmpd"
+          client="$PMP_FAKE_HOME/.local/bin/pmp"
           admin="$PMP_FAKE_HOME/.local/bin/pmp-admin"
-          config="$PMP_FAKE_HOME/.config/phira-mp-plus/server_config.yml"
+          config="$PMP_FAKE_HOME/.config/pmpd/server_config.yml"
           test -x "$server"
+          test -x "$client"
           test -x "$admin"
           test -f "$config"
           test "$(cat "$PMP_FAKE_HOME/.local/bin/VERSION")" = "${RELEASE_VERSION#v}"
           grep -Fq 'database_url: "postgres://pmpci:pmpci@127.0.0.1:5432/pmp_ci"' "$config"
           # --no-modify-path and --user must not touch shell rc files or systemd.
           test ! -e "$PMP_FAKE_HOME/.bashrc"
-          sudo test ! -e /etc/systemd/system/phira-mp-plus.service
-          test ! -e "$PMP_FAKE_HOME/.config/systemd/user/phira-mp-plus.service"
+          sudo test ! -e /etc/systemd/system/pmpd.service
+          test ! -e "$PMP_FAKE_HOME/.config/systemd/user/pmpd.service"
           "$admin" --help >/dev/null
           "$server" --help >/dev/null
+          "$client" --help >/dev/null

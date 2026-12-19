@@ -1113,10 +1113,12 @@ fn default_playing_reconnect_grace_secs() -> u64 {
 /// OpenUDS (Unix Domain Socket) API configuration.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct OpenUdsConfig {
-    /// Whether to enable the OpenUDS API.
-    #[serde(default)]
+    /// Whether to enable the OpenUDS API. Enabled by default: it is the only
+    /// local control plane used by the `pmp` client and external tools.
+    #[serde(default = "default_openuds_enabled")]
     pub enabled: bool,
-    /// Unix Domain Socket path.
+    /// Unix Domain Socket path. Empty (the default) resolves
+    /// `$PMP_SOCKET` → `$XDG_RUNTIME_DIR/pmp/pmp.sock` → `/run/pmp/pmp.sock`.
     #[serde(default = "default_openuds_socket_path")]
     pub socket_path: String,
     /// Auth token for automatic authentication.
@@ -1137,7 +1139,7 @@ pub struct OpenUdsConfig {
 impl Default for OpenUdsConfig {
     fn default() -> Self {
         Self {
-            enabled: false,
+            enabled: default_openuds_enabled(),
             socket_path: default_openuds_socket_path(),
             auth_token: String::new(),
             max_connections: default_openuds_max_connections(),
@@ -1147,8 +1149,14 @@ impl Default for OpenUdsConfig {
     }
 }
 
+fn default_openuds_enabled() -> bool {
+    true
+}
+
 fn default_openuds_socket_path() -> String {
-    "/var/run/pmp-openuds.sock".to_string()
+    // Empty means "resolve at startup": $PMP_SOCKET, then
+    // $XDG_RUNTIME_DIR/pmp/pmp.sock, then /run/pmp/pmp.sock.
+    String::new()
 }
 
 fn default_openuds_max_connections() -> u32 {
@@ -1824,6 +1832,19 @@ mod tests {
             ..Default::default()
         };
         assert!(config.validate().is_ok());
+    }
+
+    #[test]
+    fn openuds_is_enabled_by_default_with_auto_socket_path() {
+        let config = OpenUdsConfig::default();
+        assert!(config.enabled, "OpenUDS must be on by default");
+        assert!(
+            config.socket_path.is_empty(),
+            "empty socket_path resolves $PMP_SOCKET -> XDG -> /run/pmp/pmp.sock"
+        );
+        let from_yaml: PlusConfig = serde_yaml::from_str("port: 12346").expect("parse config");
+        assert!(from_yaml.openuds.enabled);
+        assert!(from_yaml.openuds.socket_path.is_empty());
     }
 
     #[test]

@@ -28,7 +28,7 @@ Phira 多人游戏服务端，Rust workspace；见 `README.md`、`Cargo.toml`。
 
 （`src/` 均指 `phira-mp-plus-server/src/`。）
 
-Crate 依赖：`phira-mp-common` → `phira-mp-macros`；`phira-mp-plus-server` → common、macros、server-api；`phira-mp-plus-server-api`、`phira-plugin-sdk` 独立于主服务；插件 guest 依赖 SDK 与 `wit-bindgen`。
+Crate 依赖：`phira-mp-common` → `phira-mp-macros`；`pmpd` → common、macros、server-api；`phira-mp-plus-server-api`、`phira-plugin-sdk` 独立于主服务；插件 guest 依赖 SDK 与 `wit-bindgen`。
 
 ## 入口与状态 owner
 

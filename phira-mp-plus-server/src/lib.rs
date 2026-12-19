@@ -53,8 +53,6 @@ pub mod extensions;
 pub mod history;
 pub mod internal_hooks;
 pub mod l10n;
-#[cfg(unix)]
-pub mod local_transport;
 pub mod logging;
 pub(crate) mod official_client_compat;
 #[cfg(unix)]
