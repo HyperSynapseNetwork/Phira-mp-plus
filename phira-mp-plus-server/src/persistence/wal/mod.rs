@@ -60,7 +60,10 @@ fn evaluate_disk_space(
     free_bytes: u64,
 ) -> Result<(), String> {
     if statvfs_rc != 0 {
-        return Err(format!("statvfs({}) failed: {statvfs_error}", parent.display()));
+        return Err(format!(
+            "statvfs({}) failed: {statvfs_error}",
+            parent.display()
+        ));
     }
     if free_bytes < MIN_DISK_SPACE_BYTES {
         return Err(format!(
