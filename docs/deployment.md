@@ -211,6 +211,11 @@ wasm_runtime:
 | `connection_rate_limit` | `u32` | `30` | 每个统计窗口内允许的连接次数。 |
 | `connection_rate_window` | `u32` | `10` | 连接限速窗口，单位秒。 |
 | `database_url` | `String` | 无（必填） | PostgreSQL 连接串，格式 `postgres://user:password@host:port/dbname`。空串/未设置启动失败，也可通过 `PM_DATABASE_URL` 提供；数据库需预先创建（PMP 只执行迁移，不会建库）。 |
+| `db_max_connections` | `u32` | `10` | PostgreSQL 连接池上限，范围 1..=1000。高并发部署按实际连接需求提高。 |
+| `db_acquire_timeout_ms` | `u64` | `5000` | 从连接池获取连接的最长等待时间（毫秒），范围 1..=60000。 |
+| `db_statement_timeout_ms` | `u64` | `15000` | 每条池连接生效的 PostgreSQL `statement_timeout`（毫秒）；0 表示禁用。单条语句超过该预算会报错而不是无限占用连接。 |
+| `db_lock_timeout_ms` | `u64` | `5000` | 每条池连接生效的 PostgreSQL `lock_timeout`（毫秒）；0 表示禁用。等锁超时返回错误而不是长期挂起。 |
+| `db_idle_in_transaction_timeout_ms` | `u64` | `30000` | 每条池连接生效的 PostgreSQL `idle_in_transaction_session_timeout`（毫秒）；0 表示禁用。事务空闲超时后连接被服务端回收，避免脏连接长期占用池。 |
 | `table_retention` | `map` | 事件/遥测 30 天 | 每表保留策略：`{ days?: u32, max_rows?: u64, time_col?: string }`；仅支持内置 PMP 表白名单，清理按 `(time_col, 主键)` 分批执行。DEC-08 默认仅清理 `mp_events`、`mp_runtime_telemetry_batches`、`mp_runtime_telemetry_items`（`days: 30`，`created_at`），核心数据永久保留；显式条目按表覆盖默认值（`days: 0` 关闭该表默认清理）。旧的全局 retention_days / table_row_caps 配置已移除，未知字段会被忽略。 |
 | `runtime` | `object` | 见下文 | 持久化内部策略。用于配置 PersistenceWorker。 |
 | `idle` | `object` | 见下文 | 空载调度提示。不得暂停或丢弃权威持久化与可靠插件事件；只允许降低非关键后台活动。 |
@@ -314,6 +319,8 @@ config reload
 ### 统一 PostgreSQL 持久化
 
 PMP 需要 PostgreSQL，`database_url` 必填（也可通过 `PM_DATABASE_URL` 提供）；空串/未设置启动失败。数据库需预先创建（PMP 只执行迁移，不会建库）。所有结构化数据统一写入 PostgreSQL。
+
+连接池大小由 `db_max_connections` 控制（默认 10），获取连接最长等待 `db_acquire_timeout_ms`（默认 5000ms）。每条新建池连接都会执行会话级 `SET statement_timeout` / `SET lock_timeout` / `SET idle_in_transaction_session_timeout`，对应默认值 15000ms / 5000ms / 30000ms；三项均可设为 0 表示禁用。这些预算防止单条慢语句、长期等锁或遗留空闲事务耗尽连接池，数据库侧超时后相应操作返回错误而不会无限挂起。
 
 当前会保存的主要信息：
 
@@ -723,7 +730,7 @@ systemctl status phira-mp-plus
 
 #### 关键资源
 
-- **数据库连接池**：默认 10 连接，高并发下需增加
+- **数据库连接池**：默认 10 连接（`db_max_connections`），高并发下需增加
 - **插件内存**：每个插件上限 64 MB，10 个插件用满可能 640 MB
 - **文件数**：`data/` + `plugins/` + WAL 文件，通常 < 1000
 

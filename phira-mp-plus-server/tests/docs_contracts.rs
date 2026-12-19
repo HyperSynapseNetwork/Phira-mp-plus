@@ -166,6 +166,36 @@ fn server_config_no_benchmark_token_examples() {
     );
 }
 
+#[test]
+fn database_pool_settings_are_documented_everywhere() {
+    let config = std::fs::read_to_string(workspace_root().join("server_config.yml"))
+        .expect("server_config.yml should be readable");
+    let deployment = read_doc_required("deployment.md");
+    let schema =
+        std::fs::read_to_string(workspace_root().join("docs/operations/config-schema.json"))
+            .expect("config-schema.json readable");
+    for key in [
+        "db_max_connections",
+        "db_acquire_timeout_ms",
+        "db_statement_timeout_ms",
+        "db_lock_timeout_ms",
+        "db_idle_in_transaction_timeout_ms",
+    ] {
+        assert!(
+            config.contains(key),
+            "server_config.yml must document {key}"
+        );
+        assert!(
+            deployment.contains(key),
+            "deployment.md must document {key}"
+        );
+        assert!(
+            schema.contains(&format!("\"{key}\"")),
+            "config-schema.json must describe {key}"
+        );
+    }
+}
+
 // ── docs/deployment.md checks ───────────────────────────────────────
 
 fn unsupported_telemetry_mode(doc: &str) -> Option<&'static str> {

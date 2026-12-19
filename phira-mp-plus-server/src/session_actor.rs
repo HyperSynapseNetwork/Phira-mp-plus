@@ -713,10 +713,10 @@ async fn handle_chat(
         }
         // PersistenceWorker (exclusive — no direct DB write)
         if let Err(e) = user.server.persistence_worker.enqueue(
-            crate::persistence::message::PersistenceEvent::ServerEvent {
-                kind: "chat.message".to_string(),
-                payload: Arc::new(serde_json::json!({"room_id": room.id.to_string(), "user_id": user.id, "user_name": user.name.clone(), "message": content.clone()})),
-            },
+            crate::persistence::message::PersistenceEvent::server_event(
+                "chat.message",
+                serde_json::json!({"room_id": room.id.to_string(), "user_id": user.id, "user_name": user.name.clone(), "message": content.clone()}),
+            ),
         ).await {
             tracing::warn!(user = user.id, kind = %e.kind(), "chat persistence enqueue failed");
         }

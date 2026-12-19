@@ -111,11 +111,14 @@ impl PlusServer {
         // PostgreSQL is required infrastructure — the server refuses to start if
         // the connection or migration fails.
         let db_url = config.database_url.clone();
-        let db_manager = crate::db::DbManager::new(&db_url).await.map_err(|e| {
-            crate::error::AppError::Database(format!(
-                "PostgreSQL init failed: {e}; PMP requires PostgreSQL and will not start without it."
-            ))
-        })?;
+        let db_pool_config = config.db_pool_config();
+        let db_manager = crate::db::DbManager::new_with_pool_config(&db_url, db_pool_config)
+            .await
+            .map_err(|e| {
+                crate::error::AppError::Database(format!(
+                    "PostgreSQL init failed: {e}; PMP requires PostgreSQL and will not start without it."
+                ))
+            })?;
         // Register DB globally BEFORE PersistenceWorker spawns, so that
         // WAL replay and telemetry batcher can access the database from the start.
         let _ = crate::internal_hooks::DB.set(db_manager.clone());

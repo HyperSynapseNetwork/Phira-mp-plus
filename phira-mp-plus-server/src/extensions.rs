@@ -457,11 +457,8 @@ impl ExtensionManager {
                 }
             }
         }
-        let payload_arc = Arc::new(payload.clone());
-        let worker_event = crate::persistence::message::PersistenceEvent::ServerEvent {
-            kind: kind.to_string(),
-            payload: payload_arc,
-        };
+        let worker_event =
+            crate::persistence::message::PersistenceEvent::server_event(kind, payload);
         if let Some(worker) = self
             .persistence_worker
             .read()

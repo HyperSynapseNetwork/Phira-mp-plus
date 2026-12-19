@@ -48,12 +48,7 @@ pub async fn persist_production_event_if_needed(event: &PersistenceEvent) -> Per
         .expect("DB must be initialized before persistence worker starts");
 
     let started = Instant::now();
-    let server_event_id = match event {
-        PersistenceEvent::ServerEvent { .. } => {
-            Some(payload_event_id(event).unwrap_or_else(|| uuid::Uuid::new_v4().to_string()))
-        }
-        _ => None,
-    };
+    let server_event_id = resolve_server_event_id(event);
     let mut result = false;
     for attempt in 0..DB_WRITE_ATTEMPTS {
         result = match event {
@@ -258,11 +253,29 @@ fn payload_event_id(event: &PersistenceEvent) -> Option<String> {
         .map(ToString::to_string)
 }
 
+/// Resolve the idempotency key a production server event is persisted under.
+///
+/// The event field is authoritative because it survives WAL framing; a payload
+/// key is the compatibility fallback for frames and dead-letter records written
+/// before the field existed, and a fresh UUID is the last resort.
+fn resolve_server_event_id(event: &PersistenceEvent) -> Option<String> {
+    let PersistenceEvent::ServerEvent { event_id, .. } = event else {
+        return None;
+    };
+    let event_id = event_id.trim();
+    if !event_id.is_empty() {
+        return Some(event_id.to_string());
+    }
+    Some(payload_event_id(event).unwrap_or_else(|| uuid::Uuid::new_v4().to_string()))
+}
+
 fn with_persistence_meta(mut payload: Value, event_id: Option<&str>) -> Value {
     if let Some(obj) = payload.as_object_mut() {
         if let Some(event_id) = event_id {
-            obj.entry("event_id".to_string())
-                .or_insert_with(|| serde_json::json!(event_id));
+            // Overwrite instead of only filling a missing key: the resolved
+            // event id is authoritative, so a stale payload value cannot fork
+            // the idempotency key of one logical event.
+            obj.insert("event_id".to_string(), serde_json::json!(event_id));
         }
         obj.entry("source".to_string())
             .or_insert_with(|| serde_json::json!("persistence_worker"));
@@ -283,4 +296,65 @@ fn extract_user_id(payload: &Value) -> Option<i32> {
         .get("user_id")
         .and_then(Value::as_i64)
         .and_then(|value| i32::try_from(value).ok())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::persistence::message::PersistenceEvent;
+    use serde_json::json;
+    use std::sync::Arc;
+
+    fn server_event(event_id: &str, payload: serde_json::Value) -> PersistenceEvent {
+        PersistenceEvent::ServerEvent {
+            kind: "room_joined".to_string(),
+            event_id: event_id.to_string(),
+            payload: Arc::new(payload),
+        }
+    }
+
+    #[test]
+    fn event_field_wins_over_payload_id() {
+        let event = server_event("field-id", json!({"event_id": "payload-id"}));
+        assert_eq!(resolve_server_event_id(&event).as_deref(), Some("field-id"));
+    }
+
+    #[test]
+    fn empty_event_field_falls_back_to_payload_id() {
+        let event = server_event("", json!({"event_id": "payload-id"}));
+        assert_eq!(
+            resolve_server_event_id(&event).as_deref(),
+            Some("payload-id")
+        );
+    }
+
+    #[test]
+    fn event_without_any_id_gets_a_generated_key() {
+        let event = server_event("", json!({"room_id": "room-a"}));
+        let generated = resolve_server_event_id(&event).expect("server events have a key");
+        assert!(
+            uuid::Uuid::parse_str(&generated).is_ok(),
+            "fallback key must be a UUID, got {generated}"
+        );
+    }
+
+    #[test]
+    fn non_server_events_have_no_event_key() {
+        let event = PersistenceEvent::RoomSnapshot {
+            room_id: "room-a".to_string(),
+            payload: Arc::new(json!({"room_id": "room-a"})),
+        };
+        assert_eq!(resolve_server_event_id(&event), None);
+    }
+
+    #[test]
+    fn persistence_meta_keeps_the_resolved_event_id() {
+        let payload = with_persistence_meta(
+            json!({"event_id": "payload-id", "room_id": "room-a"}),
+            Some("field-id"),
+        );
+        assert_eq!(payload["event_id"], "field-id");
+        assert_eq!(payload["source"], "persistence_worker");
+        assert_eq!(payload["room_id"], "room-a");
+    }
 }

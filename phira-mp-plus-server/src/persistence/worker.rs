@@ -1045,13 +1045,18 @@ impl PersistenceWorker {
         // Spawn recovery scanner only when the persistence worker is not
         // degraded.  If the worker entered degraded mode, the scanner will
         // see a closed channel and stop on its next iteration.
-        tokio::spawn(wal_recovery_scanner(
+        let scanner = wal_recovery_scanner(
             scanner_tx,
             scanner_wal,
             scanner_stats,
             scanner_in_flight,
             scanner_send_gate,
-        ));
+        );
+        crate::supervisor_actor::spawn_with_order(
+            "persistence-wal-recovery-scanner",
+            crate::supervisor_actor::ShutdownOrder::Persistence,
+            scanner,
+        );
 
         Arc::new(Self {
             tx,

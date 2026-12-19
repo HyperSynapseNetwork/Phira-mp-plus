@@ -142,7 +142,7 @@ pub(crate) async fn tcp_listen(
         .map_err(|e| format!("TCP bind {addr}: {e}"))?;
 
     let (close_tx, close_rx) = oneshot::channel();
-    tokio::spawn(tcp_accept_loop(
+    let accept_loop = tcp_accept_loop(
         listener,
         listener_handle,
         internal_tx,
@@ -151,7 +151,12 @@ pub(crate) async fn tcp_listen(
         handle_read_bytes,
         plugin_read_bytes,
         event_channel,
-    ));
+    );
+    crate::supervisor_actor::spawn_with_order(
+        format!("plugin-tcp-accept-{listener_handle}"),
+        crate::supervisor_actor::ShutdownOrder::Listeners,
+        accept_loop,
+    );
     Ok(close_tx)
 }
 

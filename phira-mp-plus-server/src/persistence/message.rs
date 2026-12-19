@@ -33,6 +33,15 @@ pub enum PersistenceEvent {
     },
     ServerEvent {
         kind: String,
+        /// Stable idempotency key for `mp_events`.
+        ///
+        /// Generated once when the event is constructed so WAL replay and
+        /// dead-letter replay insert the logical event only once. Frames
+        /// written before this field existed deserialize it as an empty
+        /// string; the persistence pipeline then falls back to the payload
+        /// key or a fresh UUID.
+        #[serde(default)]
+        event_id: String,
         payload: Arc<Value>,
     },
     BenchmarkReport {
@@ -119,6 +128,27 @@ pub enum PersistenceEvent {
 }
 
 impl PersistenceEvent {
+    /// Build a `ServerEvent` whose idempotency key is fixed at construction.
+    ///
+    /// The id is generated once here rather than per write attempt, so
+    /// retries, WAL replay and dead-letter replay all insert under the same
+    /// `mp_events.event_id`. A payload that already carries a non-empty
+    /// `event_id` keeps that value.
+    pub fn server_event(kind: impl Into<String>, payload: Value) -> Self {
+        let payload = Arc::new(payload);
+        let event_id = payload
+            .get("event_id")
+            .and_then(Value::as_str)
+            .filter(|value| !value.is_empty())
+            .map(ToString::to_string)
+            .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+        Self::ServerEvent {
+            kind: kind.into(),
+            event_id,
+            payload,
+        }
+    }
+
     pub fn kind(&self) -> String {
         match self {
             Self::RoomSnapshot { .. } => "room_snapshot".to_string(),
@@ -144,8 +174,13 @@ impl PersistenceEvent {
                 "room_id": room_id,
                 "payload": payload.as_ref(),
             })),
-            Self::ServerEvent { kind, payload } => Some(json!({
+            Self::ServerEvent {
+                kind,
+                event_id,
+                payload,
+            } => Some(json!({
                 "kind": kind,
+                "event_id": event_id,
                 "payload": payload.as_ref(),
             })),
             Self::BenchmarkReport { report } => Some(json!({ "report": report })),
@@ -318,6 +353,52 @@ mod tests {
     fn control_markers_are_not_written_to_dead_letter() {
         assert!(PersistenceEvent::Flush.dead_letter_payload().is_none());
         assert!(PersistenceEvent::Shutdown.dead_letter_payload().is_none());
+    }
+
+    #[test]
+    fn server_event_without_id_deserializes_from_legacy_frames() {
+        // WAL frames written before the field existed must keep replaying.
+        let event: PersistenceEvent = serde_json::from_str(
+            r#"{"ServerEvent":{"kind":"room_joined","payload":{"room_id":"room-a"}}}"#,
+        )
+        .expect("legacy server event frame must deserialize");
+        match event {
+            PersistenceEvent::ServerEvent {
+                kind,
+                event_id,
+                payload,
+            } => {
+                assert_eq!(kind, "room_joined");
+                assert!(event_id.is_empty(), "missing field defaults to empty");
+                assert_eq!(payload["room_id"], "room-a");
+            }
+            other => panic!("unexpected variant: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn server_event_generates_the_id_once() {
+        let event = PersistenceEvent::server_event("room_joined", json!({"room_id": "room-a"}));
+        let PersistenceEvent::ServerEvent { event_id, .. } = &event else {
+            panic!("server_event must build a ServerEvent");
+        };
+        assert!(!event_id.is_empty(), "a stable id must be generated");
+        assert!(
+            uuid::Uuid::parse_str(event_id).is_ok(),
+            "generated id must be a UUID"
+        );
+        // The payload keeps the event id so the pipeline persists the same key.
+        let payload = event.dead_letter_payload().expect("server event persists");
+        assert_eq!(payload["event_id"], *event_id);
+    }
+
+    #[test]
+    fn server_event_reuses_payload_id() {
+        let event = PersistenceEvent::server_event("room_joined", json!({"event_id": "event-1"}));
+        let PersistenceEvent::ServerEvent { event_id, .. } = &event else {
+            panic!("server_event must build a ServerEvent");
+        };
+        assert_eq!(event_id, "event-1");
     }
 }
 

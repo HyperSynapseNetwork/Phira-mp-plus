@@ -66,6 +66,15 @@ plugins_dir: plugins
 # PostgreSQL 数据库连接。留空时默认尝试 postgres://postgres:postgres@localhost:5432/phira_mp_plus，会自动建库。
 database_url: ""
 
+# PostgreSQL 连接池与每条连接的会话超时（毫秒）。
+# 三个超时设为 0 表示禁用对应 PostgreSQL 限制；连接数与获取超时必须为正。
+# 高并发部署按实际连接需求提高 db_max_connections。
+# db_max_connections: 10
+# db_acquire_timeout_ms: 5000
+# db_statement_timeout_ms: 15000
+# db_lock_timeout_ms: 5000
+# db_idle_in_transaction_timeout_ms: 30000
+
 # runtime:
 #   persistence_queue_capacity: 4096
 #   # 数据库重试耗尽后的失败事件保全。设为 null 可禁用；禁用后若数据库最终失败，Supervisor 会进入 degraded。
