@@ -1,9 +1,35 @@
 //! Room state query helpers for the phira-room-state WIT interface.
 //!
-//! These functions extract structured data from room snapshots returned
-//! by the server state query dispatch.
+//! The query functions call the host state query entry point, which enforces
+//! the plugin capability first and then routes read-only methods through the
+//! core service registry (`core_service::state_query`). The remaining helpers
+//! extract structured data from the returned room snapshots.
 
 use serde_json;
+
+use phira_mp_plus_server_api as api;
+
+/// Query one room snapshot through the host state query entry point.
+///
+/// The host entry point enforces `room-state`/`state.read` capabilities and
+/// dispatches the read-only `rooms.by_name` method through the core service
+/// registry, so WIT callers and the control channel share the same handler.
+pub(crate) fn query_room_snapshot(
+    state_query: &api::ServerStateQuery,
+    room_id: &str,
+) -> Result<serde_json::Value, String> {
+    state_query.call("rooms.by_name", &[serde_json::json!(room_id)])
+}
+
+/// List visible room snapshots through the host state query entry point.
+///
+/// Hidden rooms are filtered by the `rooms.list` engine method; see
+/// [`query_room_snapshot`] for the shared dispatch path.
+pub(crate) fn query_room_list(
+    state_query: &api::ServerStateQuery,
+) -> Result<serde_json::Value, String> {
+    state_query.call("rooms.list", &[])
+}
 
 /// Extract the `data` sub-object from a room snapshot.
 pub(crate) fn extract_snapshot_data(v: &serde_json::Value) -> Result<&serde_json::Value, String> {

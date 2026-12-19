@@ -134,7 +134,13 @@ fn normalize_http_method(method: Option<&str>) -> Result<Option<String>, String>
         .map_err(|_| format!("invalid HTTP method '{method}'"))
 }
 
-pub(crate) fn server_state_query_inner(
+/// Existing synchronous query engine behind the state query methods.
+///
+/// Read-only methods are routed through the core service registry by
+/// [`server_state_query_inner`]; the registry handlers call this engine so the
+/// result JSON and error strings stay unchanged. Mutating and plugin fallback
+/// methods are called here directly.
+pub(crate) fn server_state_query_engine(
     state: &Arc<PlusServerState>,
     method: &str,
     args: &[Value],
@@ -356,6 +362,21 @@ pub(crate) fn server_state_query_inner(
     }
 }
 
+/// Dispatch a state query method from an inner caller.
+///
+/// Read-only methods go through the core service registry; mutating and
+/// plugin fallback methods keep using the query engine directly.
+pub(crate) fn server_state_query_inner(
+    state: &Arc<PlusServerState>,
+    method: &str,
+    args: &[Value],
+) -> Result<Value, String> {
+    if crate::core_service::state_query::is_readonly_method(method) {
+        return crate::core_service::state_query::query_readonly_sync(state, method, args);
+    }
+    server_state_query_engine(state, method, args)
+}
+
 /// Public wrapper for WIT host feature — includes capability enforcement.
 pub fn server_state_query_for_host(
     state: &Arc<PlusServerState>,
@@ -367,6 +388,9 @@ pub fn server_state_query_for_host(
         if !defaults.contains(required) {
             return Err(format!("method '{method}' requires capability '{required}', which is not in default capabilities"));
         }
+    }
+    if crate::core_service::state_query::is_host_readonly_method(method) {
+        return crate::core_service::state_query::query_readonly_sync(state, method, args);
     }
     server_state_query(state, method, args)
 }

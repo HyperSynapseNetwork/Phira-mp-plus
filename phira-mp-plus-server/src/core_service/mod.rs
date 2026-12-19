@@ -7,8 +7,10 @@
 //! method name in a [`CoreRegistry`], which rejects duplicate registrations and
 //! returns an explicit error for unknown methods.
 //!
-//! This module is a skeleton: it does not replace the existing CLI, OpenUDS or
-//! WIT call paths. Adapters will move onto it in a later change.
+//! The local control channel, OpenUDS read-only commands and the WIT host
+//! read-only state queries are served through this registry; the query engine
+//! (`server::query`) and OpenUDS command handlers remain the single
+//! implementations behind the registered handlers.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -16,6 +18,8 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+
+pub mod state_query;
 
 /// Whether a registered method reads state or mutates it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
