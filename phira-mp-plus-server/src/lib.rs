@@ -53,6 +53,8 @@ pub mod extensions;
 pub mod history;
 pub mod internal_hooks;
 pub mod l10n;
+#[cfg(unix)]
+pub mod local_transport;
 pub mod logging;
 pub(crate) mod official_client_compat;
 #[cfg(unix)]
@@ -83,6 +85,7 @@ pub mod session_room;
 mod session_telemetry;
 pub mod supervisor_actor;
 pub mod trusted_forwarded_http;
+pub mod ui_client;
 pub mod version_info;
 pub use session_room::decode_admin_room_command;
 pub mod terminal;

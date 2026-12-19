@@ -92,6 +92,14 @@ enum Command {
         #[command(subcommand)]
         command: BenchmarkCommand,
     },
+    /// Run the server as a non-interactive daemon with a local read-only control channel.
+    Serve,
+    /// Print a read-only dashboard from a running `serve` instance.
+    Ui {
+        /// Control socket path (defaults to $PMP_CONTROL_SOCKET or the per-user default).
+        #[arg(long)]
+        socket: Option<std::path::PathBuf>,
+    },
 }
 
 #[derive(clap::Subcommand, Debug)]
@@ -165,10 +173,29 @@ async fn main() -> Result<()> {
     configure_jemalloc();
     let terminal = TerminalProfile::detect();
     terminal.apply_environment();
-    let args = Args::parse();
+    let mut args = Args::parse();
 
-    if let Some(command) = args.command {
-        return run_benchmark_command(command).await;
+    // `pmp serve` / `pmp ui` are explicit opt-in modes. Without a subcommand
+    // the process keeps the previous behavior: the in-process server.
+    let serve_mode = match args.command.take() {
+        Some(Command::Benchmark { command }) => {
+            return run_benchmark_command(command).await;
+        }
+        Some(Command::Ui { socket }) => {
+            return phira_mp_plus_server::ui_client::run(socket).await;
+        }
+        Some(Command::Serve) => true,
+        None => false,
+    };
+    if serve_mode {
+        // `serve` is the non-interactive daemon mode: no console reads stdin.
+        args.no_cli = true;
+    }
+    #[cfg(not(unix))]
+    {
+        if serve_mode {
+            return Err(anyhow!("local control channel is only supported on Unix"));
+        }
     }
 
     let (mut base_config, config_load) = load_config(&args.config)?;
@@ -358,6 +385,35 @@ async fn main() -> Result<()> {
         }
     };
 
+    // `pmp serve` also opens the local read-only control channel used by
+    // `pmp ui`. The default (no subcommand) path never creates a socket.
+    #[cfg(unix)]
+    let control_channel = if serve_mode {
+        let socket_path = phira_mp_plus_server::local_transport::socket::control_socket_path();
+        match phira_mp_plus_server::local_transport::start_control_channel(
+            &socket_path,
+            Arc::clone(&server.state),
+        )
+        .await
+        {
+            Ok(handle) => {
+                info!(
+                    socket = %handle.socket_path().display(),
+                    "local control channel listening (pmp ui)"
+                );
+                Some(handle)
+            }
+            Err(error) => {
+                return Err(anyhow!(
+                    "local control channel failed to start on {}: {error}",
+                    socket_path.display()
+                ));
+            }
+        }
+    } else {
+        None
+    };
+
     info!(
         tcp_port = server.state.config.port,
         http_port = server.state.config.http_port,
@@ -464,6 +520,15 @@ async fn main() -> Result<()> {
                     break;
                 }
             }
+        }
+    }
+
+    // Stop the local control channel before draining so `pmp ui` fails fast
+    // instead of observing a half-shut-down server.
+    #[cfg(unix)]
+    {
+        if let Some(control) = control_channel {
+            control.shutdown().await;
         }
     }
 
@@ -902,8 +967,7 @@ impl ShutdownOutcome {
     }
 }
 
-async fn run_benchmark_command(command: Command) -> Result<()> {
-    let Command::Benchmark { command } = command;
+async fn run_benchmark_command(command: BenchmarkCommand) -> Result<()> {
     let BenchmarkCommand::Run(run) = command;
     let (params, common) = match run.mode {
         BenchmarkRunMode::Fixed {
