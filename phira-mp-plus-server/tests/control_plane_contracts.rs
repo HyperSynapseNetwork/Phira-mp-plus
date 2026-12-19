@@ -30,7 +30,10 @@ fn openuds_is_the_only_local_control_rpc() {
         "lib.rs must not expose a second control RPC module"
     );
     let socket = std::fs::read_to_string(src.join("openuds/socket.rs")).expect("read socket.rs");
-    assert!(socket.contains("PMP_SOCKET"), "socket path uses $PMP_SOCKET");
+    assert!(
+        socket.contains("PMP_SOCKET"),
+        "socket path uses $PMP_SOCKET"
+    );
     assert!(
         !socket.contains("PMP_CONTROL_SOCKET"),
         "the removed second channel env must not come back"

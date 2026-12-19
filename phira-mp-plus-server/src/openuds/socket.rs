@@ -59,10 +59,7 @@ pub async fn peer_uid(stream: &tokio::net::UnixStream) -> io::Result<u32> {
 ///
 /// Split out from [`control_socket_path`] so the priority order is testable
 /// without mutating the process environment.
-pub fn resolve_socket_path(
-    configured: &str,
-    env: impl Fn(&str) -> Option<String>,
-) -> PathBuf {
+pub fn resolve_socket_path(configured: &str, env: impl Fn(&str) -> Option<String>) -> PathBuf {
     if !configured.trim().is_empty() {
         return PathBuf::from(configured);
     }
@@ -355,7 +352,10 @@ mod tests {
                 .then(|| "relative/dir".to_string())),
             PathBuf::from("/run/pmp/pmp.sock")
         );
-        assert_eq!(resolve_socket_path("", none), PathBuf::from("/run/pmp/pmp.sock"));
+        assert_eq!(
+            resolve_socket_path("", none),
+            PathBuf::from("/run/pmp/pmp.sock")
+        );
     }
 
     #[test]

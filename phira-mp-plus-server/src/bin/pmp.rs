@@ -146,7 +146,10 @@ mod unix {
             .and_then(Value::as_str)
             .unwrap_or("Phira-mp+");
         let version = status.get("version").and_then(Value::as_str).unwrap_or("?");
-        let running = status.get("running").and_then(Value::as_bool).unwrap_or(false);
+        let running = status
+            .get("running")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
         let room_count = rooms
             .get("rooms")
             .and_then(Value::as_array)
@@ -240,7 +243,10 @@ mod unix {
                 println!("[event] {event_type} {data}");
             }
             Some("stream") => {
-                let stream = frame.get("stream").and_then(Value::as_str).unwrap_or("stream");
+                let stream = frame
+                    .get("stream")
+                    .and_then(Value::as_str)
+                    .unwrap_or("stream");
                 println!("[stream] {stream}");
             }
             _ => {}

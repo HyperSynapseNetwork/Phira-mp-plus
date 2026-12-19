@@ -339,7 +339,11 @@ fn pick_asset(assets: &[ReleaseAsset]) -> Option<&ReleaseAsset> {
     #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
     let needles: &[&str] = &["pmpd-linux-musl", "pmpd-x86_64-musl", "pmpd-amd64-musl"];
     #[cfg(all(target_arch = "aarch64", target_os = "linux"))]
-    let needles: &[&str] = &["pmpd-linux-arm64-musl", "pmpd-aarch64-musl", "pmpd-arm64-musl"];
+    let needles: &[&str] = &[
+        "pmpd-linux-arm64-musl",
+        "pmpd-aarch64-musl",
+        "pmpd-arm64-musl",
+    ];
     #[cfg(all(target_arch = "x86_64", target_os = "windows"))]
     let needles: &[&str] = &["pmpd-windows-x86_64", "pmpd-windows"];
     #[cfg(not(any(
@@ -1002,11 +1006,7 @@ mod tests {
         for bad in ["", ".", "..", "../evil", "a/b", "a b", "x;y", "naïve"] {
             assert_eq!(super::sanitize_asset_name(bad), None, "{bad:?}");
         }
-        for good in [
-            "pmpd-linux-musl",
-            "pmp.v1.2.3_linux",
-            "SHA256SUMS",
-        ] {
+        for good in ["pmpd-linux-musl", "pmp.v1.2.3_linux", "SHA256SUMS"] {
             assert_eq!(super::sanitize_asset_name(good), Some(good));
         }
     }

@@ -231,7 +231,8 @@ impl OpenUdsClient {
 
     /// `logs.history` query.
     pub async fn logs_history(&mut self, limit: usize) -> Result<Value, ClientError> {
-        self.request("logs.history", json!({ "limit": limit })).await
+        self.request("logs.history", json!({ "limit": limit }))
+            .await
     }
 
     /// Execute an administrative console command through `cli.execute`.
@@ -338,7 +339,10 @@ mod tests {
         let error = OpenUdsClient::connect(&path, Some("wrong"))
             .await
             .expect_err("bad token must fail");
-        assert!(matches!(error, ClientError::Auth(_)), "unexpected error: {error}");
+        assert!(
+            matches!(error, ClientError::Auth(_)),
+            "unexpected error: {error}"
+        );
         server.abort();
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }
