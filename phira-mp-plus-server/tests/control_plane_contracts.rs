@@ -94,7 +94,8 @@ fn openuds_server_and_streams_are_not_unix_only() {
     let telemetry =
         std::fs::read_to_string(src.join("session_telemetry.rs")).expect("read telemetry");
     assert!(
-        !telemetry.contains("#[cfg(unix)]\n    if let Some(mgr) = crate::openuds::get_stream_manager()"),
+        !telemetry
+            .contains("#[cfg(unix)]\n    if let Some(mgr) = crate::openuds::get_stream_manager()"),
         "OpenUDS touches/judges stream delivery must not be Unix-only"
     );
 }
