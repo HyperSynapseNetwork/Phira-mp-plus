@@ -190,7 +190,7 @@
 - **延迟直方图**：9 桶（1/5/10/50/100/500/1000/5000ms）
 - **`runtime` CLI**：一次输出全部诊断分区，其中 latency 分区包含响应延迟（命令收到→响应）与**握手延迟**（收到认证→AuthOK 发出）两个直方图
 - **EventBus / RoomCommandGateway / PersistenceWorker 统计**：队列/延迟/计数
-- **日志**：每小时滚动 + stdout + TUI + OpenUDS；JSON 结构化；脱敏（token/password）
+- **日志**：每小时滚动 + stdout + OpenUDS（`pmp` 客户端/TUI 订阅）；JSON 结构化；脱敏（token/password）
 - **supervisor actor**：后台任务健康检查；critical 任务退出 → degraded；有序关机
 
 ---
@@ -208,7 +208,7 @@
 
 - **高频遥测**：Touch/Judge 独立通道批量写 PG；慢 monitor 有界 broadcast 不阻塞热路径
 - **基准测试**：进程内沙箱压测（两模式：fixed 维持会话/游玩房间上限、ramp 加压直到 CPU/RAM 触顶）；独立 `PlusServerState`（负数虚拟用户 + `__pmp_bench_` 房间、独立 mailbox/配额/round store/EventBus/SSE、空插件管理器、no-op 持久化），生产 `state.users` / `state.rooms` / PostgreSQL / 插件零污染，结束或取消后沙箱清空；实时状态（TUI 状态矩形 + 进度条 + x 键结束）；报告指标（会话/房间/CPU/RSS/速率）
-- **OpenUDS（Unix Domain Socket API）**：`/var/run/pmp-openuds.sock`；命令（room/player/server/broadcast/plugin/runtime）+ 事件流（user.online/offline、room.*、round.*、touches/judges/logs）；**仅 Unix 平台——Windows 版本不编译/不支持 UDS**
+- **OpenUDS（Unix Domain Socket API）**：唯一本地控制面，默认启用；socket 路径 `$PMP_SOCKET` → `$XDG_RUNTIME_DIR/pmp/pmp.sock` → `/run/pmp/pmp.sock`，0700/0600 + 同 UID `SO_PEERCRED`；命令（room/player/server/broadcast/plugin/runtime）+ 事件流（user.online/offline、room.*、round.*、touches/judges/logs）；`pmpd` 为 headless 守护进程，`pmp` 客户端（TUI/CLI）经 OpenUDS 连接；**仅 Unix 平台——Windows 版本不编译/不支持 UDS**
 - **备份/恢复**（pmp-admin）：backup create/verify/restore（config、WAL/DLQ、extensions、plugins、PostgreSQL dump、SHA-256 manifest）；restore 默认拒绝覆盖与运行中恢复
 - **ServerStats / Web 快照**：房间/用户富快照（状态、ready/finished/aborted、当前轮、历史）
 

@@ -1,7 +1,7 @@
-//! Control socket path, permission and peer-credential helpers.
+//! OpenUDS control socket path, permission and peer-credential helpers.
 //!
-//! The local control channel is only reachable by the user that runs the
-//! server. That boundary is enforced in layers:
+//! The control socket is only reachable by the user that runs the server.
+//! That boundary is enforced in layers:
 //!
 //! 1. The socket lives in a directory that must be `0700` and owned by the
 //!    current effective uid.
@@ -9,9 +9,11 @@
 //! 3. Every accepted connection is checked with `SO_PEERCRED`; a peer whose
 //!    uid differs from the server process euid is rejected and logged.
 //!
-//! Default location: `$PMP_CONTROL_SOCKET` when set, otherwise
-//! `$XDG_RUNTIME_DIR/pmp/control.sock`, falling back to
-//! `$TMPDIR/pmp-<euid>/control.sock`. The directory is created on demand.
+//! Path priority (first match wins):
+//! 1. `openuds.socket_path` when configured explicitly;
+//! 2. `$PMP_SOCKET` when set;
+//! 3. `$XDG_RUNTIME_DIR/pmp/pmp.sock` when `XDG_RUNTIME_DIR` is absolute;
+//! 4. `/run/pmp/pmp.sock`.
 
 use std::io;
 use std::os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt};
@@ -20,7 +22,7 @@ use std::path::{Path, PathBuf};
 use tokio::net::UnixListener;
 
 /// Environment variable overriding the control socket path.
-pub const CONTROL_SOCKET_ENV: &str = "PMP_CONTROL_SOCKET";
+pub const CONTROL_SOCKET_ENV: &str = "PMP_SOCKET";
 
 const DIRECTORY_MODE: u32 = 0o700;
 const SOCKET_MODE: u32 = 0o600;
@@ -40,9 +42,9 @@ pub fn current_uid() -> u32 {
     unsafe { libc::geteuid() as u32 }
 }
 
-/// Whether a connecting peer may use the control channel.
+/// Whether a connecting peer may use the control socket.
 ///
-/// The channel is only available to the same uid as the server process; a
+/// The socket is only available to the same uid as the server process; a
 /// different uid is rejected.
 pub fn authorize_peer(peer_uid: u32, server_uid: u32) -> bool {
     peer_uid == server_uid
@@ -53,24 +55,31 @@ pub async fn peer_uid(stream: &tokio::net::UnixStream) -> io::Result<u32> {
     Ok(stream.peer_cred()?.uid())
 }
 
-fn default_socket_path() -> PathBuf {
-    if let Some(runtime_dir) = std::env::var_os("XDG_RUNTIME_DIR") {
+/// Resolve the control socket path from an explicit value and the environment.
+///
+/// Split out from [`control_socket_path`] so the priority order is testable
+/// without mutating the process environment.
+pub fn resolve_socket_path(configured: &str, env: impl Fn(&str) -> Option<String>) -> PathBuf {
+    if !configured.trim().is_empty() {
+        return PathBuf::from(configured);
+    }
+    if let Some(value) = env(CONTROL_SOCKET_ENV).filter(|value| !value.is_empty()) {
+        return PathBuf::from(value);
+    }
+    if let Some(runtime_dir) = env("XDG_RUNTIME_DIR") {
         let dir = PathBuf::from(runtime_dir);
         if dir.is_absolute() {
-            return dir.join("pmp").join("control.sock");
+            return dir.join("pmp").join("pmp.sock");
         }
     }
-    std::env::temp_dir()
-        .join(format!("pmp-{}", current_uid()))
-        .join("control.sock")
+    PathBuf::from("/run/pmp/pmp.sock")
 }
 
-/// Resolve the control socket path used by `pmp serve` and `pmp ui`.
-pub fn control_socket_path() -> PathBuf {
-    match std::env::var_os(CONTROL_SOCKET_ENV) {
-        Some(value) if !value.is_empty() => PathBuf::from(value),
-        _ => default_socket_path(),
-    }
+/// Resolve the control socket path used by `pmpd` and `pmp`.
+pub fn control_socket_path(configured: &str) -> PathBuf {
+    resolve_socket_path(configured, |name| {
+        std::env::var_os(name).map(|value| value.to_string_lossy().into_owned())
+    })
 }
 
 /// Create or validate the directory that will contain the socket.
@@ -316,6 +325,37 @@ mod tests {
             b"target data"
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn resolve_socket_path_priority() {
+        let none = |_: &str| None;
+        assert_eq!(
+            resolve_socket_path("/custom/pmp.sock", none),
+            PathBuf::from("/custom/pmp.sock")
+        );
+        assert_eq!(
+            resolve_socket_path("", |name| (name == "PMP_SOCKET")
+                .then(|| "/env/pmp.sock".to_string())),
+            PathBuf::from("/env/pmp.sock")
+        );
+        assert_eq!(
+            resolve_socket_path("", |name| match name {
+                "PMP_SOCKET" => Some(String::new()),
+                "XDG_RUNTIME_DIR" => Some("/run/user/1000".to_string()),
+                _ => None,
+            }),
+            PathBuf::from("/run/user/1000/pmp/pmp.sock")
+        );
+        assert_eq!(
+            resolve_socket_path("", |name| (name == "XDG_RUNTIME_DIR")
+                .then(|| "relative/dir".to_string())),
+            PathBuf::from("/run/pmp/pmp.sock")
+        );
+        assert_eq!(
+            resolve_socket_path("", none),
+            PathBuf::from("/run/pmp/pmp.sock")
+        );
     }
 
     #[test]

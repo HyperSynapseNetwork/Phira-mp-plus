@@ -70,7 +70,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          ./target/release/phira-mp-plus-server \
+          ./target/release/pmpd \
             benchmark run ramp \
             --cpu 80 --ram 4g --duration 60 --output json --headless \
             > benchmark.json

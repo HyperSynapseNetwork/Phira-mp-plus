@@ -13,7 +13,7 @@ body:
     id: version
     attributes:
       label: 版本
-      description: 运行 `phira-mp-plus-server --version`，或访问 `GET /api/version`。
+      description: 运行 `pmpd --version`，或访问 `GET /api/version`。
       placeholder: 例如 1.0.111
     validations:
       required: true

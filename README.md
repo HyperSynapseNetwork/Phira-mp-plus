@@ -78,7 +78,7 @@ sudo sh install.sh
 
 下载通过 HTTPS 完成，并使用 Release 的 `SHA256SUMS` 校验每个二进制；校验失败以 `4` 退出。
 
-脚本会自动安装缺失的 `curl`、`ca-certificates` 与本机 PostgreSQL，创建 `pmp` 角色和 `phira_mp_plus` 数据库（随机密码写入 `/etc/phira-mp-plus/database_url`，`0600`）。使用外部数据库传 `--db-url`/`--db-url-file`，跳过自动依赖传 `--no-deps`。
+脚本会自动安装缺失的 `curl`、`ca-certificates` 与本机 PostgreSQL，创建 `pmp` 角色和 `phira_mp_plus` 数据库（随机密码写入 `/etc/pmpd/database_url`，`0600`）。使用外部数据库传 `--db-url`/`--db-url-file`，跳过自动依赖传 `--no-deps`。
 
 用户级安装（无需 root，不创建 systemd，需自备 PostgreSQL）：
 
@@ -86,7 +86,7 @@ sudo sh install.sh
 sh install.sh --user --db-url 'postgres://user:password@host:5432/phira_mp_plus'
 ```
 
-默认安装到 `~/.local/bin`，配置/数据/日志/备份位于 `~/.config/phira-mp-plus`、`~/.local/share/phira-mp-plus`、`~/.local/state/phira-mp-plus`；脚本会把该目录幂等写入当前 shell 的 rc（`--no-modify-path` 可关闭），GitHub Actions 写入 `$GITHUB_PATH`。
+默认安装到 `~/.local/bin`，配置/数据/日志/备份位于 `~/.config/pmpd`、`~/.local/share/pmpd`、`~/.local/state/pmpd`；脚本会把该目录幂等写入当前 shell 的 rc（`--no-modify-path` 可关闭），GitHub Actions 写入 `$GITHUB_PATH`。
 
 发布二进制为静态 musl，x86_64 使用通用 baseline（不要求 AVX2）；仅支持 Linux x86_64/aarch64，不支持 macOS/Windows 服务端。下载受限可设 `HTTPS_PROXY`，或用 `PMP_BASE_URL=https://mirror.example/pmp` 指向镜像（必须 https，配合 `--version vX.Y.Z`）。
 
@@ -154,7 +154,7 @@ Phira-mp-plus/
 
 ## 终端兼容性
 
-启动时会检测 stdin/stdout、`TERM`、`STY` 与 `TMUX`。GNU Screen、Linux console、`ansi`/`cons25` 等环境使用保守 TUI：禁用备用屏幕、鼠标捕获和 Bracketed Paste，并修正 Ctrl+H Backspace；如果 TUI 初始化失败，会自动降级到逐行兼容控制台。tmux、xterm、WezTerm、iTerm、Kitty 等普通终端继续使用完整 TUI。项目遵循 `NO_COLOR`，逐行输出会再次过滤残留控制序列；非交互环境同样使用逐行控制台。
+`pmpd` 是无控制台的守护进程（headless），OpenUDS 是唯一本地控制面；管理 TUI/CLI 由独立客户端 `pmp` 提供（经 OpenUDS 连接，支持 TUI、`--plain` 行式、`--readonly`、`status`/`events`/`exec`/`capabilities`）。`pmp` 启动时检测 stdin/stdout、`TERM`、`STY` 与 `TMUX`：GNU Screen、Linux console、`ansi`/`cons25` 等环境使用保守 TUI（修正 Ctrl+H Backspace），非 TTY 自动逐行；项目遵循 `NO_COLOR`。客户端断开或崩溃不影响 `pmpd`。
 
 `http_port` 默认 `12347`（PMP 的 HTTP/SSE/WebSocket 端口）。
 

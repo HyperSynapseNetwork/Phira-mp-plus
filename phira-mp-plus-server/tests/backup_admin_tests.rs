@@ -1309,7 +1309,7 @@ fn restore_refuses_when_systemd_service_is_active() {
         command
     });
     assert_failure(&output, "--allow-running");
-    assert_failure(&output, "systemd service phira-mp-plus is active");
+    assert_failure(&output, "systemd service pmpd is active");
     assert!(!config.exists(), "restore must not write files");
     assert!(!fixture.restore_log.exists());
 }

@@ -161,8 +161,10 @@ jobs:
         include:
           - os: ubuntu-latest
             target: x86_64-unknown-linux-musl
-            artifact-name: phira-mp-plus-server-linux-musl
-            artifact-path: target/x86_64-unknown-linux-musl/release/phira-mp-plus-server
+            artifact-name: pmpd-linux-musl
+            artifact-path: target/x86_64-unknown-linux-musl/release/pmpd
+            client-artifact-name: pmp-linux-musl
+            client-artifact-path: target/x86_64-unknown-linux-musl/release/pmp
             admin-artifact-name: pmp-admin-linux-musl
             admin-artifact-path: target/x86_64-unknown-linux-musl/release/pmp-admin
             setup: sudo apt-get update && sudo apt-get install -y musl-tools
@@ -171,8 +173,10 @@ jobs:
               CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER: musl-gcc
           - os: ubuntu-24.04-arm
             target: aarch64-unknown-linux-musl
-            artifact-name: phira-mp-plus-server-linux-arm64-musl
-            artifact-path: target/aarch64-unknown-linux-musl/release/phira-mp-plus-server
+            artifact-name: pmpd-linux-arm64-musl
+            artifact-path: target/aarch64-unknown-linux-musl/release/pmpd
+            client-artifact-name: pmp-linux-arm64-musl
+            client-artifact-path: target/aarch64-unknown-linux-musl/release/pmp
             admin-artifact-name: pmp-admin-linux-arm64-musl
             admin-artifact-path: target/aarch64-unknown-linux-musl/release/pmp-admin
             setup: sudo apt-get update && sudo apt-get install -y musl-tools
@@ -184,8 +188,10 @@ jobs:
               CFLAGS: -mno-outline-atomics
           - os: windows-latest
             target: x86_64-pc-windows-msvc
-            artifact-name: phira-mp-plus-server-windows-x86_64
-            artifact-path: target/x86_64-pc-windows-msvc/release/phira-mp-plus-server.exe
+            artifact-name: pmpd-windows-x86_64
+            artifact-path: target/x86_64-pc-windows-msvc/release/pmpd.exe
+            client-artifact-name: pmp-windows-x86_64.exe
+            client-artifact-path: target/x86_64-pc-windows-msvc/release/pmp.exe
             admin-artifact-name: pmp-admin-windows-x86_64.exe
             admin-artifact-path: target/x86_64-pc-windows-msvc/release/pmp-admin.exe
             setup: ""
@@ -215,14 +221,16 @@ jobs:
         run: |
           set -euo pipefail
           cp "${{ matrix.artifact-path }}" "${{ matrix.artifact-name }}"
+          cp "${{ matrix.client-artifact-path }}" "${{ matrix.client-artifact-name }}"
           cp "${{ matrix.admin-artifact-path }}" "${{ matrix.admin-artifact-name }}"
       - name: Smoke test (linux x86_64)
         if: matrix.target == 'x86_64-unknown-linux-musl'
         shell: bash
         run: |
           set -euo pipefail
-          chmod +x "${{ matrix.artifact-name }}" "${{ matrix.admin-artifact-name }}"
+          chmod +x "${{ matrix.artifact-name }}" "${{ matrix.client-artifact-name }}" "${{ matrix.admin-artifact-name }}"
           ./${{ matrix.artifact-name }} --version
+          ./${{ matrix.client-artifact-name }} --version
           ./${{ matrix.admin-artifact-name }} --help >/dev/null
       - name: Verify linux-musl is statically linked
         if: endsWith(matrix.target, '-musl')
@@ -239,12 +247,14 @@ jobs:
         with:
           subject-path: |
             ${{ matrix.artifact-name }}
+            ${{ matrix.client-artifact-name }}
             ${{ matrix.admin-artifact-name }}
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: ${{ matrix.artifact-name }}
           path: |
             ${{ matrix.artifact-name }}
+            ${{ matrix.client-artifact-name }}
             ${{ matrix.admin-artifact-name }}
           if-no-files-found: error
 
@@ -277,14 +287,20 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
-          pattern: phira-*
+          pattern: pmp*
           merge-multiple: true
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: phira-plugin-sdk
       - name: Generate release checksums
         run: |
           sha256sum \
-            phira-mp-plus-server-linux-musl \
-            phira-mp-plus-server-linux-arm64-musl \
-            phira-mp-plus-server-windows-x86_64 \
+            pmpd-linux-musl \
+            pmpd-linux-arm64-musl \
+            pmpd-windows-x86_64 \
+            pmp-linux-musl \
+            pmp-linux-arm64-musl \
+            pmp-windows-x86_64.exe \
             pmp-admin-linux-musl \
             pmp-admin-linux-arm64-musl \
             pmp-admin-windows-x86_64.exe \
@@ -303,9 +319,12 @@ jobs:
             cat <<'NOTES'
           ## 发布资产
 
-          - `phira-mp-plus-server-linux-musl`：Linux x86_64 服务端（静态 musl）
-          - `phira-mp-plus-server-linux-arm64-musl`：Linux arm64 服务端（静态 musl）
-          - `phira-mp-plus-server-windows-x86_64`：Windows x86_64 服务端
+          - `pmpd-linux-musl`：Linux x86_64 守护进程 `pmpd`（headless 服务端，静态 musl）
+          - `pmpd-linux-arm64-musl`：Linux arm64 守护进程 `pmpd`（静态 musl）
+          - `pmpd-windows-x86_64`：Windows x86_64 守护进程 `pmpd`
+          - `pmp-linux-musl`：Linux x86_64 客户端 `pmp`（TUI/CLI over OpenUDS，静态 musl）
+          - `pmp-linux-arm64-musl`：Linux arm64 客户端 `pmp`（静态 musl）
+          - `pmp-windows-x86_64.exe`：Windows x86_64 客户端 `pmp`
           - `pmp-admin-linux-musl`：Linux x86_64 备份/恢复管理工具（backup create/verify、restore --dry-run）
           - `pmp-admin-linux-arm64-musl`：Linux arm64 备份/恢复管理工具
           - `pmp-admin-windows-x86_64.exe`：Windows x86_64 备份/恢复管理工具
@@ -323,9 +342,12 @@ jobs:
           name: v${{ needs.version.outputs.version }}
           body_path: RELEASE_NOTES.md
           files: |
-            phira-mp-plus-server-linux-musl
-            phira-mp-plus-server-linux-arm64-musl
-            phira-mp-plus-server-windows-x86_64
+            pmpd-linux-musl
+            pmpd-linux-arm64-musl
+            pmpd-windows-x86_64
+            pmp-linux-musl
+            pmp-linux-arm64-musl
+            pmp-windows-x86_64.exe
             pmp-admin-linux-musl
             pmp-admin-linux-arm64-musl
             pmp-admin-windows-x86_64.exe

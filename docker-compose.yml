@@ -18,7 +18,7 @@ services:
       timeout: 3s
       retries: 5
 
-  phira-mp-plus:
+  pmpd:
     build: .
     # The game port is public; the HTTP/admin port stays on loopback unless a
     # reverse proxy is intentionally fronting it.
@@ -37,10 +37,10 @@ services:
     # Bind-mounted directories must be writable by the image user 10001:10001
     # (e.g. `sudo chown -R 10001:10001 ./data ./plugins ./log`).
     volumes:
-      - ./server_config.yml:/etc/pmp/server_config.yml:ro
-      - ./data:/var/lib/pmp/data
-      - ./plugins:/var/lib/pmp/plugins
-      - ./log:/var/lib/pmp/log
+      - ./server_config.yml:/etc/pmpd/server_config.yml:ro
+      - ./data:/var/lib/pmpd/data
+      - ./plugins:/var/lib/pmpd/plugins
+      - ./log:/var/lib/pmpd/log
     depends_on:
       postgres:
         condition: service_healthy

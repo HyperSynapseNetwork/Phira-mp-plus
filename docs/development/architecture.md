@@ -17,7 +17,7 @@ Crate 依赖（各 `Cargo.toml`）：
 
 - `phira-mp-common` → `phira-mp-macros`；提供 wire 类型、`BinaryData`、`PROTOCOL_VERSION`、`Stream`。
 - `phira-mp-plus-server-api` 与 `phira-plugin-sdk` 不依赖主服务。
-- `phira-mp-plus-server` → common、macros、server-api；插件 guest 依赖 SDK 与 `wit/phira-plugin.wit`。
+- `pmpd` → common、macros、server-api；插件 guest 依赖 SDK 与 `wit/phira-plugin.wit`。
 
 服务端内部目标分层（`phira-mp-plus-server/src/server/mod.rs` 顶部注释）：
 

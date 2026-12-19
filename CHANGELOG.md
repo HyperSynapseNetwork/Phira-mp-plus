@@ -20,7 +20,7 @@
 
 - Installer verification is checksum-only against `SHA256SUMS`; signature and
   provenance requirements that release assets do not carry were removed.
-- `pmp-admin` reads `/etc/phira-mp-plus` by default and `restore` refuses to
+- `pmp-admin` reads `/etc/pmpd` by default and `restore` refuses to
   run against a live service unless explicitly forced.
 - Grace-period abort is bound to the original round, heartbeat readiness can
   recover after a transient failure, and a slow plugin times out without
