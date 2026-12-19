@@ -411,6 +411,11 @@ impl PersistenceWal {
             // file — a re-open can race with page-cache propagation and miss
             // bytes this append just wrote.
             .read(true)
+            // write(true) is required on Windows for the `set_len` rollback
+            // path: an append-only handle gets FILE_APPEND_DATA but not
+            // FILE_WRITE_DATA, so `set_len` fails with Access Denied. Writes
+            // still append at the end (O_APPEND / FILE_APPEND_DATA).
+            .write(true)
             .append(true)
             .open(&self.path)
             .await
@@ -2597,10 +2602,13 @@ mod tests {
         wal.ack(id).await.unwrap();
         let original_len = tokio::fs::metadata(&path).await.unwrap().len();
 
-        // Simulate a partial write (crash during append).
+        // Simulate a partial write (crash during append). The handle mirrors
+        // the production WAL append handle (read + write + append): on Windows
+        // `set_len` needs write access, not just append access.
         use tokio::io::AsyncWriteExt;
         let mut file = tokio::fs::OpenOptions::new()
             .read(true)
+            .write(true)
             .append(true)
             .open(&path)
             .await
