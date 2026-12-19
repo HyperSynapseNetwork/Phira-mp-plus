@@ -4,7 +4,7 @@ use crate::openuds::protocol;
 use serde_json::{json, Value};
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
-use tokio::net::unix::{OwnedReadHalf, OwnedWriteHalf};
+use tokio::net::unix::OwnedWriteHalf;
 use tokio::net::UnixStream;
 use tokio::sync::mpsc;
 
@@ -316,9 +316,10 @@ mod tests {
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
 
         let missing = temp_socket("missing");
-        let error = OpenUdsClient::connect(&missing, None)
-            .await
-            .expect_err("missing socket must fail");
+        let error = match OpenUdsClient::connect(&missing, None).await {
+            Ok(_) => panic!("missing socket must fail"),
+            Err(error) => error,
+        };
         assert!(
             matches!(error, ClientError::Connect { .. }),
             "unexpected error: {error}"
@@ -336,9 +337,10 @@ mod tests {
             let reply = json!({"type": "auth_error", "message": "invalid token"});
             let _ = protocol::write_frame_async(&mut stream, &reply).await;
         });
-        let error = OpenUdsClient::connect(&path, Some("wrong"))
-            .await
-            .expect_err("bad token must fail");
+        let error = match OpenUdsClient::connect(&path, Some("wrong")).await {
+            Ok(_) => panic!("bad token must fail"),
+            Err(error) => error,
+        };
         assert!(
             matches!(error, ClientError::Auth(_)),
             "unexpected error: {error}"
