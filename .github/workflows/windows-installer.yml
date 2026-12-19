@@ -456,6 +456,9 @@ jobs:
             exit 1
           }
           Write-Host 'All install assertions passed.'
+          # Native commands (sc.exe / pmp.exe) leave $LASTEXITCODE set; the
+          # powershell runner exits with it even when the script succeeded.
+          exit 0
       - name: Uninstall and assert cleanup
         shell: powershell
         run: |
@@ -510,6 +513,9 @@ jobs:
             exit 1
           }
           Write-Host 'All uninstall assertions passed.'
+          # The sc.exe polling loop ends with exit code 1060 (service gone);
+          # reset the step exit code explicitly now that assertions passed.
+          exit 0
       - name: Collect diagnostics on failure
         if: failure()
         shell: powershell
