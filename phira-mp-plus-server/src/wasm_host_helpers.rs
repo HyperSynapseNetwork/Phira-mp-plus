@@ -51,19 +51,25 @@ pub fn validate_config_key(value: &str) -> Result<(), String> {
 }
 
 /// Default set of capabilities for plugins without a manifest.
+///
+/// The set is derived from the capability catalog: every capability marked as
+/// not sensitive is part of the default grant. The catalog's `sensitive` flag
+/// and the default-grant split are pinned together by the catalog tests, so a
+/// capability cannot be added to one place only.
 pub fn default_capabilities() -> HashSet<String> {
-    ["state.read", "send", "ext", "config", "timer", "room-state"]
-        .into_iter()
-        .map(str::to_string)
+    crate::capabilities::CAPABILITIES
+        .iter()
+        .filter(|spec| !spec.sensitive)
+        .map(|spec| spec.name.to_string())
         .collect()
 }
 
-/// Load the capability grant for a plugin.
+/// Load the capability grant for a legacy plugin sidecar.
 ///
 /// A sidecar named `<plugin>.capabilities.json` may contain either a JSON array
 /// or `{ "capabilities": [...] }`. Missing sidecars receive only the default
-/// read/messaging set. Unknown capability names are rejected rather than
-/// silently granted.
+/// read/messaging set. The grantable set comes from the capability catalog:
+/// unknown capability names are rejected rather than silently granted.
 pub fn load_manifest_capabilities(plugin_path: &str) -> Result<HashSet<String>, String> {
     let path = Path::new(plugin_path);
     let sidecar = path.with_extension("capabilities.json");
@@ -84,36 +90,13 @@ pub fn load_manifest_capabilities(plugin_path: &str) -> Result<HashSet<String>, 
         _ => return Err("capability manifest must be an array or object".to_string()),
     };
 
-    let allowed: HashSet<&'static str> = [
-        "state.read",
-        "send",
-        "ext",
-        "config",
-        "file.read",
-        "file.write",
-        "plugin.call",
-        "plugin.register",
-        "http",
-        "room.manage",
-        "admin",
-        "crypto",
-        "timer",
-        "tcp",
-        // Both are checked by the host (room state queries and HTTP
-        // handlers) but were missing here, so a manifest could never grant
-        // them and `room-state` was only reachable through the defaults.
-        "room-state",
-        "handler",
-    ]
-    .into_iter()
-    .collect();
     let mut capabilities = HashSet::new();
     for entry in entries {
         let capability = entry
             .as_str()
             .ok_or_else(|| "capability entries must be strings".to_string())?;
         validate_identifier(capability)?;
-        if !allowed.contains(capability) {
+        if crate::capabilities::lookup(capability).is_none() {
             return Err(format!("unknown capability '{capability}'"));
         }
         capabilities.insert(capability.to_string());
@@ -659,6 +642,123 @@ mod tests {
             .expect("room-state and handler must be grantable");
         assert!(caps.contains("room-state"));
         assert!(caps.contains("handler"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn capability_test_dir(tag: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "caps_{tag}_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn default_capabilities_are_derived_from_the_catalog() {
+        let expected: HashSet<String> = crate::capabilities::CAPABILITIES
+            .iter()
+            .filter(|spec| !spec.sensitive)
+            .map(|spec| spec.name.to_string())
+            .collect();
+        assert_eq!(
+            default_capabilities(),
+            expected,
+            "default grant must be exactly the non-sensitive catalog entries"
+        );
+        let defaults = default_capabilities();
+        assert_eq!(
+            defaults.len(),
+            6,
+            "default grant must keep the existing six capabilities"
+        );
+        for name in ["state.read", "send", "ext", "config", "timer", "room-state"] {
+            assert!(defaults.contains(name), "default grant must include {name}");
+            assert!(
+                !crate::capabilities::lookup(name)
+                    .expect("catalog entry")
+                    .sensitive,
+                "{name} must not be sensitive"
+            );
+        }
+        for name in [
+            "admin",
+            "http",
+            "tcp",
+            "room.manage",
+            "file.write",
+            "__unsupported",
+        ] {
+            assert!(
+                !defaults.contains(name),
+                "default grant must not include {name}"
+            );
+        }
+    }
+
+    #[test]
+    fn legacy_sidecar_accepts_every_catalog_capability() {
+        let dir = capability_test_dir("catalog");
+        let wasm = dir.join("plugin.wasm");
+        std::fs::write(&wasm, b"\0asm").unwrap();
+        let sidecar = dir.join("plugin.capabilities.json");
+        for spec in crate::capabilities::CAPABILITIES {
+            std::fs::write(&sidecar, serde_json::json!([spec.name]).to_string()).unwrap();
+            let caps = match load_manifest_capabilities(wasm.to_str().unwrap()) {
+                Ok(caps) => caps,
+                Err(error) => panic!("catalog capability '{}' rejected: {error}", spec.name),
+            };
+            assert_eq!(
+                caps,
+                HashSet::from([spec.name.to_string()]),
+                "sidecar must grant exactly '{}'",
+                spec.name
+            );
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn legacy_sidecar_rejects_unknown_capability() {
+        let dir = capability_test_dir("unknown");
+        let wasm = dir.join("plugin.wasm");
+        std::fs::write(&wasm, b"\0asm").unwrap();
+        let sidecar = dir.join("plugin.capabilities.json");
+        std::fs::write(&sidecar, r#"["state.read","root.everything"]"#).unwrap();
+        let error = load_manifest_capabilities(wasm.to_str().unwrap())
+            .expect_err("unknown capability must be rejected");
+        assert!(error.contains("unknown capability"), "{error}");
+        // Negative control: the same sidecar without the unknown entry loads.
+        std::fs::write(&sidecar, r#"["state.read"]"#).unwrap();
+        assert!(load_manifest_capabilities(wasm.to_str().unwrap()).is_ok());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn legacy_sidecar_absent_or_object_form_keeps_existing_behavior() {
+        let dir = capability_test_dir("legacy");
+        let wasm = dir.join("plugin.wasm");
+        std::fs::write(&wasm, b"\0asm").unwrap();
+        // No sidecar at all: the default grant applies.
+        assert_eq!(
+            load_manifest_capabilities(wasm.to_str().unwrap()).unwrap(),
+            default_capabilities()
+        );
+        // Object form `{ "capabilities": [...] }` is still accepted.
+        let sidecar = dir.join("plugin.capabilities.json");
+        std::fs::write(&sidecar, r#"{"capabilities":["send","http"]}"#).unwrap();
+        let caps = load_manifest_capabilities(wasm.to_str().unwrap()).unwrap();
+        assert_eq!(
+            caps,
+            HashSet::from(["send".to_string(), "http".to_string()])
+        );
+        // Malformed JSON is still an error rather than a silent default.
+        std::fs::write(&sidecar, "not json").unwrap();
+        assert!(load_manifest_capabilities(wasm.to_str().unwrap()).is_err());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -6,6 +6,8 @@
 #![allow(clippy::type_complexity)]
 
 use crate::extensions::ExtensionManager;
+use crate::plugin_manifest::updater as plugin_store;
+use crate::plugin_manifest::{classify_permission_change, PermissionChange};
 use phira_mp_plus_server_api as api;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -19,6 +21,7 @@ use std::sync::{Arc, Mutex, RwLock as StdRwLock};
 use tokio::sync::{mpsc, oneshot, Mutex as AsyncMutex, RwLock};
 use tracing::{info, warn};
 
+pub use crate::plugin_manifest::updater::{PendingUpdate, VersionRecord};
 pub use api::{HttpHandle, JudgeEventItem, PluginEvent, PluginInfo, TouchEventPoint};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -120,6 +123,51 @@ pub struct PluginMeta {
     pub path: String,
     pub state: PluginState,
     pub enabled: bool,
+}
+
+/// Result of applying a plugin update or approving a pending update.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum UpdateOutcome {
+    /// The new version is installed and active.
+    Applied {
+        stable_id: String,
+        name: String,
+        old_version: String,
+        new_version: String,
+    },
+    /// A sensitive capability was added: the new version is staged and the
+    /// active version keeps serving until an operator approves it.
+    PendingApproval {
+        stable_id: String,
+        name: String,
+        old_version: String,
+        new_version: String,
+        sensitive_added: Vec<String>,
+    },
+}
+
+/// Result of switching a plugin back to a backup version.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RollbackOutcome {
+    pub stable_id: String,
+    pub name: String,
+    pub from_version: String,
+    pub to_version: String,
+}
+
+/// Version inventory of one plugin for `plugin versions` / `plugin info`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PluginVersionReport {
+    pub stable_id: String,
+    pub name: String,
+    /// Version currently installed, when the active wasm file exists.
+    pub active_version: Option<String>,
+    /// SHA256 of the active wasm payload, when readable.
+    pub active_sha256: Option<String>,
+    /// Pending approval waiting for an operator decision.
+    pub pending: Option<PendingUpdate>,
+    /// Backup versions kept for rollback, oldest first.
+    pub versions: Vec<VersionRecord>,
 }
 
 /// A lock-free handle that can interrupt a running guest call.
@@ -604,6 +652,9 @@ pub struct PluginManager {
     handler_owners: Arc<Mutex<HashMap<String, Vec<String>>>>,
     /// Per-stable-id generation counter.  Never reused within this process.
     generations: Arc<Mutex<HashMap<String, u64>>>,
+    /// Serializes update, approve, reject and rollback transactions so two
+    /// concurrent operator commands cannot interleave backups and activations.
+    update_gate: AsyncMutex<()>,
 }
 
 impl PluginManager {
@@ -647,6 +698,7 @@ impl PluginManager {
             plugin_tcp_tx: tokio::sync::Mutex::new(None),
             handler_owners,
             generations,
+            update_gate: AsyncMutex::new(()),
         }
     }
 
@@ -903,7 +955,7 @@ impl PluginManager {
 
         let mut loaded = 0;
         for path in paths {
-            match self.load_plugin(&path).await {
+            match self.load_plugin_file(&path).await {
                 Ok(meta) => {
                     info!("loaded plugin: {} v{}", meta.info.name, meta.info.version);
                     loaded += 1;
@@ -914,7 +966,13 @@ impl PluginManager {
         Ok(loaded)
     }
 
-    async fn load_plugin(&self, path: &Path) -> Result<PluginMeta, String> {
+    /// Load one plugin from an explicit `.wasm` path.
+    ///
+    /// A `<stem>.manifest.json` next to the wasm file is authoritative for the
+    /// capability grant and identity fields. Invalid manifests refuse the load
+    /// with the reason in the returned error; without a manifest the legacy
+    /// capability sidecar or the default grant applies.
+    pub async fn load_plugin_file(&self, path: &Path) -> Result<PluginMeta, String> {
         if path.extension().and_then(|ext| ext.to_str()) != Some("wasm") {
             return Err("only .wasm plugins are supported".to_string());
         }
@@ -932,21 +990,40 @@ impl PluginManager {
                 *next
             };
             let instance_id = format!("{stable_id}@{generation}");
-            let capabilities = crate::wasm_host_helpers::load_manifest_capabilities(
-                path.to_str()
-                    .ok_or_else(|| "plugin path is not UTF-8".to_string())?,
-            )?;
+            let path_str = path
+                .to_str()
+                .ok_or_else(|| "plugin path is not UTF-8".to_string())?;
+            let manifest = crate::plugin_manifest::updater::read_manifest_for_wasm(path)?;
+            let capabilities: HashSet<String> = match &manifest {
+                Some(manifest) => manifest.capabilities().iter().cloned().collect(),
+                None => crate::wasm_host_helpers::load_manifest_capabilities(path_str)?,
+            };
             self.wasm_services
                 .set_capabilities(&instance_id, capabilities.into_iter().collect());
-            let info = PluginInfo::new(
-                stable_id.clone(),
-                "0.1.0",
-                "unknown",
-                format!("WASM plugin from {}", path.display()),
-            );
+            let info = match &manifest {
+                Some(manifest) => PluginInfo::new(
+                    manifest.name.clone(),
+                    manifest.version.clone(),
+                    if manifest.author.is_empty() {
+                        "unknown".to_string()
+                    } else {
+                        manifest.author.clone()
+                    },
+                    if manifest.description.is_empty() {
+                        format!("WASM plugin from {}", path.display())
+                    } else {
+                        manifest.description.clone()
+                    },
+                ),
+                None => PluginInfo::new(
+                    stable_id.clone(),
+                    "0.1.0",
+                    "unknown",
+                    format!("WASM plugin from {}", path.display()),
+                ),
+            };
             let mut plugin: Box<dyn PluginHost> = Box::new(wasm::WasmPlugin::new(
-                path.to_str()
-                    .ok_or_else(|| "plugin path is not UTF-8".to_string())?,
+                path_str,
                 info,
                 Arc::clone(&self.wasm_services),
                 self.runtime.clone(),
@@ -955,7 +1032,7 @@ impl PluginManager {
             let init_timeout =
                 std::time::Duration::from_millis(self.runtime.init_timeout_ms.max(1));
             let init_interrupt = plugin.interrupt_handle();
-            let plugin = match tokio::time::timeout(
+            let mut plugin = match tokio::time::timeout(
                 init_timeout,
                 tokio::task::spawn_blocking(move || {
                     plugin.init()?;
@@ -987,6 +1064,26 @@ impl PluginManager {
                     ));
                 }
             };
+            // A manifest v2 owns the identity it declares; empty optional
+            // fields fall back to the guest `get-info` result. Plugins without
+            // a manifest keep the guest result exactly as before.
+            if let Some(manifest) = &manifest {
+                let guest = plugin.meta().info.clone();
+                plugin.meta_mut().info = PluginInfo::new(
+                    manifest.name.clone(),
+                    manifest.version.clone(),
+                    if manifest.author.is_empty() {
+                        guest.author
+                    } else {
+                        manifest.author.clone()
+                    },
+                    if manifest.description.is_empty() {
+                        guest.description
+                    } else {
+                        manifest.description.clone()
+                    },
+                );
+            }
             let meta = plugin.meta().clone();
 
             let existing: HashSet<String> = self
@@ -1012,6 +1109,489 @@ impl PluginManager {
         {
             let _ = path;
             Err("WASM plugin support not enabled".to_string())
+        }
+    }
+
+    /// Pending update approvals persisted in the plugin directory.
+    ///
+    /// The state is read from disk so an approval stays visible and actionable
+    /// after a restart even when the plugin is not currently loaded.
+    pub fn pending_updates(&self) -> Vec<PendingUpdate> {
+        plugin_store::list_pending_updates(Path::new(&self.plugins_dir))
+    }
+
+    /// Resolve a plugin selector (stable id, display name or pending name) to
+    /// the stable id used for the plugin's files.
+    async fn resolve_plugin_stable_id(&self, id: &str) -> Result<String, String> {
+        let loaded = self.list_plugins().await;
+        if let Some(meta) = loaded.iter().find(|meta| plugin_matches(meta, id)) {
+            if let Some(stem) = Path::new(&meta.path)
+                .file_stem()
+                .and_then(|value| value.to_str())
+            {
+                return Ok(stem.to_string());
+            }
+        }
+        let dir = Path::new(&self.plugins_dir);
+        if dir.join(format!("{id}.wasm")).exists() {
+            return Ok(id.to_string());
+        }
+        if let Ok(entries) = std::fs::read_dir(dir) {
+            let mut paths = entries
+                .filter_map(Result::ok)
+                .map(|entry| entry.path())
+                .filter(|path| path.extension().and_then(|ext| ext.to_str()) == Some("wasm"))
+                .collect::<Vec<_>>();
+            paths.sort();
+            for path in paths {
+                let Some(stem) = path.file_stem().and_then(|value| value.to_str()) else {
+                    continue;
+                };
+                if let Ok(Some(manifest)) = plugin_store::read_manifest_for_wasm(&path) {
+                    if manifest.name == id {
+                        return Ok(stem.to_string());
+                    }
+                }
+            }
+        }
+        for pending in plugin_store::list_pending_updates(dir) {
+            if pending.name == id || pending.stable_id == id {
+                return Ok(pending.stable_id);
+            }
+        }
+        Err(format!("plugin '{id}' not found"))
+    }
+
+    /// Version label of the installed version: manifest version when present,
+    /// otherwise the loaded guest version, otherwise `0.0.0`.
+    async fn active_version_label(&self, stable_id: &str) -> String {
+        let dir = Path::new(&self.plugins_dir);
+        if let Ok(Some(version)) = plugin_store::installed_manifest_version(dir, stable_id) {
+            return version;
+        }
+        self.list_plugins()
+            .await
+            .into_iter()
+            .find(|meta| {
+                Path::new(&meta.path)
+                    .file_stem()
+                    .and_then(|value| value.to_str())
+                    == Some(stable_id)
+            })
+            .map(|meta| meta.info.version)
+            .unwrap_or_else(|| "0.0.0".to_string())
+    }
+
+    /// Display name of an installed or pending plugin.
+    async fn plugin_display_name(&self, stable_id: &str) -> String {
+        let dir = Path::new(&self.plugins_dir);
+        if let Ok(Some(manifest)) =
+            plugin_store::read_manifest_for_wasm(&plugin_store::active_wasm_path(dir, stable_id))
+        {
+            return manifest.name;
+        }
+        if let Some(meta) = self.list_plugins().await.into_iter().find(|meta| {
+            Path::new(&meta.path)
+                .file_stem()
+                .and_then(|value| value.to_str())
+                == Some(stable_id)
+        }) {
+            return meta.info.name;
+        }
+        stable_id.to_string()
+    }
+
+    /// Effective capability grant of a loaded plugin, falling back to the
+    /// installed files when the plugin is not currently loaded.
+    pub async fn plugin_capabilities(&self, id: &str) -> Result<Vec<String>, String> {
+        let slots = self.plugins.read().await.clone();
+        if let Some(slot) = slots.into_iter().find(|slot| slot.matches(id)) {
+            #[cfg(feature = "plugin-system")]
+            if let Ok(capabilities) = self.wasm_services.capabilities.lock() {
+                if let Some(capabilities) = capabilities.get(&slot.instance_id) {
+                    let mut capabilities = capabilities.clone();
+                    capabilities.sort();
+                    return Ok(capabilities);
+                }
+            }
+            let _ = slot;
+        }
+        let stable_id = self.resolve_plugin_stable_id(id).await?;
+        plugin_store::installed_capabilities(Path::new(&self.plugins_dir), &stable_id)
+    }
+
+    /// Verify and apply a local plugin update asset.
+    ///
+    /// The asset's SHA256 must equal `expected_sha256`, and a manifest v2 in
+    /// the asset must be valid. A sensitive capability addition is staged as a
+    /// pending approval; anything else is applied after backing up the
+    /// installed version.
+    pub async fn update_plugin(
+        &self,
+        id: &str,
+        asset_path: &Path,
+        expected_sha256: &str,
+        manifest_override: Option<&Path>,
+    ) -> Result<UpdateOutcome, String> {
+        // Serialize update transactions; file operations stay atomic per file,
+        // but two interleaved backups/activations would lose version history.
+        let _update_guard = self.update_gate.lock().await;
+        let expected_sha256 = plugin_store::normalize_sha256(expected_sha256)?;
+        let dir = Path::new(&self.plugins_dir);
+        let stable_id = self.resolve_plugin_stable_id(id).await?;
+        // Reading the installed capability declaration also proves that the
+        // plugin is installed before the asset is accepted.
+        let old_capabilities = plugin_store::installed_capabilities(dir, &stable_id)?;
+        let old_version = self.active_version_label(&stable_id).await;
+        let old_name = self.plugin_display_name(&stable_id).await;
+
+        let asset = plugin_store::load_update_asset(asset_path, &stable_id, manifest_override)?;
+        if asset.sha256 != expected_sha256 {
+            return Err(format!(
+                "SHA256 mismatch for update asset '{}': expected {expected_sha256}, got {}",
+                asset_path.display(),
+                asset.sha256
+            ));
+        }
+        let name = asset
+            .manifest
+            .as_ref()
+            .map(|manifest| manifest.name.clone())
+            .unwrap_or_else(|| old_name.clone());
+
+        match classify_permission_change(
+            &old_capabilities,
+            &asset.capabilities,
+            plugin_store::is_capability_sensitive,
+        ) {
+            PermissionChange::Unchanged | PermissionChange::AutoApply(_) => {
+                self.install_plugin_asset(&stable_id, &name, &asset, &old_version)
+                    .await?;
+                Ok(UpdateOutcome::Applied {
+                    stable_id,
+                    name,
+                    old_version,
+                    new_version: asset.version,
+                })
+            }
+            PermissionChange::PendingApproval {
+                diff,
+                sensitive_added,
+            } => {
+                let pending = PendingUpdate {
+                    stable_id: stable_id.clone(),
+                    name: name.clone(),
+                    old_version: old_version.clone(),
+                    new_version: asset.version.clone(),
+                    sensitive_added: sensitive_added.clone(),
+                    added: diff.added,
+                    removed: diff.removed,
+                    old_capabilities: old_capabilities.clone(),
+                    new_capabilities: asset.capabilities.clone(),
+                    sha256: asset.sha256.clone(),
+                    created_at_ms: plugin_store::unix_time_ms(),
+                };
+                plugin_store::stage_pending_update(dir, &pending, &asset.files)?;
+                Ok(UpdateOutcome::PendingApproval {
+                    stable_id,
+                    name,
+                    old_version,
+                    new_version: asset.version,
+                    sensitive_added,
+                })
+            }
+        }
+    }
+
+    /// Apply a staged update after operator approval.
+    ///
+    /// A plugin without a pending update yields a clear error, so repeated
+    /// approval never applies anything twice.
+    pub async fn approve_plugin_update(&self, id: &str) -> Result<UpdateOutcome, String> {
+        // Serialize update transactions; file operations stay atomic per file,
+        // but two interleaved backups/activations would lose version history.
+        let _update_guard = self.update_gate.lock().await;
+        let dir = Path::new(&self.plugins_dir);
+        let stable_id = self.resolve_plugin_stable_id(id).await?;
+        let Some(pending) = plugin_store::read_pending_update(dir, &stable_id)? else {
+            return Err(format!(
+                "plugin '{id}' has no pending update waiting for approval"
+            ));
+        };
+        let files = plugin_store::read_pending_files(dir, &pending)?;
+        let old_version = self.active_version_label(&stable_id).await;
+        let asset = plugin_store::UpdateAsset {
+            files,
+            manifest: None,
+            capabilities: pending.new_capabilities.clone(),
+            version: pending.new_version.clone(),
+            sha256: pending.sha256.clone(),
+        };
+        self.install_plugin_asset(&stable_id, &pending.name, &asset, &old_version)
+            .await?;
+        // Only drop the pending state after the new version runs; a failed
+        // activation leaves it in place for a retry or an explicit reject.
+        plugin_store::clear_pending_update(dir, &stable_id)?;
+        Ok(UpdateOutcome::Applied {
+            stable_id,
+            name: pending.name,
+            old_version,
+            new_version: pending.new_version,
+        })
+    }
+
+    /// Discard a pending update, keeping the active version untouched.
+    pub async fn reject_plugin_update(&self, id: &str) -> Result<PendingUpdate, String> {
+        // Serialize update transactions; file operations stay atomic per file,
+        // but two interleaved backups/activations would lose version history.
+        let _update_guard = self.update_gate.lock().await;
+        let dir = Path::new(&self.plugins_dir);
+        let stable_id = self.resolve_plugin_stable_id(id).await?;
+        let Some(pending) = plugin_store::clear_pending_update(dir, &stable_id)? else {
+            return Err(format!(
+                "plugin '{id}' has no pending update waiting for approval"
+            ));
+        };
+        Ok(pending)
+    }
+
+    /// Switch a plugin back to its newest backup version.
+    ///
+    /// Rollback consumes backups from newest to oldest, so repeated calls step
+    /// further back until the history is exhausted. Extension data is kept.
+    pub async fn rollback_plugin(&self, id: &str) -> Result<RollbackOutcome, String> {
+        // Serialize update transactions; file operations stay atomic per file,
+        // but two interleaved backups/activations would lose version history.
+        let _update_guard = self.update_gate.lock().await;
+        let dir = Path::new(&self.plugins_dir);
+        let stable_id = self.resolve_plugin_stable_id(id).await?;
+        let index = plugin_store::read_version_index(dir, &stable_id)?;
+        let Some(target) = index.versions.last().cloned() else {
+            return Err(format!(
+                "plugin '{id}' has no previous version to roll back to"
+            ));
+        };
+        let target_files = plugin_store::read_version_snapshot(dir, &stable_id, &target)?;
+        let old_files = plugin_store::read_active_files(dir, &stable_id)?;
+        let old_version = self.active_version_label(&stable_id).await;
+        let name = self.plugin_display_name(&stable_id).await;
+
+        if let Err(error) = plugin_store::write_active_files(dir, &stable_id, &target_files) {
+            self.restore_plugin_files(dir, &stable_id, &old_files);
+            return Err(format!("install rollback version: {error}"));
+        }
+        self.unload_plugin_instance(&stable_id).await;
+        if let Err(error) = self
+            .load_plugin_file(&plugin_store::active_wasm_path(dir, &stable_id))
+            .await
+        {
+            self.restore_plugin_files(dir, &stable_id, &old_files);
+            let reload_error = self
+                .load_plugin_file(&plugin_store::active_wasm_path(dir, &stable_id))
+                .await
+                .err();
+            let mut message = format!(
+                "rollback version '{}' of plugin '{}' failed to load: {error}",
+                target.version, name
+            );
+            if let Some(reload_error) = reload_error {
+                message.push_str(&format!(
+                    "; restoring the previous version also failed: {reload_error}"
+                ));
+            }
+            return Err(message);
+        }
+
+        // Commit the history change only after the rolled-back version runs.
+        let mut updated = index;
+        let removed = updated.versions.pop();
+        if let Err(error) = plugin_store::write_version_index(dir, &stable_id, &updated) {
+            self.restore_plugin_files(dir, &stable_id, &old_files);
+            let _ = self
+                .load_plugin_file(&plugin_store::active_wasm_path(dir, &stable_id))
+                .await;
+            return Err(format!("persist version history after rollback: {error}"));
+        }
+        if let Some(removed) = removed {
+            let snapshot = plugin_store::snapshot_dir(dir, &stable_id, &removed.snapshot);
+            if snapshot.exists() {
+                let _ = std::fs::remove_dir_all(&snapshot);
+            }
+        }
+        Ok(RollbackOutcome {
+            stable_id,
+            name,
+            from_version: old_version,
+            to_version: target.version,
+        })
+    }
+
+    /// Active version, pending approval and backup history of a plugin.
+    pub async fn plugin_version_report(&self, id: &str) -> Result<PluginVersionReport, String> {
+        let dir = Path::new(&self.plugins_dir);
+        let stable_id = self.resolve_plugin_stable_id(id).await?;
+        let active_wasm = plugin_store::active_wasm_path(dir, &stable_id);
+        let active_version = if active_wasm.exists() {
+            Some(self.active_version_label(&stable_id).await)
+        } else {
+            None
+        };
+        let active_sha256 = std::fs::read(&active_wasm)
+            .ok()
+            .map(|bytes| plugin_store::sha256_hex(&bytes));
+        let pending = plugin_store::read_pending_update(dir, &stable_id)?;
+        let versions = plugin_store::read_version_index(dir, &stable_id)?.versions;
+        let name = match &pending {
+            Some(pending) => pending.name.clone(),
+            None => self.plugin_display_name(&stable_id).await,
+        };
+        Ok(PluginVersionReport {
+            stable_id,
+            name,
+            active_version,
+            active_sha256,
+            pending,
+            versions,
+        })
+    }
+
+    /// Restore the previous active files after a failed install transaction.
+    fn restore_plugin_files(
+        &self,
+        dir: &Path,
+        stable_id: &str,
+        old_files: &plugin_store::PluginFiles,
+    ) {
+        if let Err(error) = plugin_store::write_active_files(dir, stable_id, old_files) {
+            warn!(
+                plugin = stable_id,
+                %error,
+                "failed to restore previous plugin files after a failed update"
+            );
+        }
+    }
+
+    /// Install `asset` as the active version of `stable_id`, backing up the
+    /// current version first.
+    ///
+    /// The backup record is removed again when installing or loading the new
+    /// version fails, so a failed update leaves neither half-installed files
+    /// nor a false history entry.
+    async fn install_plugin_asset(
+        &self,
+        stable_id: &str,
+        name: &str,
+        asset: &plugin_store::UpdateAsset,
+        old_version: &str,
+    ) -> Result<(), String> {
+        let dir = Path::new(&self.plugins_dir);
+        let old_files = plugin_store::read_active_files(dir, stable_id)?;
+        let backup = plugin_store::save_version_backup(dir, stable_id, old_version, &old_files)?;
+
+        if let Err(error) = plugin_store::write_active_files(dir, stable_id, &asset.files) {
+            self.restore_plugin_files(dir, stable_id, &old_files);
+            let _ = plugin_store::remove_version_backup(dir, stable_id, &backup);
+            return Err(format!("install new plugin files: {error}"));
+        }
+
+        // Stop the old instance before loading the replacement so both cannot
+        // serve under the same identity. Extension data is intentionally kept.
+        self.unload_plugin_instance(stable_id).await;
+        if let Err(error) = self
+            .load_plugin_file(&plugin_store::active_wasm_path(dir, stable_id))
+            .await
+        {
+            self.restore_plugin_files(dir, stable_id, &old_files);
+            let _ = plugin_store::remove_version_backup(dir, stable_id, &backup);
+            let reload_error = self
+                .load_plugin_file(&plugin_store::active_wasm_path(dir, stable_id))
+                .await
+                .err();
+            let mut message = format!(
+                "new version of plugin '{}' ({}) failed to load: {error}",
+                name, asset.version
+            );
+            if let Some(reload_error) = reload_error {
+                message.push_str(&format!(
+                    "; restoring the previous version also failed: {reload_error}"
+                ));
+            }
+            return Err(message);
+        }
+        Ok(())
+    }
+
+    /// Unload one loaded plugin instance ahead of a same-id reload.
+    ///
+    /// Unlike `remove_plugin`, extension data and plugin files are kept: the
+    /// plugin is being replaced, not removed.
+    async fn unload_plugin_instance(&self, stable_id: &str) {
+        let slots = self.plugins.read().await.clone();
+        let Some(slot) = slots.into_iter().find(|slot| {
+            Path::new(&slot.meta_snapshot().path)
+                .file_stem()
+                .and_then(|value| value.to_str())
+                == Some(stable_id)
+        }) else {
+            return;
+        };
+        let meta = slot.meta_snapshot();
+        let plugin_name = meta.info.name.clone();
+        {
+            let mut updated = meta;
+            updated.enabled = false;
+            updated.state = PluginState::Disabled;
+            slot.update_meta(updated);
+        }
+        match slot.host.try_lock() {
+            Ok(mut plugin) => {
+                plugin.meta_mut().enabled = false;
+                plugin.meta_mut().state = PluginState::Disabled;
+                plugin.abort_timers();
+                plugin.cleanup();
+            }
+            Err(_) => {
+                slot.quarantine();
+                warn!(
+                    plugin = %plugin_name,
+                    "plugin replaced while a call is still running; cleanup is deferred to instance drop"
+                );
+            }
+        }
+        self.plugins
+            .write()
+            .await
+            .retain(|candidate| !Arc::ptr_eq(candidate, &slot));
+
+        #[cfg(feature = "plugin-system")]
+        {
+            self.wasm_services.abort_plugin_timers(stable_id);
+            self.wasm_services.remove_capabilities(&slot.instance_id);
+            let removed = self
+                .handler_owners
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .remove(&slot.instance_id);
+            if let Some(methods) = removed {
+                if let Ok(mut handlers) = self.api_handlers.lock() {
+                    for method in methods {
+                        handlers.remove(&format!("{}.{}", plugin_name, method));
+                    }
+                }
+            }
+            if let Ok(tx_guard) = self.plugin_tcp_tx.try_lock() {
+                if let Some(ref tx) = *tx_guard {
+                    let (reply, _rx) = std::sync::mpsc::channel();
+                    let _ = tx.try_send(crate::plugin_tcp::PluginTcpCommand::RemovePlugin {
+                        plugin_instance_id: slot.instance_id.clone(),
+                        reply,
+                    });
+                }
+            }
+        }
+
+        if let Some(handle) = self.http_handle.read().await.clone() {
+            handle.unregister_plugin(&plugin_name);
         }
     }
 
@@ -1376,27 +1956,30 @@ impl PluginManager {
         // be in the live registry.
         let stable_id = id.to_owned();
         let plugins_dir = self.plugins_dir.clone();
+        let plugins_path = std::path::PathBuf::from(plugins_dir.as_str());
         let plugin_path = std::path::Path::new(&plugins_dir).join(format!("{stable_id}.wasm"));
         let sidecar = plugin_path.with_extension("capabilities.json");
+        let manifest = plugin_store::active_manifest_path(&plugins_path, &stable_id);
+        let pending_state = plugin_store::pending_state_path(&plugins_path, &stable_id);
+        let pending_stage = plugin_store::pending_stage_dir(&plugins_path, &stable_id);
+        let versions_root = plugin_store::versions_root(&plugins_path, &stable_id);
         let data_dir = std::path::Path::new("data/plugins").join(&stable_id);
 
         tokio::task::spawn_blocking(move || -> Result<(), String> {
             let mut removed_any = false;
-            if plugin_path.exists() {
-                std::fs::remove_file(&plugin_path)
-                    .map_err(|e| format!("remove plugin file '{}': {e}", plugin_path.display()))?;
-                removed_any = true;
+            for file in [&plugin_path, &sidecar, &manifest, &pending_state] {
+                if file.exists() {
+                    std::fs::remove_file(file)
+                        .map_err(|e| format!("remove plugin file '{}': {e}", file.display()))?;
+                    removed_any = true;
+                }
             }
-            if sidecar.exists() {
-                std::fs::remove_file(&sidecar).map_err(|e| {
-                    format!("remove capability sidecar '{}': {e}", sidecar.display())
-                })?;
-                removed_any = true;
-            }
-            if data_dir.exists() {
-                std::fs::remove_dir_all(&data_dir)
-                    .map_err(|e| format!("remove plugin data '{}': {e}", data_dir.display()))?;
-                removed_any = true;
+            for dir in [&pending_stage, &versions_root, &data_dir] {
+                if dir.exists() {
+                    std::fs::remove_dir_all(dir)
+                        .map_err(|e| format!("remove plugin directory '{}': {e}", dir.display()))?;
+                    removed_any = true;
+                }
             }
             if !removed_any {
                 return Err(format!("no files found for plugin '{stable_id}'"));
