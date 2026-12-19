@@ -652,9 +652,28 @@ impl PersistenceWal {
         }
 
         let rollback_ok = async {
-            file.set_len(original_len)
-                .await
-                .map_err(|te| format!("truncate WAL after failed append: {te}"))?;
+            if let Err(error) = file.set_len(original_len).await {
+                // Windows append-mode handles may lack FILE_WRITE_DATA even
+                // when write access was requested, so `set_len` on the append
+                // handle fails with Access Denied. Re-open the WAL with plain
+                // write access and truncate through that handle; the append
+                // handle stays open (shared write) and keeps appending at EOF.
+                // On Unix the first `set_len` succeeds and this fallback is
+                // never reached.
+                let truncate_handle = tokio::fs::OpenOptions::new()
+                    .write(true)
+                    .open(&self.path)
+                    .await
+                    .map_err(|reopen| {
+                        format!(
+                            "truncate WAL after failed append: {error}; reopen for truncate: {reopen}"
+                        )
+                    })?;
+                truncate_handle
+                    .set_len(original_len)
+                    .await
+                    .map_err(|te| format!("truncate WAL after failed append: {te}"))?;
+            }
             file.sync_all()
                 .await
                 .map_err(|te| format!("sync WAL after rollback: {te}"))?;
@@ -2603,8 +2622,8 @@ mod tests {
         let original_len = tokio::fs::metadata(&path).await.unwrap().len();
 
         // Simulate a partial write (crash during append). The handle mirrors
-        // the production WAL append handle (read + write + append): on Windows
-        // `set_len` needs write access, not just append access.
+        // the production WAL append handle; on Windows the rollback path falls
+        // back to a plain write handle when the append handle cannot truncate.
         use tokio::io::AsyncWriteExt;
         let mut file = tokio::fs::OpenOptions::new()
             .read(true)
