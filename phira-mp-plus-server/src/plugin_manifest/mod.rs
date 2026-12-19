@@ -458,7 +458,7 @@ mod tests {
             .iter()
             .map(|spec| spec.name.to_string())
             .collect::<Vec<_>>();
-        let mut manifest = PluginManifestV2::from_legacy("example", all);
+        let manifest = PluginManifestV2::from_legacy("example", all);
         manifest
             .validate()
             .expect("every catalog capability must be a valid manifest grant");
