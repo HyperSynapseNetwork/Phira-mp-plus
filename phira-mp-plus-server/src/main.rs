@@ -1673,8 +1673,6 @@ chat_enabled: true
 #   dangle_grace_secs: 10
 #   heartbeat_timeout_secs: 30
 
-# 旧配置兼容键（已弃用；保留读取，不再影响启动）
-# cli_enabled: true
 "##;
 
 /// 生成与 `--check-config` 兼容的模板。外部模板用占位 URL 以便离线校验
