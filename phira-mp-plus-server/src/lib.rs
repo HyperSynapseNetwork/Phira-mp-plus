@@ -39,6 +39,7 @@
 pub mod auto_update;
 pub mod ban;
 pub mod benchmark;
+pub(crate) mod chart_duration;
 pub mod capabilities;
 pub mod cli;
 pub mod cli_status;

@@ -375,6 +375,13 @@ pub(crate) async fn cmd_room_info(
     };
 
     let chart_info = actor_snap.as_ref().and_then(|s| s.chart);
+    let chart_duration_state = actor_snap
+        .as_ref()
+        .map(|s| s.chart_duration_state.as_str())
+        .unwrap_or("pending");
+    let chart_duration_secs = actor_snap
+        .as_ref()
+        .and_then(|s| s.chart_duration_secs);
     let state_str = actor_snap
         .as_ref()
         .map(|s| format!("{:?}", s.stripped))
@@ -394,6 +401,8 @@ pub(crate) async fn cmd_room_info(
         "system_host": control.system_host,
         "max_users": control.max_users,
         "chart_id": chart_info,
+        "chart_duration_secs": chart_duration_secs,
+        "chart_duration_state": chart_duration_state,
         "state": state_str,
         "phira_api_endpoint_override": control.phira_api_endpoint,
         "users": users_data,
@@ -832,6 +841,13 @@ pub(crate) async fn cmd_room_list(
     for room in &rooms {
         let control = room.control_snapshot();
         let actor = state.room_snapshot(&room.id.to_string());
+        let chart_duration_state = actor
+            .as_ref()
+            .map(|snapshot| snapshot.chart_duration_state.as_str())
+            .unwrap_or("pending");
+        let chart_duration_secs = actor
+            .as_ref()
+            .and_then(|snapshot| snapshot.chart_duration_secs);
         let user_count = room.users().await.len();
         let monitor_count = room.monitors().await.len();
         list.push(serde_json::json!({
@@ -840,6 +856,8 @@ pub(crate) async fn cmd_room_list(
             "host_id": control.host_id,
             "chart_id": actor.as_ref().and_then(|snapshot| snapshot.chart),
             "chart_name": actor.as_ref().and_then(|snapshot| snapshot.chart_name.clone()),
+            "chart_duration_secs": chart_duration_secs,
+            "chart_duration_state": chart_duration_state,
             "state": actor.as_ref().map(|snapshot| snapshot.stripped),
             "max_users": control.max_users,
             "locked": control.locked,
@@ -1767,6 +1785,48 @@ mod core_service_tests {
                 "{command} unexpectedly registered: {error:?}"
             );
         }
+    }
+
+    #[tokio::test]
+    async fn room_info_and_list_expose_runtime_chart_duration_state() {
+        let (_sandbox, state) = state_with_room().await;
+        let info = cmd_room_info(&state, &json!({"room_id": "parity-room"}))
+            .await
+            .expect("room info");
+        assert_eq!(info["chart_duration_state"], json!("pending"));
+        assert!(info["chart_duration_secs"].is_null());
+
+        state
+            .room_commands
+            .set_chart_duration(&state, "parity-room", Some(276.4), None)
+            .await
+            .expect("set plausible duration");
+        let info = cmd_room_info(&state, &json!({"room_id": "parity-room"}))
+            .await
+            .expect("room info ready");
+        assert_eq!(info["chart_duration_state"], json!("ready"));
+        assert_eq!(info["chart_duration_secs"], json!(276.4));
+
+        let list = cmd_room_list(&state, &json!({})).await.expect("room list");
+        let room = list["rooms"]
+            .as_array()
+            .expect("rooms array")
+            .iter()
+            .find(|room| room["room_id"] == json!("parity-room"))
+            .expect("parity room in list");
+        assert_eq!(room["chart_duration_state"], json!("ready"));
+        assert_eq!(room["chart_duration_secs"], json!(276.4));
+
+        state
+            .room_commands
+            .set_chart_duration(&state, "parity-room", None, None)
+            .await
+            .expect("mark unavailable");
+        let info = cmd_room_info(&state, &json!({"room_id": "parity-room"}))
+            .await
+            .expect("room info unavailable");
+        assert_eq!(info["chart_duration_state"], json!("unavailable"));
+        assert!(info["chart_duration_secs"].is_null());
     }
 
     #[tokio::test]

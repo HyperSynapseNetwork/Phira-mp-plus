@@ -75,6 +75,15 @@ pub struct RoomSnapshot {
     /// Whether an administrative start is waiting for the ready phase.
     #[serde(default)]
     pub admin_start_pending: bool,
+    /// Runtime-only chart duration state (`pending` / `ready` / `unavailable`).
+    /// Never persisted: snapshots written to PostgreSQL must stay compatible and
+    /// the duration is derived from a network probe, not room authority.
+    #[serde(skip)]
+    pub chart_duration_state: ChartDurationState,
+    /// Runtime-only plausible chart duration in seconds (present only while
+    /// `chart_duration_state == Ready`). Never persisted; see above.
+    #[serde(skip)]
+    pub chart_duration_secs: Option<f64>,
 }
 
 impl RoomSnapshot {
@@ -126,6 +135,11 @@ impl RoomSnapshot {
             degraded: state.state.degraded,
             phira_api_endpoint: state.state.control.phira_api_endpoint.clone(),
             admin_start_pending: state.state.control.admin_start_pending,
+            chart_duration_state: state.state.chart_duration_state,
+            chart_duration_secs: match state.state.chart_duration_state {
+                ChartDurationState::Ready => state.state.chart_duration,
+                _ => None,
+            },
         }
     }
 }
@@ -162,6 +176,17 @@ pub enum ChartDurationState {
     Pending,
     Ready,
     Unavailable,
+}
+
+impl ChartDurationState {
+    /// Stable wire/diagnostic spelling used by `room.info` / `room.list`.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Pending => "pending",
+            Self::Ready => "ready",
+            Self::Unavailable => "unavailable",
+        }
+    }
 }
 
 /// Actor 持有的完整房间状态。
@@ -244,6 +269,11 @@ impl RoomState {
             host: self.control.host_id,
             phira_api_endpoint: self.control.phira_api_endpoint.clone(),
             admin_start_pending: self.control.admin_start_pending,
+            chart_duration_state: self.chart_duration_state,
+            chart_duration_secs: match self.chart_duration_state {
+                ChartDurationState::Ready => self.chart_duration,
+                _ => None,
+            },
             system_host: self.control.system_host,
             hidden: self.control.hidden,
             live: self.live,

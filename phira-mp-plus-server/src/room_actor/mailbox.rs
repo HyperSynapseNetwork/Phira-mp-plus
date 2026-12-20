@@ -586,6 +586,8 @@ mod tests {
             aborted_users: Vec::new(),
             playing_users: Vec::new(),
             degraded: false,
+            chart_duration_state: super::super::actor::ChartDurationState::Pending,
+            chart_duration_secs: None,
         };
 
         gateway

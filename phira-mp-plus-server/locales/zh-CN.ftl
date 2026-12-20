@@ -102,9 +102,9 @@ chart-updated =     谱面更新: { $date }
 
 room-ban-notice = 你已被加入该房间的黑名单
 room-ban-notice-reason = 你已被加入该房间的黑名单：{ $reason }
-room-progress-notice = 游玩进程:[{ $bar }]{ $percent }%    还剩{ $remaining }分钟
-room-progress-pending = 谱面时长解析中，稍后更新进度
-room-progress-unavailable = 谱面时长解析失败
+room-progress-notice = [进度] 游玩进程:[{ $bar }]{ $percent }%    还剩{ $remaining }分钟
+room-progress-pending = [进度] 谱面时长解析中，稍后更新进度
+room-progress-unavailable = [进度] 谱面时长解析失败，进度暂不可用（仍可正常游玩）
 
 
 # ── Phira 重试通知 ──

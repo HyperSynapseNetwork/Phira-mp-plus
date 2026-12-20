@@ -30,6 +30,7 @@ pub const PHIRA_LEGACY_502_TEXT: &str =
     "认证失败 502错误 Phira服务器太烂了，我们正在重试以保证你的流畅体验 /拜谢";
 
 /// zip 中央目录条目（只取谱面时长解析所需的字段）。
+#[derive(Debug, Clone, Copy)]
 struct ZipEntry {
     compression: u16,
     compressed_size: u32,
@@ -37,6 +38,25 @@ struct ZipEntry {
     fn_len: u16,
     extra_len: u16,
     local_offset: u32,
+}
+
+/// Preview/demo entries are not the playable chart audio when a full entry
+/// exists; names are matched case-insensitively.
+fn is_preview_audio_name(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    lower.contains("preview") || lower.contains("demo")
+}
+
+/// Pick the audio entry from the zip central directory: prefer non-preview
+/// entries (largest wins), and fall back to preview entries only when nothing
+/// else is present. `entries` are `(entry, filename)` pairs.
+fn select_audio_entry(entries: &[(ZipEntry, String)]) -> Option<(ZipEntry, String)> {
+    let full = entries
+        .iter()
+        .filter(|(_, name)| !is_preview_audio_name(name))
+        .max_by_key(|(entry, _)| entry.uncompressed_size);
+    full.or_else(|| entries.iter().max_by_key(|(entry, _)| entry.uncompressed_size))
+        .map(|(entry, name)| (*entry, name.clone()))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -222,77 +242,292 @@ fn mp3_duration_scan(data: &[u8]) -> Option<f64> {
     }
 }
 
-/// 手动扫描 OGG（Vorbis/Opus）时长：末页 granule 位置 / 采样率。
-/// lofty 对部分 OGG 时长估算不准，故优先手动扫描，失败回落 lofty。
-fn ogg_duration_scan(data: &[u8]) -> Option<f64> {
-    let mut i = 0usize;
-    let mut last_granule: Option<u64> = None;
-    let mut sample_rate: Option<u32> = None;
-    let mut opus_pre_skip: u64 = 0;
-    let mut is_opus = false;
-    let mut pages = 0u32;
-    while i + 27 <= data.len() && &data[i..i + 4] == b"OggS" {
-        let granule = u64::from_le_bytes(data[i + 6..i + 14].try_into().ok()?);
-        let nsegs = data[i + 26] as usize;
-        let seg_end = i + 27 + nsegs;
-        if seg_end > data.len() {
-            break;
+/// 跳过 ID3v2 标签头（10 字节 + synchsafe 声明长度）；非 ID3 返回 None。
+fn id3v2_payload_end(data: &[u8]) -> Option<usize> {
+    if data.len() < 10 || &data[..3] != b"ID3" {
+        return None;
+    }
+    let tag_size = ((data[6] as usize & 0x7f) << 21)
+        | ((data[7] as usize & 0x7f) << 14)
+        | ((data[8] as usize & 0x7f) << 7)
+        | (data[9] as usize & 0x7f);
+    10usize.checked_add(tag_size)
+}
+
+/// 找 OGG 起点：允许前面有 ID3v2 标签或垃圾字节（首 4KB 内找 `OggS`）。
+fn find_ogg_start(data: &[u8]) -> Option<usize> {
+    if let Some(offset) = id3v2_payload_end(data) {
+        if data.get(offset..offset + 4) == Some(b"OggS".as_slice()) {
+            return Some(offset);
         }
-        let body_len: usize = data[i + 27..seg_end].iter().map(|&s| s as usize).sum();
-        let body_start = seg_end;
-        let body_end = body_start.saturating_add(body_len);
-        let body = data.get(body_start..body_end)?;
-        if pages == 0 {
-            if body.starts_with(b"\x01vorbis") && body.len() >= 16 {
-                sample_rate = Some(u32::from_le_bytes(body[12..16].try_into().ok()?));
-            } else if body.starts_with(b"OpusHead") && body.len() >= 12 {
-                is_opus = true;
-                opus_pre_skip = u16::from_le_bytes(body[10..12].try_into().ok()?) as u64;
-                sample_rate = Some(48_000);
+    }
+    let limit = data.len().min(4096);
+    if limit < 4 {
+        return None;
+    }
+    (0..=limit - 4).find(|&pos| data.get(pos..pos + 4) == Some(b"OggS".as_slice()))
+}
+
+/// OGG（Vorbis/Opus）扫描结果：结构校验通过后的原始时长与诊断信息。
+/// 合理性闸门在 `resolve_ogg_audio_duration`/`SetChartDuration` 中执行；
+/// 这里保留原始值，便于 scan 与 lofty 交叉校验与日志记录。
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct OggScanInfo {
+    duration_secs: f64,
+    pages: u32,
+    chains: u32,
+    last_granule: u64,
+    sample_rate: u32,
+    pre_skip: u64,
+    is_opus: bool,
+    start_offset: usize,
+}
+
+#[derive(Debug, Default)]
+struct OggStreamScan {
+    pages: u32,
+    last_granule: Option<u64>,
+    sample_rate: Option<u32>,
+    pre_skip: u64,
+    is_opus: bool,
+    first_packet: Vec<u8>,
+    first_packet_done: bool,
+    header_checked: bool,
+}
+
+/// 手动扫描 OGG（Vorbis/Opus）时长：按流（serial）重组首包识别编码头，
+/// 取最后一条有效链的末页 granule / 采样率；Opus 减 pre_skip。
+///
+/// 结构要求（不满足返回 None，由调用方回落 lofty）：
+/// - 允许开头有 ID3v2/垃圾字节（首 4KB 内定位 `OggS`）；
+/// - 页面头/段表/body 边界必须完整，截断/越界直接拒绝；
+/// - 每个候选流 `pages >= 2`（避免单页 header 误判）、`sample_rate > 0`、
+///   `last_granule > 0`；Opus 要求 `last_granule > pre_skip` 且固定 48000Hz；
+/// - 首包可跨页重组；Vorbis 采样率取首包 `\x01vorbis`，Opus 取 `OpusHead`；
+/// - 链式流按 serial 分组，取最后一条有效链（不回退到旧链的 granule/采样率）。
+fn ogg_scan(data: &[u8]) -> Option<OggScanInfo> {
+    let start = find_ogg_start(data)?;
+    let mut i = start;
+    let mut order: Vec<u32> = Vec::new();
+    let mut streams: HashMap<u32, OggStreamScan> = HashMap::new();
+    let mut total_pages = 0usize;
+
+    while i + 27 <= data.len() && data.get(i..i + 4) == Some(b"OggS".as_slice()) {
+        let header_type = data[i + 5];
+        let granule = u64::from_le_bytes(data[i + 6..i + 14].try_into().ok()?);
+        let serial = u32::from_le_bytes(data[i + 14..i + 18].try_into().ok()?);
+        let nsegs = data[i + 26] as usize;
+        let seg_end = i.checked_add(27)?.checked_add(nsegs)?;
+        if seg_end > data.len() {
+            return None;
+        }
+        let lacing = &data[i + 27..seg_end];
+        let mut body_len = 0usize;
+        for &seg in lacing {
+            body_len = body_len.checked_add(seg as usize)?;
+        }
+        let body_end = seg_end.checked_add(body_len)?;
+        if body_end > data.len() {
+            return None;
+        }
+        let body = &data[seg_end..body_end];
+
+        let is_bos = header_type & 0x02 != 0;
+        if !streams.contains_key(&serial) {
+            order.push(serial);
+            streams.insert(serial, OggStreamScan::default());
+        } else if is_bos {
+            // A new BOS page on an existing serial starts a new chain generation.
+            streams.insert(serial, OggStreamScan::default());
+        }
+        let entry = streams.get_mut(&serial)?;
+
+        // Reassemble the first packet (may span pages) to locate the codec
+        // identification header. Lacing values < 255 terminate a packet.
+        if !entry.first_packet_done {
+            let mut seg_offset = 0usize;
+            for &seg in lacing {
+                let seg_len = seg as usize;
+                if entry.first_packet.len() + seg_len <= 64 * 1024 {
+                    entry
+                        .first_packet
+                        .extend_from_slice(&body[seg_offset..seg_offset + seg_len]);
+                }
+                seg_offset += seg_len;
+                if seg < 255 {
+                    entry.first_packet_done = true;
+                    break;
+                }
+            }
+            if entry.first_packet_done && !entry.header_checked {
+                entry.header_checked = true;
+                let packet = &entry.first_packet;
+                if packet.starts_with(b"OpusHead") && packet.len() >= 12 {
+                    entry.is_opus = true;
+                    entry.pre_skip = u16::from_le_bytes([packet[10], packet[11]]) as u64;
+                    entry.sample_rate = Some(48_000);
+                } else if packet.starts_with(b"\x01vorbis") && packet.len() >= 16 {
+                    entry.sample_rate = Some(u32::from_le_bytes([
+                        packet[12], packet[13], packet[14], packet[15],
+                    ]));
+                }
             }
         }
         if granule != u64::MAX {
-            last_granule = Some(granule);
+            entry.last_granule = Some(granule);
         }
-        pages += 1;
+        entry.pages += 1;
+        total_pages += 1;
         i = body_end;
-        if pages > 200_000 {
+        if order.len() > 1024 {
+            return None;
+        }
+        if total_pages > 200_000 {
             break;
         }
     }
-    let granule = last_granule?;
-    let rate = sample_rate?;
-    let granule = if is_opus {
-        granule.saturating_sub(opus_pre_skip)
-    } else {
-        granule
-    };
-    Some(granule as f64 / rate as f64)
+
+    let chains = order
+        .iter()
+        .filter(|serial| {
+            streams.get(serial).is_some_and(|state| {
+                state.sample_rate.is_some_and(|rate| rate > 0)
+                    && state.pages >= 2
+                    && state.last_granule.is_some_and(|granule| granule > 0)
+            })
+        })
+        .count() as u32;
+
+    // Last valid chain wins (chained streams: use that chain's granule and
+    // sample rate, never a mix of the first page's rate and the last granule).
+    for serial in order.iter().rev() {
+        let Some(state) = streams.get(serial) else {
+            continue;
+        };
+        let Some(rate) = state.sample_rate.filter(|rate| *rate > 0) else {
+            continue;
+        };
+        let Some(raw_granule) = state.last_granule else {
+            continue;
+        };
+        if state.pages < 2 || raw_granule == 0 {
+            continue;
+        }
+        let granule = if state.is_opus {
+            if raw_granule <= state.pre_skip {
+                continue;
+            }
+            raw_granule - state.pre_skip
+        } else {
+            raw_granule
+        };
+        return Some(OggScanInfo {
+            duration_secs: granule as f64 / rate as f64,
+            pages: state.pages,
+            chains: chains.max(1),
+            last_granule: raw_granule,
+            sample_rate: rate,
+            pre_skip: state.pre_skip,
+            is_opus: state.is_opus,
+            start_offset: start,
+        });
+    }
+    None
 }
 
-/// 用 lofty 探针解析音频时长（MP3/FLAC/WAV/OGG），返回秒。
-/// lofty 对 VBR MP3 的时长估算不可靠（按首帧比特率），故 MP3 优先用手动
-/// 帧扫描（`mp3_duration_scan`）；其它格式回落 lofty。
+/// OGG/Opus 交叉校验：scan 与 lofty 都先过合理性闸门（5s..=1h）。
+/// - 两者都合理：扫描优先（lofty 对部分 OGG 估算不准）；
+/// - 仅扫描合理：用扫描；
+/// - 扫描缺失/不合理而 lofty 合理：回落 lofty（例如 CDN 错位导致极小扫描值）；
+/// - 两者都不合理/缺失：None（走 10000s 兜底 + 解析失败提示）。
+fn resolve_ogg_audio_duration(scan: Option<f64>, lofty: Option<f64>) -> Option<f64> {
+    let scan_ok = scan.filter(|secs| crate::chart_duration::chart_duration_is_plausible(*secs));
+    let lofty_ok = lofty.filter(|secs| crate::chart_duration::chart_duration_is_plausible(*secs));
+    scan_ok.or(lofty_ok)
+}
+
+/// 音频容器识别：优先魔数（OggS / ID3+MP3 / OggS after ID3 / fLaC / RIFF-WAVE / ftyp），
+/// 其次扩展名兜底，最后尝试 MP3 帧同步。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AudioContainer {
+    Mp3,
+    Ogg,
+    Flac,
+    Wav,
+    Mp4,
+    Unknown,
+}
+
+impl AudioContainer {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Mp3 => "mp3",
+            Self::Ogg => "ogg",
+            Self::Flac => "flac",
+            Self::Wav => "wav",
+            Self::Mp4 => "mp4",
+            Self::Unknown => "unknown",
+        }
+    }
+}
+
+fn detect_audio_container(audio: &[u8], ext_hint: Option<&str>) -> AudioContainer {
+    if audio.starts_with(b"OggS") {
+        return AudioContainer::Ogg;
+    }
+    if audio.starts_with(b"ID3") {
+        if let Some(offset) = id3v2_payload_end(audio) {
+            if audio.get(offset..offset + 4) == Some(b"OggS".as_slice()) {
+                return AudioContainer::Ogg;
+            }
+            // ID3v2 tag + stray bytes + OggS within the first 4KB: tolerate the
+            // same way as leading garbage. Do not scan inside the ID3 tag itself.
+            let scan_limit = audio.len().min(4096);
+            if offset < scan_limit
+                && audio[offset..scan_limit]
+                    .windows(4)
+                    .any(|window| window == b"OggS")
+            {
+                return AudioContainer::Ogg;
+            }
+        }
+        return AudioContainer::Mp3;
+    }
+    if find_ogg_start(audio).is_some() {
+        return AudioContainer::Ogg;
+    }
+    if audio.starts_with(b"fLaC") {
+        return AudioContainer::Flac;
+    }
+    if audio.starts_with(b"RIFF") && audio.get(8..12) == Some(b"WAVE".as_slice()) {
+        return AudioContainer::Wav;
+    }
+    if audio.len() >= 12 && audio.get(4..8) == Some(b"ftyp".as_slice()) {
+        return AudioContainer::Mp4;
+    }
+    if let Some(ext) = ext_hint {
+        match ext.trim_start_matches('.').to_ascii_lowercase().as_str() {
+            "mp3" => return AudioContainer::Mp3,
+            "ogg" | "oga" | "opus" => return AudioContainer::Ogg,
+            "flac" => return AudioContainer::Flac,
+            "wav" => return AudioContainer::Wav,
+            "m4a" | "mp4" => return AudioContainer::Mp4,
+            _ => {}
+        }
+    }
+    if audio
+        .windows(4)
+        .take(4096)
+        .any(|window| window[0] == 0xFF && window[1] & 0xE0 == 0xE0)
+    {
+        return AudioContainer::Mp3;
+    }
+    AudioContainer::Unknown
+}
+
+/// 用 lofty 探针解析音频时长（MP3/FLAC/WAV/OGG/M4A 等），返回秒。
 /// lofty 的 Probe API 只接受文件路径，音频先落临时文件再解析。
-fn probe_audio_duration(audio: &[u8]) -> Option<f64> {
-    // MP3：跳过 ID3v2 标签头后手动扫描帧（VBR 准确）。
-    let mut offset = 0usize;
-    if audio.len() >= 10 && &audio[0..3] == b"ID3" {
-        let tag_size = ((audio[6] as usize & 0x7f) << 21)
-            | ((audio[7] as usize & 0x7f) << 14)
-            | ((audio[8] as usize & 0x7f) << 7)
-            | (audio[9] as usize & 0x7f);
-        offset = 10usize.checked_add(tag_size)?;
-    }
-    if let Some(dur) = mp3_duration_scan(&audio[offset.min(audio.len())..]) {
-        return Some(dur);
-    }
-
-    // OGG（Vorbis/Opus）：手动末页 granule 扫描（lofty 对部分 OGG 时长估算不准）。
-    if let Some(dur) = ogg_duration_scan(audio) {
-        return Some(dur);
-    }
-
+fn lofty_duration(audio: &[u8]) -> Option<f64> {
     use lofty::prelude::*;
     use lofty::probe::Probe;
 
@@ -310,6 +545,97 @@ fn probe_audio_duration(audio: &[u8]) -> Option<f64> {
         .map(|t| t.properties().duration().as_secs_f64());
     let _ = std::fs::remove_file(&path);
     result
+}
+
+/// 音频探测结果（日志/交叉校验用；`duration` 为最终采用值）。
+#[derive(Debug, Clone, Default)]
+struct AudioProbe {
+    duration: Option<f64>,
+    container: &'static str,
+    method: &'static str,
+    scan_secs: Option<f64>,
+    lofty_secs: Option<f64>,
+}
+
+/// 详细探测：魔数分派 + 各格式扫描/lofty 回落。MP3 保持既有行为（手动
+/// 帧扫描优先，VBR 更准；过短结果由 actor 合理性闸门拒绝）；OGG/Opus 做
+/// 结构校验 + scan/lofty 交叉校验；其余容器走 lofty。
+fn probe_audio_detailed(audio: &[u8], ext_hint: Option<&str>) -> AudioProbe {
+    let container = detect_audio_container(audio, ext_hint);
+    let mut probe = AudioProbe {
+        container: container.as_str(),
+        method: "none",
+        ..Default::default()
+    };
+    match container {
+        AudioContainer::Mp3 => {
+            // MP3：跳过 ID3v2 标签头后手动扫描帧（VBR 准确）。
+            let offset = id3v2_payload_end(audio).unwrap_or(0).min(audio.len());
+            let scan = mp3_duration_scan(&audio[offset..]);
+            probe.scan_secs = scan;
+            if let Some(scan) = scan {
+                probe.duration = Some(scan);
+                probe.method = "mp3-scan";
+                return probe;
+            }
+            let lofty = lofty_duration(audio);
+            probe.lofty_secs = lofty;
+            probe.duration = lofty;
+            if lofty.is_some() {
+                probe.method = "lofty";
+            }
+        }
+        AudioContainer::Ogg => {
+            let info = ogg_scan(audio);
+            let scan = info.map(|info| info.duration_secs);
+            probe.scan_secs = scan;
+            let lofty = lofty_duration(audio);
+            probe.lofty_secs = lofty;
+            let resolved = resolve_ogg_audio_duration(scan, lofty);
+            probe.duration = resolved;
+            if resolved.is_some() {
+                probe.method = if scan
+                    .is_some_and(crate::chart_duration::chart_duration_is_plausible)
+                {
+                    "ogg-scan"
+                } else {
+                    "ogg-lofty-fallback"
+                };
+            }
+            if let Some(info) = info {
+                tracing::debug!(
+                    pages = info.pages,
+                    chains = info.chains,
+                    last_granule = info.last_granule,
+                    sample_rate = info.sample_rate,
+                    pre_skip = info.pre_skip,
+                    is_opus = info.is_opus,
+                    start_offset = info.start_offset,
+                    lofty_secs = ?lofty,
+                    resolved = ?resolved,
+                    "chart_duration: OGG scan result"
+                );
+            }
+        }
+        _ => {
+            let lofty = lofty_duration(audio);
+            probe.lofty_secs = lofty;
+            probe.duration = lofty;
+            if lofty.is_some() {
+                probe.method = "lofty";
+            }
+        }
+    }
+    if probe.duration.is_none() {
+        tracing::debug!(?probe, "chart_duration: probe produced no duration");
+    }
+    probe
+}
+
+/// 用 lofty/手动扫描解析音频时长（MP3/OGG/Opus/FLAC/WAV；M4A 经 lofty），
+/// 返回秒；不暴露诊断信息，供既有测试/调用方使用。
+fn probe_audio_duration(audio: &[u8]) -> Option<f64> {
+    probe_audio_detailed(audio, None).duration
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize, Default)]
@@ -987,8 +1313,11 @@ impl PhiraRetryClient {
     }
 
     /// Fetch chart duration by downloading just the audio file from the
-    /// .phira zip via HTTP Range requests and probing it with lofty
-    /// (MP3/FLAC/WAV/OGG). Returns seconds, or None if unavailable.
+    /// .phira zip via HTTP Range requests and probing it by content magic
+    /// (MP3/OGG/Opus/FLAC/WAV, with lofty fallback for other containers).
+    /// OGG/Opus scans are structurally validated and cross-checked against
+    /// lofty; only a plausible 5s..=1h result is returned. Returns seconds,
+    /// or None if unavailable/implausible (caller falls back to 10000s).
     ///
     /// 在后台任务运行（选谱后异步解析），音频 RANGE 下载可达数 MB——覆盖客户端
     /// 全局 5s 超时用宽松值，避免慢链路掐断下载导致时长回退 120s。
@@ -1101,12 +1430,13 @@ impl PhiraRetryClient {
             "chart_duration: central downloaded"
         );
 
-        // 4. Walk central directory, pick the largest audio entry (正曲，排除 preview)
+        // 4. Walk central directory, collect audio entries, then prefer a
+        // non-preview entry (largest wins) so `preview`/`demo` files cannot
+        // shadow the playable chart audio.
         const AUDIO_EXTS: [&str; 8] = [
             ".mp3", ".flac", ".wav", ".ogg", ".oga", ".opus", ".m4a", ".aac",
         ];
-        let mut best: Option<ZipEntry> = None;
-        let mut best_name = String::new();
+        let mut candidates: Vec<(ZipEntry, String)> = Vec::new();
         let mut pos = 0usize;
         while let Some(header) = pos.checked_add(46).and_then(|end| central.get(pos..end)) {
             if header.get(..4)? != b"PK\x01\x02" {
@@ -1136,32 +1466,12 @@ impl PhiraRetryClient {
             {
                 continue;
             }
-            if best
-                .as_ref()
-                .map(|b| entry.uncompressed_size > b.uncompressed_size)
-                .unwrap_or(true)
-            {
-                best = Some(entry);
-                best_name = filename.into_owned();
-            }
+            candidates.push((entry, filename.into_owned()));
         }
-        let Some(entry) = best else {
+        let Some((entry, best_name)) = select_audio_entry(&candidates) else {
             tracing::debug!(file_url, "chart_duration: no audio entry in central dir");
             return None;
         };
-
-        // OGG/Opus：暂不解析时长——部分部署 CDN 下载音频错位，扫描值不可信
-        //（会算成极小值误导进度/超时）。直接失败走 10000s 兜底 + 「解析失败」提示；
-        // MP3/FLAC/WAV 照常解析。
-        let ext = best_name
-            .rsplit('.')
-            .next()
-            .unwrap_or("")
-            .to_ascii_lowercase();
-        if matches!(ext.as_str(), "ogg" | "oga" | "opus") {
-            tracing::debug!(file_url, entry = %best_name, "chart_duration: OGG/Opus skipped, returning None");
-            return None;
-        }
 
         // 5. Download local file header + compressed audio（4KB 缓冲覆盖文件名/extra）
         let range_end = entry.local_offset as u64
@@ -1230,14 +1540,34 @@ impl PhiraRetryClient {
 
         tracing::debug!(file_url, entry = %best_name, audio_status, raw_len = raw.len(), audio_len = audio.len(), expected = entry.uncompressed_size, "chart_duration: audio decompressed");
 
-        // 7. Probe duration（lofty 支持 MP3/FLAC/WAV/OGG）
-        let dur = probe_audio_duration(&audio);
-        tracing::debug!(file_url, ?dur, "chart_duration: computed");
+        // 7. Probe duration：魔数分派 + OGG/Opus 扫描/lofty 交叉校验 + 合理性闸门。
+        // 具体格式由内容决定，扩展名仅作兜底；OGG/Opus 不再整类跳过。
+        let ext = best_name
+            .rsplit('.')
+            .next()
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        let probe = probe_audio_detailed(&audio, Some(&ext));
+        let dur = probe.duration;
+        tracing::debug!(
+            file_url,
+            entry = %best_name,
+            audio_len = audio.len(),
+            container = probe.container,
+            method = probe.method,
+            scan_secs = ?probe.scan_secs,
+            lofty_secs = ?probe.lofty_secs,
+            ?dur,
+            "chart_duration: computed"
+        );
         if dur.is_none() {
-            tracing::debug!(
+            tracing::warn!(
                 file_url,
+                entry = %best_name,
                 audio_len = audio.len(),
-                "chart_duration: audio probe returned None"
+                scan_secs = ?probe.scan_secs,
+                lofty_secs = ?probe.lofty_secs,
+                "chart_duration: audio probe returned no plausible duration (fallback 10000s)"
             );
         }
         dur
@@ -1529,67 +1859,383 @@ mod tests {
         assert!(zip_eocd(b"PK\x05\x06\x00\x00").is_none());
     }
 
-    /// 构造单页 OGG：Vorbis 标识头 + 给定 granule 位置。
-    fn synth_ogg_vorbis(sample_rate: u32, granule: u64) -> Vec<u8> {
+    /// Build one OGG page. `complete=true` terminates the packet with a
+    /// lacing value < 255 (a zero-length terminator when the body is a
+    /// multiple of 255); `complete=false` is used for a first packet that
+    /// continues on the next page and requires a 255-byte body.
+    fn synth_ogg_page(
+        serial: u32,
+        seq: u32,
+        header_type: u8,
+        granule: u64,
+        body: &[u8],
+        complete: bool,
+    ) -> Vec<u8> {
+        let mut lacing = Vec::new();
+        let mut remaining = body.len();
+        while remaining >= 255 {
+            lacing.push(255);
+            remaining -= 255;
+        }
+        if complete {
+            lacing.push(remaining as u8);
+        } else {
+            assert_eq!(remaining, 0, "incomplete page body must be a multiple of 255");
+        }
+        let mut page = Vec::with_capacity(27 + lacing.len() + body.len());
+        page.extend_from_slice(b"OggS");
+        page.push(0); // version
+        page.push(header_type);
+        page.extend_from_slice(&granule.to_le_bytes());
+        page.extend_from_slice(&serial.to_le_bytes());
+        page.extend_from_slice(&seq.to_le_bytes());
+        page.extend_from_slice(&0u32.to_le_bytes()); // crc（扫描/测试不校验）
+        page.push(lacing.len() as u8);
+        page.extend_from_slice(&lacing);
+        page.extend_from_slice(body);
+        page
+    }
+
+    fn vorbis_header(sample_rate: u32) -> Vec<u8> {
         let mut body = Vec::new();
         body.extend_from_slice(b"\x01vorbis");
         body.extend_from_slice(&0u32.to_le_bytes()); // version
         body.push(2); // channels
         body.extend_from_slice(&sample_rate.to_le_bytes());
         body.extend(std::iter::repeat_n(0u8, 30 - body.len()));
-        let mut page = Vec::new();
-        page.extend_from_slice(b"OggS");
-        page.push(0);
-        page.push(0);
-        page.extend_from_slice(&granule.to_le_bytes());
-        page.extend_from_slice(&1u32.to_le_bytes()); // serial
-        page.extend_from_slice(&0u32.to_le_bytes()); // page seq
-        page.extend_from_slice(&0u32.to_le_bytes()); // crc（扫描不校验）
-        page.push(1); // nsegs
-        page.push(body.len() as u8);
-        page.extend_from_slice(&body);
-        page
+        body
     }
 
-    #[test]
-    fn ogg_scan_vorbis_duration_from_last_granule() {
-        // 44100Hz，末页 granule 44100 → 1.0s。
-        let ogg = synth_ogg_vorbis(44100, 44100);
-        assert_eq!(ogg_duration_scan(&ogg), Some(1.0));
-    }
-
-    #[test]
-    fn ogg_scan_uses_last_non_sentinel_granule() {
-        // 首页 granule=0（Vorbis 头页），第二页 granule=88200 → 2.0s。
-        let mut a = synth_ogg_vorbis(44100, 0);
-        let mut b = synth_ogg_vorbis(44100, 88200);
-        b[5] = 1; // 标记第二页（扫描不依赖，仅区分）
-        a.extend_from_slice(&b);
-        assert_eq!(ogg_duration_scan(&a), Some(2.0));
-    }
-
-    #[test]
-    fn ogg_scan_opus_subtracts_pre_skip() {
-        // Opus：固定 48000Hz，pre_skip 312，末页 granule 48312 → (48312-312)/48000 = 1.0s。
+    fn opus_header(pre_skip: u16) -> Vec<u8> {
         let mut body = Vec::new();
         body.extend_from_slice(b"OpusHead");
         body.push(1); // version
         body.push(2); // channels
-        body.extend_from_slice(&312u16.to_le_bytes()); // pre_skip
+        body.extend_from_slice(&pre_skip.to_le_bytes());
         body.extend_from_slice(&48000u32.to_le_bytes()); // input sample rate
         body.extend(std::iter::repeat_n(0u8, 19 - body.len()));
-        let mut page = Vec::new();
-        page.extend_from_slice(b"OggS");
-        page.push(0);
-        page.push(0);
-        page.extend_from_slice(&48_312u64.to_le_bytes());
-        page.extend_from_slice(&1u32.to_le_bytes());
-        page.extend_from_slice(&0u32.to_le_bytes());
-        page.extend_from_slice(&0u32.to_le_bytes());
-        page.push(1);
-        page.push(body.len() as u8);
-        page.extend_from_slice(&body);
-        assert_eq!(ogg_duration_scan(&page), Some(1.0));
+        body
+    }
+
+    /// One Vorbis chain: BOS header page + `data_pages` data pages (EOS on the
+    /// last one). Total duration = `total_granule / sample_rate`.
+    fn synth_vorbis_chain(
+        serial: u32,
+        sample_rate: u32,
+        total_granule: u64,
+        data_pages: usize,
+    ) -> Vec<u8> {
+        let mut out = synth_ogg_page(serial, 0, 0x02, 0, &vorbis_header(sample_rate), true);
+        for page in 1..=data_pages {
+            let granule = total_granule * page as u64 / data_pages as u64;
+            let header_type = if page == data_pages { 0x04 } else { 0x00 };
+            out.extend_from_slice(&synth_ogg_page(
+                serial,
+                page as u32,
+                header_type,
+                granule,
+                b"vorbis-data",
+                true,
+            ));
+        }
+        out
+    }
+
+    /// One Opus chain: BOS header page + `data_pages` data pages. Opus always
+    /// reports 48000Hz and subtracts `pre_skip` from the final granule.
+    fn synth_opus_chain(serial: u32, pre_skip: u16, total_granule: u64) -> Vec<u8> {
+        let mut out = synth_ogg_page(serial, 0, 0x02, 0, &opus_header(pre_skip), true);
+        out.extend_from_slice(&synth_ogg_page(
+            serial,
+            1,
+            0x04,
+            total_granule,
+            b"opus-data",
+            true,
+        ));
+        out
+    }
+
+    fn synth_ogg_vorbis(sample_rate: u32, granule: u64) -> Vec<u8> {
+        synth_vorbis_chain(1, sample_rate, granule, 1)
+    }
+
+    #[test]
+    fn ogg_scan_vorbis_duration_from_last_granule() {
+        // 44100Hz, last granule 264600 = 6s (two pages: header + data).
+        let ogg = synth_ogg_vorbis(44100, 264_600);
+        let info = ogg_scan(&ogg).expect("valid two-page Vorbis");
+        assert!((info.duration_secs - 6.0).abs() < 1e-9);
+        assert_eq!(info.pages, 2);
+        assert_eq!(info.chains, 1);
+        assert_eq!(info.sample_rate, 44_100);
+        assert!(!info.is_opus);
+        assert_eq!(info.start_offset, 0);
+        assert_eq!(ogg_scan(&ogg).map(|info| info.duration_secs), Some(6.0));
+    }
+
+    #[test]
+    fn ogg_scan_uses_last_non_sentinel_granule() {
+        // Header page, data page granule 441000 (10s), EOS page with the
+        // sentinel granule (-1) that must be ignored.
+        let mut ogg = synth_ogg_page(1, 0, 0x02, 0, &vorbis_header(44100), true);
+        ogg.extend_from_slice(&synth_ogg_page(1, 1, 0, 441_000, b"data", true));
+        ogg.extend_from_slice(&synth_ogg_page(1, 2, 0x04, u64::MAX, b"data", true));
+        let info = ogg_scan(&ogg).expect("sentinel last granule");
+        assert!((info.duration_secs - 10.0).abs() < 1e-9);
+        assert_eq!(info.pages, 3);
+        assert_eq!(info.last_granule, 441_000);
+    }
+
+    #[test]
+    fn ogg_scan_opus_subtracts_pre_skip() {
+        // Opus: 48000Hz, pre_skip 312, last granule 288312 ->
+        // (288312 - 312) / 48000 = 6.0s.
+        let ogg = synth_opus_chain(1, 312, 288_312);
+        let info = ogg_scan(&ogg).expect("valid Opus");
+        assert!((info.duration_secs - 6.0).abs() < 1e-9);
+        assert!(info.is_opus);
+        assert_eq!(info.pre_skip, 312);
+        assert_eq!(info.sample_rate, 48_000);
+        assert_eq!(info.pages, 2);
+    }
+
+    #[test]
+    fn ogg_scan_requires_at_least_two_pages() {
+        // A single page (even with a plausible granule) is not a playable
+        // stream and must be rejected instead of producing a bogus duration.
+        let single = synth_ogg_page(1, 0, 0x06, 264_600, &vorbis_header(44100), true);
+        assert!(ogg_scan(&single).is_none());
+    }
+
+    #[test]
+    fn ogg_scan_allows_leading_id3_and_garbage() {
+        let ogg = synth_vorbis_chain(1, 44100, 264_600, 1);
+        // ID3v2.3 header + 10 bytes payload, then 64 stray bytes, then OGG.
+        let mut audio = vec![b'I', b'D', b'3', 3, 0, 0, 0, 0, 0, 10];
+        audio.extend(std::iter::repeat_n(0u8, 10));
+        audio.extend(std::iter::repeat_n(0xAAu8, 64));
+        audio.extend_from_slice(&ogg);
+        let info = ogg_scan(&audio).expect("OGG after ID3+garbage");
+        assert_eq!(info.start_offset, 84);
+        assert!((info.duration_secs - 6.0).abs() < 1e-9);
+        assert_eq!(probe_audio_duration(&audio), Some(6.0));
+    }
+
+    #[test]
+    fn ogg_scan_reassembles_first_packet_across_pages() {
+        // The Vorbis identification packet starts on page 1 and ends on page 2.
+        let mut header = vorbis_header(44100);
+        header.resize(300, 0);
+        let mut ogg = synth_ogg_page(1, 0, 0x02, 0, &header[..255], false);
+        ogg.extend_from_slice(&synth_ogg_page(1, 1, 0x04, 264_600, &header[255..], true));
+        let info = ogg_scan(&ogg).expect("header split across pages");
+        assert_eq!(info.sample_rate, 44_100);
+        assert!((info.duration_secs - 6.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn ogg_scan_chained_streams_use_the_last_valid_chain() {
+        // Chain A: 44100Hz, 6s. Chain B: 48000Hz, 10s. The last chain's sample
+        // rate and granule must be used (never chain A's rate with B's granule).
+        let mut ogg = synth_vorbis_chain(1, 44100, 264_600, 1);
+        ogg.extend_from_slice(&synth_vorbis_chain(2, 48000, 480_000, 1));
+        let info = ogg_scan(&ogg).expect("chained OGG");
+        assert_eq!(info.chains, 2);
+        assert_eq!(info.sample_rate, 48_000);
+        assert_eq!(info.pages, 2);
+        assert!((info.duration_secs - 10.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn ogg_scan_skips_invalid_last_chain_and_uses_previous_valid_chain() {
+        let mut ogg = synth_vorbis_chain(1, 44100, 264_600, 1);
+        // Trailing stream with only a header page (pages < 2) must not win.
+        ogg.extend_from_slice(&synth_ogg_page(
+            9,
+            0,
+            0x02,
+            0,
+            &vorbis_header(48000),
+            true,
+        ));
+        let info = ogg_scan(&ogg).expect("fallback to previous valid chain");
+        assert_eq!(info.sample_rate, 44_100);
+        assert_eq!(info.chains, 1);
+        assert!((info.duration_secs - 6.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn ogg_scan_rejects_truncated_pages() {
+        let ogg = synth_vorbis_chain(1, 44100, 264_600, 1);
+        let truncated = &ogg[..ogg.len() - 3];
+        assert!(ogg_scan(truncated).is_none());
+        // Truncated segment table (body missing entirely).
+        let short = &ogg[..30];
+        assert!(ogg_scan(short).is_none());
+    }
+
+    #[test]
+    fn ogg_scan_rejects_opus_pre_skip_not_below_granule() {
+        // pre_skip == granule means zero playable samples: reject.
+        let ogg = synth_opus_chain(1, 312, 312);
+        assert!(ogg_scan(&ogg).is_none());
+    }
+
+    #[test]
+    fn resolve_ogg_duration_cross_checks_scan_and_lofty() {
+        // Both plausible: scan wins (lofty underestimates some OGG files).
+        assert_eq!(
+            resolve_ogg_audio_duration(Some(276.4), Some(275.9)),
+            Some(276.4)
+        );
+        // Corrupt tiny scan + plausible lofty: fall back to lofty.
+        assert_eq!(
+            resolve_ogg_audio_duration(Some(0.05), Some(276.4)),
+            Some(276.4)
+        );
+        // Plausible scan + tiny lofty: keep scan.
+        assert_eq!(
+            resolve_ogg_audio_duration(Some(276.4), Some(0.05)),
+            Some(276.4)
+        );
+        // Both implausible: reject (actor falls back to 10000s).
+        assert_eq!(resolve_ogg_audio_duration(Some(0.05), Some(0.1)), None);
+        assert_eq!(resolve_ogg_audio_duration(Some(99_999.0), None), None);
+        // Scan failed, lofty plausible: fall back to lofty.
+        assert_eq!(
+            resolve_ogg_audio_duration(None, Some(276.4)),
+            Some(276.4)
+        );
+        // Scan tiny, lofty missing: reject.
+        assert_eq!(resolve_ogg_audio_duration(Some(0.05), None), None);
+    }
+
+    #[test]
+    fn probe_rejects_implausible_ogg_value_before_actor_gate() {
+        // Two pages but a tiny granule -> raw scan is 0.002s. With no plausible
+        // lofty fallback the probe must return None (not a tiny duration).
+        let mut ogg = synth_ogg_page(1, 0, 0x02, 0, &vorbis_header(44100), true);
+        ogg.extend_from_slice(&synth_ogg_page(1, 1, 0x04, 100, b"data", true));
+        let info = ogg_scan(&ogg).expect("structurally valid");
+        assert!((info.duration_secs - 100.0 / 44100.0).abs() < 1e-9);
+        let probe = probe_audio_detailed(&ogg, Some("ogg"));
+        assert_eq!(probe.scan_secs, Some(info.duration_secs));
+        assert_eq!(
+            probe.duration, None,
+            "tiny OGG must not be returned as a plausible duration: {probe:?}"
+        );
+    }
+
+    #[test]
+    fn probe_returns_plausible_ogg_duration() {
+        let ogg = synth_vorbis_chain(1, 44100, 264_600, 2);
+        let probe = probe_audio_detailed(&ogg, Some("ogg"));
+        assert_eq!(probe.container, "ogg");
+        assert_eq!(probe.method, "ogg-scan");
+        assert_eq!(probe.duration, Some(6.0));
+    }
+
+    #[test]
+    fn detect_audio_container_prefers_magic_and_falls_back_to_extension() {
+        assert_eq!(
+            detect_audio_container(b"OggS\x00\x00", None),
+            AudioContainer::Ogg
+        );
+        assert_eq!(
+            detect_audio_container(b"ID3\x03\x00\x00\x00\x00\x00\x00OggS", None),
+            AudioContainer::Ogg
+        );
+        assert_eq!(
+            detect_audio_container(b"ID3\x03\x00\x00\x00\x00\x00\x00\xff\xfb\x90\x00", None),
+            AudioContainer::Mp3
+        );
+        assert_eq!(
+            detect_audio_container(b"fLaC\x00\x00\x00\x00", None),
+            AudioContainer::Flac
+        );
+        assert_eq!(
+            detect_audio_container(b"RIFF\x00\x00\x00\x00WAVEfmt ", None),
+            AudioContainer::Wav
+        );
+        assert_eq!(
+            detect_audio_container(b"\x00\x00\x00\x18ftypM4A ", None),
+            AudioContainer::Mp4
+        );
+        // Extension fallback when magic is absent/unknown.
+        assert_eq!(
+            detect_audio_container(b"plain bytes", Some("mp3")),
+            AudioContainer::Mp3
+        );
+        assert_eq!(
+            detect_audio_container(b"plain bytes", Some("oga")),
+            AudioContainer::Ogg
+        );
+        assert_eq!(
+            detect_audio_container(b"plain bytes", None),
+            AudioContainer::Unknown
+        );
+    }
+
+    fn zip_entry(uncompressed_size: u32, local_offset: u32) -> ZipEntry {
+        ZipEntry {
+            compression: 0,
+            compressed_size: uncompressed_size,
+            uncompressed_size,
+            fn_len: 0,
+            extra_len: 0,
+            local_offset,
+        }
+    }
+
+    #[test]
+    fn select_audio_entry_prefers_non_preview_entries() {
+        let entries = vec![
+            (zip_entry(10_000, 0), "audio_preview.mp3".to_string()),
+            (zip_entry(5_000, 100), "chart.mp3".to_string()),
+        ];
+        let selected = select_audio_entry(&entries).expect("audio entry");
+        assert_eq!(selected.1, "chart.mp3");
+        assert_eq!(selected.0.uncompressed_size, 5_000);
+
+        // Only preview entries: fall back to the largest preview.
+        let only_preview = vec![
+            (zip_entry(100, 0), "DEMO.mp3".to_string()),
+            (zip_entry(300, 100), "preview.ogg".to_string()),
+        ];
+        let selected = select_audio_entry(&only_preview).expect("preview fallback");
+        assert_eq!(selected.1, "preview.ogg");
+
+        // No audio entries at all.
+        assert!(select_audio_entry(&[]).is_none());
+    }
+
+    #[test]
+    fn wav_probe_uses_lofty_container_dispatch() {
+        // 6s mono 16-bit 44.1kHz PCM WAV; lofty computes duration from the
+        // RIFF fmt/data chunk sizes.
+        let sample_rate = 44_100u32;
+        let data_len = sample_rate * 2 * 6;
+        let mut wav = Vec::with_capacity(44 + data_len as usize);
+        wav.extend_from_slice(b"RIFF");
+        wav.extend_from_slice(&(36 + data_len).to_le_bytes());
+        wav.extend_from_slice(b"WAVEfmt ");
+        wav.extend_from_slice(&16u32.to_le_bytes());
+        wav.extend_from_slice(&1u16.to_le_bytes()); // PCM
+        wav.extend_from_slice(&1u16.to_le_bytes()); // mono
+        wav.extend_from_slice(&sample_rate.to_le_bytes());
+        wav.extend_from_slice(&(sample_rate * 2).to_le_bytes()); // byte rate
+        wav.extend_from_slice(&2u16.to_le_bytes()); // block align
+        wav.extend_from_slice(&16u16.to_le_bytes()); // bits/sample
+        wav.extend_from_slice(b"data");
+        wav.extend_from_slice(&data_len.to_le_bytes());
+        wav.extend(std::iter::repeat_n(0u8, data_len as usize));
+        let probe = probe_audio_detailed(&wav, Some("wav"));
+        assert_eq!(probe.container, "wav");
+        assert!(
+            (probe.duration.unwrap_or_default() - 6.0).abs() < 0.05,
+            "WAV probe should be ~6s: {probe:?}"
+        );
     }
 
     #[test]

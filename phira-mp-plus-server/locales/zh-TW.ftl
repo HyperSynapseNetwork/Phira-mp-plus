@@ -102,9 +102,9 @@ chart-updated =     譜面更新: { $date }
 
 room-ban-notice = 你已被加入此房間的黑名單
 room-ban-notice-reason = 你已被加入此房間的黑名單：{ $reason }
-room-progress-notice = 遊玩進程:[{ $bar }]{ $percent }%    還剩{ $remaining }分鐘
-room-progress-pending = 譜面時長解析中，稍後更新進度
-room-progress-unavailable = 譜面時長解析失敗
+room-progress-notice = [進度] 遊玩進程:[{ $bar }]{ $percent }%    還剩{ $remaining }分鐘
+room-progress-pending = [進度] 譜面時長解析中，稍後更新進度
+room-progress-unavailable = [進度] 譜面時長解析失敗，進度暫不可用（仍可正常遊玩）
 
 
 # ── Phira 重試通知 ──
