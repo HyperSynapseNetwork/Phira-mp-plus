@@ -3,7 +3,7 @@
 //! This module drives the **real** `RoomCommandHandler::execute_with_actor`
 //! (and the same `force_start_playing` path used by the ready countdown)
 //! against an in-memory `RoomLifecycle`. It exists so behavior tests can cover
-//! the user-visible P0 state transitions without booting PostgreSQL, the WAL,
+//! the user-visible P0 state transitions without booting PostgreSQL,
 //! the plugin host, or network sessions.
 //!
 //! Production code does not use this module; it is `#[doc(hidden)]` and only

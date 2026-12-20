@@ -94,7 +94,7 @@ fn default_overview_shows_primary_commands() {
 fn default_overview_shows_all_commands() {
     let registry = runtime_registry();
     let overview = registry.format_overview();
-    for cmd_name in &["runtime", "wal inspect", "ban", "benchmark run"] {
+    for cmd_name in &["runtime", "ban", "benchmark run"] {
         assert!(
             overview.contains(cmd_name),
             "command '{cmd_name}' should appear in default overview"
@@ -305,6 +305,9 @@ fn deprecated_commands_removed_from_registry() {
         "player-count",
         "playtime",
         "round-last",
+        "wal inspect",
+        "dead-letter list",
+        "dead-letter replay",
     ] {
         assert!(
             registry.get(name).is_none(),

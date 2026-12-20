@@ -43,58 +43,22 @@ pub struct PersistenceStats {
     pub capacity: usize,
     pub queued: u64,
     pub processed: u64,
+    /// Events that did not reach a successful PostgreSQL write: admission
+    /// rejections, best-effort queue overflow, and failed writes.
     pub dropped: u64,
     pub pending: u64,
     pub pending_ratio_percent: u8,
     pub queue_health: String,
     pub backpressure_advice: String,
-    pub production_persist_requests: u64,
-    pub production_persist_skipped: u64,
-    pub production_telemetry_staged: u64,
-    pub production_telemetry_stage_failed: u64,
-    /// Events preserved in the local JSONL dead-letter journal after the
-    /// configured database retry budget was exhausted.
-    pub dead_letter_path: Option<String>,
-    pub dead_letter_written: u64,
-    /// Dead-letter writes that also failed. A non-zero value is a durability
-    /// incident and should mark the service degraded operationally.
-    pub dead_letter_failed: u64,
+    /// Authoritative events whose PostgreSQL transaction failed after the
+    /// bounded retry budget (the producer received an error).
+    #[serde(default)]
+    pub authoritative_persist_failures: u64,
     pub db_dispatch: BTreeMap<String, PersistenceLatencyStats>,
     pub db_dispatch_failures: BTreeMap<String, u64>,
-    pub benchmark_report_persist_requests: u64,
-    pub benchmark_report_persist_skipped: u64,
     pub by_kind: BTreeMap<String, u64>,
     pub recent: Vec<PersistenceTraceEntry>,
     pub last_error: Option<String>,
-
-    // ── WAL-specific metrics ────────────────────────────────────────────
-    #[serde(default)]
-    pub wal_received: u64,
-    #[serde(default)]
-    pub wal_committed: u64,
-    /// Events admitted to WAL only (queue full). Recovered by periodic scanner.
-    #[serde(default)]
-    pub wal_only: u64,
-    /// Events recovered from WAL by the periodic recovery scanner (queue was
-    /// full at original admit time, later re-enqueued).
-    #[serde(default)]
-    pub wal_recovered: u64,
-    #[serde(default)]
-    pub wal_compactions: u64,
-    /// Total bytes processed during WAL compactions.
-    #[serde(default)]
-    pub wal_bytes: u64,
-
-    // ── Control-message metrics ─────────────────────────────────────────
-    /// Times a deferred Flush/Shutdown fence was re-checked without completing.
-    #[serde(default)]
-    pub control_deferred: u64,
-    /// Times a deferred control expired its deadline.
-    #[serde(default)]
-    pub control_deadline_exceeded: u64,
-    /// Times a deferred control failed due to a WAL read/corruption error.
-    #[serde(default)]
-    pub control_wal_error: u64,
 }
 
 impl PersistenceStats {
@@ -116,59 +80,6 @@ impl PersistenceStats {
             }
         };
     }
-
-    // ── WAL helpers ────────────────────────────────────────────────────
-
-    pub fn record_wal_received(&mut self) {
-        self.wal_received += 1;
-    }
-
-    pub fn record_wal_committed(&mut self) {
-        self.wal_committed += 1;
-    }
-
-    pub fn record_wal_compaction(&mut self, bytes: u64) {
-        self.wal_compactions += 1;
-        self.wal_bytes += bytes;
-    }
-}
-
-pub async fn record_production_persist_request(stats: &Arc<RwLock<PersistenceStats>>) {
-    stats.write().await.production_persist_requests += 1;
-}
-
-pub async fn record_production_persist_skipped(stats: &Arc<RwLock<PersistenceStats>>) {
-    stats.write().await.production_persist_skipped += 1;
-}
-
-pub async fn record_benchmark_report_persist_request(stats: &Arc<RwLock<PersistenceStats>>) {
-    stats.write().await.benchmark_report_persist_requests += 1;
-}
-
-pub async fn record_benchmark_report_persist_skipped(stats: &Arc<RwLock<PersistenceStats>>) {
-    stats.write().await.benchmark_report_persist_skipped += 1;
-}
-
-pub async fn record_dead_letter_written(
-    stats: &Arc<RwLock<PersistenceStats>>,
-    kind: String,
-    summary: String,
-) {
-    let mut stats = stats.write().await;
-    stats.dead_letter_written += 1;
-    push_trace(&mut stats, "dead_letter", kind, summary);
-}
-
-pub async fn record_dead_letter_failed(
-    stats: &Arc<RwLock<PersistenceStats>>,
-    kind: String,
-    summary: String,
-    error: String,
-) {
-    let mut stats = stats.write().await;
-    stats.dead_letter_failed += 1;
-    stats.last_error = Some(error);
-    push_trace(&mut stats, "dead_letter_failed", kind, summary);
 }
 
 pub async fn record_db_dispatch_success(
@@ -220,6 +131,8 @@ pub async fn record_processed(
     push_trace(&mut stats, "processed", kind, summary);
 }
 
+/// Record an event dropped before it reached the persistence queue (worker
+/// closed, best-effort queue overflow, or no worker acknowledgement).
 pub async fn record_dropped(
     stats: &Arc<RwLock<PersistenceStats>>,
     kind: String,
@@ -232,48 +145,33 @@ pub async fn record_dropped(
     push_trace(&mut stats, "dropped", kind, summary);
 }
 
-// ── Async WAL recording helpers ──────────────────────────────────────
-
-pub async fn record_wal_received(stats: &Arc<RwLock<PersistenceStats>>) {
-    stats.write().await.wal_received += 1;
-}
-
-pub async fn record_wal_committed(stats: &Arc<RwLock<PersistenceStats>>) {
-    stats.write().await.wal_committed += 1;
-}
-
-pub async fn record_wal_only(stats: &Arc<RwLock<PersistenceStats>>, kind: String, summary: String) {
-    let mut s = stats.write().await;
-    s.wal_only += 1;
-    push_trace(&mut s, "wal_only", kind, summary);
-}
-
-pub async fn record_wal_recovered(
+/// Record an authoritative write that failed after its retry budget. The
+/// producer receives an error and readiness degrades until a later
+/// authoritative commit succeeds.
+pub async fn record_authoritative_failure(
     stats: &Arc<RwLock<PersistenceStats>>,
     kind: String,
     summary: String,
+    error: String,
 ) {
-    let mut s = stats.write().await;
-    s.wal_recovered += 1;
-    push_trace(&mut s, "wal_recovered", kind, summary);
+    let mut stats = stats.write().await;
+    stats.authoritative_persist_failures += 1;
+    stats.dropped += 1;
+    stats.last_error = Some(error);
+    push_trace(&mut stats, "write_failed", kind, summary);
 }
 
-pub async fn record_wal_compaction(stats: &Arc<RwLock<PersistenceStats>>, bytes: u64) {
-    let mut s = stats.write().await;
-    s.wal_compactions += 1;
-    s.wal_bytes += bytes;
-}
-
-pub async fn record_control_deferred(stats: &Arc<RwLock<PersistenceStats>>) {
-    stats.write().await.control_deferred += 1;
-}
-
-pub async fn record_control_deadline_exceeded(stats: &Arc<RwLock<PersistenceStats>>) {
-    stats.write().await.control_deadline_exceeded += 1;
-}
-
-pub async fn record_control_wal_error(stats: &Arc<RwLock<PersistenceStats>>) {
-    stats.write().await.control_wal_error += 1;
+/// Record a best-effort write that failed and was dropped.
+pub async fn record_best_effort_failure(
+    stats: &Arc<RwLock<PersistenceStats>>,
+    kind: String,
+    summary: String,
+    error: String,
+) {
+    let mut stats = stats.write().await;
+    stats.dropped += 1;
+    stats.last_error = Some(error);
+    push_trace(&mut stats, "write_failed", kind, summary);
 }
 
 fn push_trace(

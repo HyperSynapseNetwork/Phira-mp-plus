@@ -26,7 +26,7 @@ pub enum ShutdownOrder {
     Rooms = 2,
     /// WASM plugin runtime. Stopped fourth.
     Plugins = 3,
-    /// Persistence worker + WAL. Stopped fifth.
+    /// PostgreSQL persistence writer. Stopped fifth.
     Persistence = 4,
     /// Telemetry batcher. Stopped last.
     Telemetry = 5,
@@ -681,7 +681,7 @@ where
 }
 
 /// Report a critical subsystem failure that did not terminate its task, such
-/// as loss of both the database write and the local dead-letter journal.
+/// as a persistence authority failure that blocks durable progress.
 pub async fn report_critical_failure(task: impl Into<String>, outcome: impl Into<String>) {
     init();
     let Some(tx) = current_sender() else {

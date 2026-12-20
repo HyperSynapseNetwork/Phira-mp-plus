@@ -311,8 +311,8 @@ async fn broadcast_state_change(
 ///
 /// The returned PlayRound is the authoritative in-memory record of the round
 /// that just completed — the settlement ranking must render THIS round's
-/// results, not a re-read of `play_history.last()`, so a slow/failed WAL
-/// admission can never make the ranking fall back to an earlier round.
+/// results, not a re-read of `play_history.last()`, so a slow/failed
+/// PostgreSQL commit can never make the ranking fall back to an earlier round.
 async fn save_round_history(
     lc: &dyn RoomLifecycle,
     lifecycle: &mut InternalRoomState,
@@ -350,9 +350,9 @@ async fn save_round_history(
 
     let mut play_results = Vec::new();
     for (uid, rec) in &results {
-        // A non-finite f32 serializes as JSON null and permanently poisons the
-        // WAL on replay. Sanitize before persistence even though the wire
-        // decoder already rejects NaN/Inf.
+        // A non-finite f32 serializes as JSON null and corrupts the stored
+        // payload. Sanitize before persistence even though the wire decoder
+        // already rejects NaN/Inf.
         if !rec.accuracy.is_finite() || !rec.std.is_finite() || !rec.std_score.is_finite() {
             warn!(
                 user = *uid,
@@ -411,12 +411,13 @@ async fn save_round_history(
         }
     }
 
-    // --- Persist round results via PersistenceWorker (WAL-backed) ---
-    // Route through PersistenceWorker instead of direct SQL to ensure
-    // write-ahead logging, retry, and dead-letter durability.
+    // --- Persist round results through the persistence worker ---
+    // The worker commits all results and the round close in one PostgreSQL
+    // transaction and only returns success after the commit. The caller
+    // therefore learns whether the round was durably persisted.
     //
     // All results are batched into a single RoundCompleted event so that
-    // partial admission is impossible — either the whole round persists
+    // partial commits are impossible — either the whole round persists
     // or none of it does.
     let finished_at = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -435,14 +436,14 @@ async fn save_round_history(
         warn!(
             room = %room_ref.id,
             round_id = %round_id,
-            "failed to enqueue RoundCompleted to persistence worker"
+            "failed to commit RoundCompleted to PostgreSQL"
         );
     }
 
     let persistence_status = if any_failed {
-        crate::room::PersistenceStatus::PendingAdmission
+        crate::room::PersistenceStatus::Failed
     } else {
-        crate::room::PersistenceStatus::WalAdmitted
+        crate::room::PersistenceStatus::DatabaseCommitted
     };
 
     let round = crate::room::PlayRound {
@@ -454,16 +455,16 @@ async fn save_round_history(
     };
 
     // In-memory play_history is the settlement/display cache and must always
-    // reflect the round that just completed. The durable store is the WAL/DB
-    // (via the RoundCompleted event above) — a failed admission must NOT leave
+    // reflect the round that just completed. The durable store is PostgreSQL
+    // (via the RoundCompleted commit above) — a failed commit must NOT leave
     // the settlement ranking pointing at an earlier round. PersistenceStatus
-    // still records the admission outcome so callers can observe durability.
+    // still records the commit outcome so callers can observe durability.
     room_ref.play_history.push(round.clone()).await;
     if any_failed {
         warn!(
             room = %room_ref.id,
             round_id = %round_id,
-            "round not durably persisted (PendingAdmission); kept in-memory for settlement"
+            "round not durably persisted (Failed); kept in-memory for settlement"
         );
     }
     Some(round)

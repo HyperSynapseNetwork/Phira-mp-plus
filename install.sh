@@ -181,7 +181,7 @@ usage() {
 路径与身份:
   --prefix DIR            二进制与 VERSION 标记（默认 /opt/pmpd；--user 时 ~/.local）。
   --etc-dir DIR           server_config.yml（默认 /etc/pmpd；--user 时 ~/.config/pmpd）。
-  --data-dir DIR          data/WAL（默认 /var/lib/pmpd；--user 时 ~/.local/share/pmpd）。
+  --data-dir DIR          data（扩展数据等；默认 /var/lib/pmpd；--user 时 ~/.local/share/pmpd）。
   --log-dir DIR           日志目录（默认 /var/log/pmpd；--user 时 ~/.local/state/pmpd/log）。
   --backup-dir DIR        升级快照（默认 /var/lib/pmpd-backups；--user 时 ~/.local/state/pmpd/backups）。
   --user                  用户级安装：无需 root、不创建 systemd、不自动安装依赖/PostgreSQL；
@@ -1425,11 +1425,11 @@ cmd_upgrade() {
   cp "${BIN_DIR}/VERSION" "${BIN_DIR}/VERSION.bak" 2>/dev/null || true
   cp "${BIN_DIR}/VERSION" "$snapshot/VERSION" 2>/dev/null || true
   cp "${ETC_DIR}/server_config.yml" "$snapshot/server_config.yml" 2>/dev/null || true
-  # Record the local WAL/DLQ layout so an operator can compare formats before
+  # Record the local data layout so an operator can compare files before
   # restoring an older binary.
   if command -v find >/dev/null 2>&1; then
-    find "$DATA_DIR" -maxdepth 3 -type f \( -name '*wal*' -o -name '*dlq*' -o -name '*.jsonl' \) \
-      -printf '%p %s\n' 2>/dev/null | sort >"$snapshot/wal_dlq_manifest" || true
+    find "$DATA_DIR" -maxdepth 3 -type f -printf '%p %s\n' 2>/dev/null \
+      | sort >"$snapshot/data_manifest" || true
   fi
   printf '%s\n' "$schema_before" >"$snapshot/db_schema_version"
   say "backup written to $snapshot (db schema ${schema_before})"
@@ -1716,7 +1716,7 @@ self_test() {
   [ -x "$prefix/pmp.bak" ] || fail 1 "upgrade did not keep the client .bak"
   latest_snapshot=$(ls -1d "$backups"/* 2>/dev/null | sort | tail -n 1)
   [ -r "$latest_snapshot/db_schema_version" ] || fail 1 "upgrade did not record schema"
-  [ -f "$latest_snapshot/wal_dlq_manifest" ] || fail 1 "upgrade did not record WAL/DLQ layout"
+  [ -f "$latest_snapshot/data_manifest" ] || fail 1 "upgrade did not record data layout"
   [ "$(cat "$prefix/VERSION")" = "1.1.0" ] || fail 1 "upgrade version marker"
 
   run_installer rollback >/dev/null

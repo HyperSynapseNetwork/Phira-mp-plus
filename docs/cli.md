@@ -20,6 +20,7 @@ pmpd [OPTIONS]
       --work-dir <DIR>       相对 data/plugins/log 路径的工作目录（在加载配置前切换；适
                               用于 Windows 服务等无 WorkingDirectory 的托管方式）
       --service              Windows only：由 Windows Service Control Manager 启动（服务模式）
+      --ignore-legacy-wal    忽略旧版本遗留的未清空 WAL/dead-letter 文件并继续启动（文件不重放、不删除）
   -h, --help                 显示帮助信息
   -V, --version              显示版本号
 ```
@@ -739,7 +740,7 @@ help groups
 
 运行基准测试（**进程内沙箱压测版**）。在独立的内存 `PlusServerState` 中调用
 服务器内部 API 生成负载：不跑 phira 线协议、不拉起独立子进程、不访问生产
-PostgreSQL/WAL。虚拟会话使用负数 id，房间使用 `__pmp_bench_` 前缀；沙箱拥有
+PostgreSQL 数据库。虚拟会话使用负数 id，房间使用 `__pmp_bench_` 前缀；沙箱拥有
 独立的 users/rooms 映射、房间 mailbox、配额、round store、EventBus/SSE、
 空插件管理器与 no-op 持久化，压测期间不修改生产用户/房间、不向生产插件派发
 事件，也不会消耗生产房间/会话配额。结束（完成/超时/服务端停机）后沙箱清空。
@@ -875,34 +876,6 @@ CLI 与 OpenUDS `server.config_reload` 共用同一实现；配置读取、解�
 /connections off
 /check-config
 ```
-
----
-
-### `wal inspect`
-
-查看 WAL 状态统计。
-
-**输出:** WAL 文件路径、文件大小
-
----
-
-### `dead-letter list [limit]`
-
-列出 dead-letter 记录摘要。
-
-| 参数 | 类型 | 说明 |
-|------|------|------|
-| `limit` | `int` (可选) | 显示最近 N 条（默认 10） |
-
-**输出:** dead-letter 总记录数与最近条目摘要
-
----
-
-### `dead-letter replay`
-
-重放 dead-letter 事件到持久化队列。
-
-**输出:** 已提交重放的事件数
 
 ---
 

@@ -5,7 +5,7 @@
 //! backup code from the server hot path.
 //!
 //! Usage:
-//!   pmp-admin backup create [OUTPUT_DIR] [--config PATH] [--data-dir DIR] [--plugins-dir DIR] [--allow-empty]
+//!   pmp-admin backup create [OUTPUT_DIR] [--config PATH] [--data-dir DIR] [--plugins-dir DIR]
 //!   pmp-admin backup verify <BACKUP_DIR>
 //!   pmp-admin backup restore <BACKUP_DIR> [--dry-run] [--yes] [--overwrite] [--allow-running] [--config PATH] [--data-dir DIR] [--plugins-dir DIR]
 //!   pmp-admin restore <BACKUP_DIR> ...   (alias of `backup restore`)
@@ -34,27 +34,27 @@ const SERVICE_NAME_ENV_VAR: &str = "PMP_SERVICE_NAME";
 
 const USAGE: &str = "\
 Usage:
-  pmp-admin backup create [OUTPUT_DIR] [--config PATH] [--data-dir DIR] [--plugins-dir DIR] [--allow-empty]
+  pmp-admin backup create [OUTPUT_DIR] [--config PATH] [--data-dir DIR] [--plugins-dir DIR]
   pmp-admin backup verify <BACKUP_DIR>
   pmp-admin backup restore <BACKUP_DIR> [--dry-run] [--yes] [--overwrite] [--allow-running] [--config PATH] [--data-dir DIR] [--plugins-dir DIR]
   pmp-admin restore <BACKUP_DIR> ...   (alias of `backup restore`)
 
 Backup:
-  create copies the config, WAL, dead-letter journal, extension data, plugins
-  and a PostgreSQL logical dump into a timestamped directory and writes a
-  SHA-256 manifest. Required artifacts must exist or the backup fails. A fresh
-  installation (data directory missing or empty) may record WAL/DLQ/extensions/
-  plugins as absent; an existing data directory missing WAL or DLQ fails unless
-  --allow-empty is passed.
+  create copies the config, extension data, plugins and a PostgreSQL logical
+  dump into a timestamped directory and writes a SHA-256 manifest. Required
+  artifacts must exist or the backup fails. The built-in default extensions
+  file and plugins directory may be absent on a fresh installation and are
+  then recorded as absent. PostgreSQL holds all durable server state; there is
+  no local WAL/dead-letter journal to back up.
 
   verify checks every manifest entry, ensures no file is left unlisted, and
   requires a non-empty postgres.dump.
 
   restore verifies the manifest/SHA-256 checksums, runs
   `pg_restore --clean --if-exists` against the database, then restores config,
-  WAL, DLQ, extensions and plugins. A real restore requires --yes. Existing
-  target files are refused unless --overwrite is passed; stop the server first
-  (see --allow-running). Create a safety backup with `backup create` first.
+  extensions and plugins. A real restore requires --yes. Existing target files
+  are refused unless --overwrite is passed; stop the server first (see
+  --allow-running). Create a safety backup with `backup create` first.
 
 Config discovery (create/restore):
   --config PATH, then $PMP_CONFIG, then ./server_config.yml, then
@@ -62,10 +62,8 @@ Config discovery (create/restore):
 
 Options:
   --config PATH       server_config.yml to back up / restore target
-  --data-dir DIR      directory containing WAL/DLQ/extensions (default: data)
+  --data-dir DIR      directory containing extensions data (default: data)
   --plugins-dir DIR   plugins directory (default: plugins)
-  --allow-empty       backup create: record missing WAL/DLQ as absent even when
-                      the data directory is not empty
   --dry-run           restore: print the plan without writing
   --yes, -y           restore: confirm a real restore
   --overwrite         restore: replace existing target files
@@ -105,7 +103,6 @@ struct Options {
     dry_run: bool,
     yes: bool,
     overwrite: bool,
-    allow_empty: bool,
     allow_running: bool,
     positionals: Vec<String>,
 }
@@ -137,10 +134,6 @@ fn parse_options(args: &[String]) -> Result<Options, String> {
             }
             "--overwrite" => {
                 options.overwrite = true;
-                index += 1;
-            }
-            "--allow-empty" => {
-                options.allow_empty = true;
                 index += 1;
             }
             "--allow-running" => {
@@ -213,18 +206,15 @@ fn backup_create(args: &[String]) -> Result<(), String> {
         }
     }
 
-    let (wal, dead_letter, extensions) = data_artifact_paths(&options, &config);
+    let extensions = extensions_artifact(&options, &config);
     let plugins = plugins_artifact(&options, &config);
 
     let report = backup::create_backup(&backup::BackupOptions {
         config_path,
-        wal,
-        dead_letter,
         extensions,
         plugins,
         output_dir: PathBuf::from(output_dir),
         database_url,
-        allow_empty: options.allow_empty,
     })?;
 
     println!("Backup created: {}", report.backup_dir.display());
@@ -244,7 +234,6 @@ fn backup_verify(args: &[String]) -> Result<(), String> {
         || options.dry_run
         || options.yes
         || options.overwrite
-        || options.allow_empty
         || options.allow_running
     {
         return Err(format!(
@@ -264,9 +253,6 @@ fn backup_verify(args: &[String]) -> Result<(), String> {
 
 fn run_restore(args: &[String]) -> Result<(), String> {
     let options = parse_options(args)?;
-    if options.allow_empty {
-        return Err("--allow-empty only applies to backup create".to_string());
-    }
     let [path] = options.positionals.as_slice() else {
         return Err(format!(
             "usage: pmp-admin backup restore <BACKUP_DIR> [--dry-run] [--yes] [--overwrite] \
@@ -548,34 +534,18 @@ fn systemd_service_state() -> Option<String> {
     }
 }
 
-fn data_artifact_paths(
-    options: &Options,
-    config: &backup::ConfigPaths,
-) -> (
-    backup::ArtifactPath,
-    backup::ArtifactPath,
-    backup::ArtifactPath,
-) {
+fn extensions_artifact(options: &Options, config: &backup::ConfigPaths) -> backup::ArtifactPath {
     if let Some(data_dir) = &options.data_dir {
         // The selected data directory must exist (catch a typo), but its
         // standard files may legitimately be absent on a fresh installation.
         let data_dir = PathBuf::from(data_dir);
-        return (
-            backup::ArtifactPath::default_layout(data_dir.join(backup::WAL_FILE_NAME)),
-            backup::ArtifactPath::default_layout(data_dir.join(backup::DEAD_LETTER_FILE_NAME)),
-            backup::ArtifactPath::default_layout(data_dir.join(backup::EXTENSIONS_FILE_NAME)),
+        return backup::ArtifactPath::default_layout(
+            data_dir.join(backup::EXTENSIONS_FILE_NAME),
         );
     }
-    (
-        config_artifact(config.wal_path.as_deref(), backup::DEFAULT_WAL_PATH),
-        config_artifact(
-            config.dead_letter_path.as_deref(),
-            backup::DEFAULT_DEAD_LETTER_PATH,
-        ),
-        config_artifact(
-            config.extensions_path.as_deref(),
-            backup::DEFAULT_EXTENSIONS_PATH,
-        ),
+    config_artifact(
+        config.extensions_path.as_deref(),
+        backup::DEFAULT_EXTENSIONS_PATH,
     )
 }
 

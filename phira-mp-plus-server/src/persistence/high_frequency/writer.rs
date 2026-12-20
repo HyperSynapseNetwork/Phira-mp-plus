@@ -47,7 +47,7 @@ struct OverflowItem {
 
 // ── HighFrequencyWriter ──────────────────────────────────────────────────────
 
-/// High-frequency telemetry writer that bypasses WAL.
+/// High-frequency telemetry writer for Touch/Judge user data.
 ///
 /// Items are enqueued via [`enqueue`](Self::enqueue), batched in memory, and
 /// periodically flushed directly to PostgreSQL.  Flush is triggered either by
@@ -57,9 +57,9 @@ struct OverflowItem {
 ///
 /// Database write failures are retried up to `max_retries` times with
 /// exponential back-off (50 ms, 250 ms).  If all retries are exhausted the
-/// batch is **dropped** and the `dropped` counter is incremented.  This is an
-/// intentional trade-off: HF data is high-volume, low-value-per-row, and
-/// dropping avoids blocking the caller indefinitely.
+/// batch is **dropped** and the `dropped` counter is incremented.  This bounds
+/// write latency for the high-volume gameplay channel while keeping drops and
+/// failures observable.
 ///
 /// # Shutdown
 ///

@@ -1,11 +1,12 @@
-//! High-frequency (HF) telemetry writer — bypasses WAL for Touch/Judge data.
+//! High-frequency (HF) telemetry writer for Touch/Judge user data.
 //!
-//! Touch/Judge data is high-volume and does not need the crash-recovery
-//! guarantees that the WAL provides for critical events. This writer:
+//! Touch/Judge batches are important gameplay data written in high volume to
+//! PostgreSQL (`mp_round_player_data` and `mp_runtime_telemetry_*`). This
+//! writer:
 //!
 //! 1. Receives HF items via a bounded channel (backpressure on overflow)
 //! 2. Batches by configurable size and flush interval
-//! 3. Writes directly to PostgreSQL (bypassing WAL entirely)
+//! 3. Writes batches directly to PostgreSQL (COPY/transaction)
 //! 4. Retries on failure up to max_retries, then drops batch
 //! 5. Tracks atomic counters for observability
 //!

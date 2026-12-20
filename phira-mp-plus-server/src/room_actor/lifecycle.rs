@@ -10,7 +10,7 @@
 //! runtime services the state machine needs (persistence admission, playtime
 //! accounting, plugin response-after dispatch) are narrow methods, so tests
 //! can drive the real `RoomCommandHandler` with an in-memory lifecycle instead
-//! of booting PostgreSQL, the WAL, and the plugin host.
+//! of booting PostgreSQL and the plugin host.
 //!
 //! ## Usage
 //!
@@ -148,8 +148,8 @@ pub trait RoomLifecycle: Send + Sync {
     /// Dispatch a plugin event after the actor reply (response-after).
     fn dispatch_plugin_event_after(&self, task_name: String, event: PluginEvent);
 
-    /// Enqueue a completed round for durable persistence. Returns `true` when
-    /// the event was admitted (WAL or test sink).
+    /// Commit a completed round to PostgreSQL. Returns `true` only after the
+    /// round transaction committed (or the test sink accepted it).
     async fn enqueue_round_completed(&self, event: PersistenceEvent) -> bool;
 
     /// Return the origin binding generation + currently bound session id for

@@ -92,17 +92,9 @@ pub(crate) fn parse_room_endpoint_value(value: &str) -> Result<Option<String>, S
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RuntimeConfig {
-    /// Bounded queue size for Runtime PersistenceWorker.
+    /// Bounded queue size for the ordered PostgreSQL persistence writer.
     #[serde(default = "default_runtime_persistence_queue_capacity")]
     pub persistence_queue_capacity: usize,
-    /// Local JSONL journal for events that still fail after the database retry
-    /// budget. Set to `null` only when an external supervisor captures the same
-    /// failed payloads; otherwise disabling it reintroduces silent loss.
-    #[serde(default = "default_persistence_dead_letter_path")]
-    pub persistence_dead_letter_path: Option<String>,
-    /// Enqueue-before write-ahead log used for crash recovery and startup replay.
-    #[serde(default = "default_persistence_wal_path")]
-    pub persistence_wal_path: String,
     /// Unified Phira HTTP retry/timeout/circuit-breaker policy.
     #[serde(default)]
     pub phira_http: PhiraHttpPolicyConfig,
@@ -114,28 +106,15 @@ pub struct RuntimeConfig {
     /// restoration failures are logged but do not block startup.
     #[serde(default)]
     pub persistent_rooms_required: bool,
-    /// Maximum time to wait for the persistence WAL to replay + drain during
-    /// startup recovery.  Must comfortably exceed the persistence pipeline's
-    /// own retry budget so a transient DB fault can self-heal instead of
-    /// failing startup.
-    #[serde(default = "default_startup_recovery_timeout_secs")]
-    pub startup_recovery_timeout_secs: u64,
-}
-
-fn default_startup_recovery_timeout_secs() -> u64 {
-    30
 }
 
 impl Default for RuntimeConfig {
     fn default() -> Self {
         Self {
             persistence_queue_capacity: default_runtime_persistence_queue_capacity(),
-            persistence_dead_letter_path: default_persistence_dead_letter_path(),
-            persistence_wal_path: default_persistence_wal_path(),
             phira_http: PhiraHttpPolicyConfig::default(),
             high_frequency: HighFrequencyConfig::default(),
             persistent_rooms_required: false,
-            startup_recovery_timeout_secs: default_startup_recovery_timeout_secs(),
         }
     }
 }
@@ -234,13 +213,13 @@ pub struct CompatibilityConfig {
     /// 权威提交后保留的响应/发送/flush 预算（毫秒）。总
     /// `session_command_deadline_ms` 拆分为 commit budget（= 总预算 - 本值）
     /// 与 response budget（= 本值）。authoritative 提交（RoomActor 提交 /
-    /// user.room 变更 / WAL 写入 / 官方广播）必须在 commit deadline 前完成，
+    /// user.room 变更 / 官方广播）必须在 commit deadline 前完成，
     /// 留下至少本值的时间用于最小响应时延与响应 flush——避免「服务端已提交、
     /// 客户端已超时」。默认 1000ms，范围 200..=2500ms，
     /// 且必须严格小于 `session_command_deadline_ms`。
     #[serde(default = "default_commit_response_reserve_ms")]
     pub commit_response_reserve_ms: u64,
-    /// 总认证绝对预算（毫秒）。认证流程（Phira API + 重试 + 退避 + WAL admission +
+    /// 总认证绝对预算（毫秒）。认证流程（Phira API + 重试 + 退避 +
     /// 最低响应时延 + 响应 flush）共用该预算，必须早于官方客户端约 7 秒 deadline。
     /// 默认 5000ms，范围 1000..=6500ms。
     #[serde(default = "default_auth_deadline_ms")]
@@ -422,6 +401,10 @@ pub struct PlusConfig {
     /// Source YAML path used by `config reload`.
     #[serde(skip, default = "default_config_path")]
     pub config_path: String,
+    /// Start even when undrained legacy WAL/dead-letter files from a
+    /// pre-PostgreSQL-authority release are present (`--ignore-legacy-wal`).
+    #[serde(skip)]
+    pub ignore_legacy_wal: bool,
     #[serde(default = "default_true")]
     pub cli_enabled: bool,
     #[serde(default)]
@@ -564,6 +547,7 @@ impl Default for PlusConfig {
             plugins_dir: "plugins".to_string(),
             extensions_file: Some("data/extensions.json".to_string()),
             config_path: default_config_path(),
+            ignore_legacy_wal: false,
             cli_enabled: true,
             max_rooms: None,
             max_users_per_room: None,
@@ -807,32 +791,6 @@ impl PlusConfig {
             return Err(AppError::ConfigValidation(
                 "runtime.persistence_queue_capacity 必须在 16..=1000000 范围内".into(),
             ));
-        }
-        if runtime
-            .persistence_dead_letter_path
-            .as_deref()
-            .is_some_and(|path| path.trim().is_empty())
-        {
-            return Err(AppError::ConfigValidation(
-                "runtime.persistence_dead_letter_path 不能是空字符串；使用 null 可显式禁用".into(),
-            ));
-        }
-        if runtime.persistence_wal_path.trim().is_empty() {
-            return Err(AppError::ConfigValidation(
-                "runtime.persistence_wal_path 不能为空".into(),
-            ));
-        }
-        // Validate WAL and dead-letter paths do not conflict.
-        if let Err(e) = crate::persistence::wal::PersistenceWal::validate_paths_not_equal(
-            runtime
-                .persistence_dead_letter_path
-                .as_deref()
-                .map(std::path::Path::new),
-            std::path::Path::new(&runtime.persistence_wal_path),
-        ) {
-            return Err(AppError::ConfigValidation(format!(
-                "runtime WAL/dead-letter 路径冲突: {e}"
-            )));
         }
         if self.database_url.trim().is_empty() {
             return Err(AppError::ConfigValidation(
@@ -1225,12 +1183,6 @@ fn default_trusted_forwarded_http_port() -> u16 {
 fn default_runtime_persistence_queue_capacity() -> usize {
     2048
 }
-fn default_persistence_dead_letter_path() -> Option<String> {
-    Some("data/persistence-dead-letter.jsonl".to_string())
-}
-fn default_persistence_wal_path() -> String {
-    "data/persistence-worker.wal.jsonl".to_string()
-}
 fn default_max_sessions() -> usize {
     4096
 }
@@ -1556,23 +1508,21 @@ mod tests {
     }
 
     #[test]
-    fn default_runtime_enables_dead_letter_journal() {
+    fn ignore_legacy_wal_defaults_off_and_is_cli_only() {
         let config = PlusConfig::default();
+        assert!(!config.ignore_legacy_wal);
+
+        // Old configs may still carry removed WAL/DLQ keys; unknown fields are
+        // ignored and the CLI-only flag cannot be enabled from YAML.
+        let parsed: PlusConfig = serde_yaml::from_str(
+            "port: 23456\nignore_legacy_wal: true\nruntime:\n  persistence_wal_path: data/old.wal\n  persistence_dead_letter_path: data/old.dlq\n  startup_recovery_timeout_secs: 5\n",
+        )
+        .unwrap();
+        assert!(!parsed.ignore_legacy_wal);
         assert_eq!(
-            config.runtime.persistence_dead_letter_path.as_deref(),
-            Some("data/persistence-dead-letter.jsonl")
+            parsed.runtime.persistence_queue_capacity,
+            default_runtime_persistence_queue_capacity()
         );
-    }
-
-    #[test]
-    fn rejects_empty_dead_letter_path_but_allows_explicit_disable() {
-        let mut config = PlusConfig::default();
-        config.database_url = "postgres://localhost:5432/pmp_test".to_string();
-        config.runtime.persistence_dead_letter_path = Some("   ".to_string());
-        assert!(config.validate().is_err());
-
-        config.runtime.persistence_dead_letter_path = None;
-        assert!(config.validate().is_ok());
     }
 
     #[test]

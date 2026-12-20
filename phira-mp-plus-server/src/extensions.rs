@@ -440,8 +440,9 @@ impl ExtensionManager {
         result
     }
 
-    /// Enqueue a persistence event via the PersistenceWorker.
-    /// The worker handles retries, dead-letter journal, and WAL-based crash recovery.
+    /// Enqueue a best-effort persistence event via the PersistenceWorker.
+    /// The worker writes it to PostgreSQL; queue overflow or write failure drops
+    /// the event and increments the worker's dropped counter.
     async fn enqueue_event(
         &self,
         kind: &str,

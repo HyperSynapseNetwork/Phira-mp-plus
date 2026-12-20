@@ -15,10 +15,18 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use tracing::warn;
 
-/// Debounce interval (ms) for RoomSnapshot persistence enqueues.
+/// Debounce interval (ms) for RoomSnapshot persistence writes.
 /// After a state change, a debounce timer is started. If no further
-/// state change occurs within this interval, the snapshot is enqueued.
+/// state change occurs within this interval, the snapshot is written.
 const ROOM_SNAPSHOT_DEBOUNCE_MS: u64 = 500;
+
+/// Maximum attempts for the debounced snapshot write before giving up. A newer
+/// state change cancels this task and schedules a fresh snapshot, so the next
+/// command acts as the natural retry.
+const ROOM_SNAPSHOT_PERSIST_ATTEMPTS: u32 = 3;
+
+/// Backoff unit (ms) between debounced snapshot write attempts.
+const ROOM_SNAPSHOT_RETRY_MS: u64 = 500;
 
 /// 房间状态的只读快照。
 /// Actor 在每次命令执行后生成新快照，外部读路径使用快照而非直接访问 Room。
@@ -27,7 +35,7 @@ pub struct RoomSnapshot {
     pub room_id: String,
     pub room_uuid: String,
     /// Actor-authoritative event sequence at snapshot time. Persistence uses
-    /// it to reject an older snapshot replayed after a newer one.
+    /// it to reject an older snapshot write after a newer one.
     pub room_seq: u64,
     pub locked: bool,
     pub cycle: bool,
@@ -411,9 +419,11 @@ impl RoomActor {
             );
             // Debounced RoomSnapshot persistence — cancel any previous
             // debounce timer, then schedule a new one that waits 500ms before
-            // enqueuing. This ensures rapid-fire state mutations produce at
-            // most one enqueue after the last change settles, without flooding
-            // the persistence worker.
+            // writing to PostgreSQL. This ensures rapid-fire state mutations
+            // produce at most one write after the last change settles, without
+            // flooding the persistence worker. The snapshot carries the
+            // canonical state and the monotonic `room_seq`, so a failed write
+            // is retried here and a newer state change supersedes it.
             if let Some(handle) = self.snapshot_debounce_handle.take() {
                 handle.abort();
             }
@@ -424,20 +434,52 @@ impl RoomActor {
                 self.snapshot_debounce_handle = Some(tokio::spawn(async move {
                     tokio::time::sleep(std::time::Duration::from_millis(ROOM_SNAPSHOT_DEBOUNCE_MS))
                         .await;
-                    let room_id_for_msg = room_id.clone();
-                    if let Ok(payload) = serde_json::to_value(&snapshot) {
-                        if let Err(e) = persistence
-                            .enqueue(PersistenceEvent::RoomSnapshot {
-                                room_id,
-                                payload: Arc::new(payload),
-                            })
-                            .await
-                        {
+                    let payload = match serde_json::to_value(&snapshot) {
+                        Ok(payload) => Arc::new(payload),
+                        Err(error) => {
                             warn!(
-                                room = %room_id_for_msg,
-                                kind = %e.kind(),
-                                "debounced room snapshot enqueue failed"
+                                room = %room_id,
+                                %error,
+                                "failed to serialize room snapshot for persistence"
                             );
+                            return;
+                        }
+                    };
+                    for attempt in 1..=ROOM_SNAPSHOT_PERSIST_ATTEMPTS {
+                        let event = PersistenceEvent::RoomSnapshot {
+                            room_id: room_id.clone(),
+                            payload: Arc::clone(&payload),
+                        };
+                        match persistence.enqueue(event).await {
+                            Ok(()) => return,
+                            Err(error) if error.message().contains("shutting down") => {
+                                warn!(
+                                    room = %room_id,
+                                    kind = %error.kind(),
+                                    "room snapshot commit skipped during shutdown"
+                                );
+                                return;
+                            }
+                            Err(error) if attempt < ROOM_SNAPSHOT_PERSIST_ATTEMPTS => {
+                                warn!(
+                                    room = %room_id,
+                                    kind = %error.kind(),
+                                    attempt,
+                                    "debounced room snapshot commit failed; retrying"
+                                );
+                                tokio::time::sleep(std::time::Duration::from_millis(
+                                    ROOM_SNAPSHOT_RETRY_MS * u64::from(attempt),
+                                ))
+                                .await;
+                            }
+                            Err(error) => {
+                                warn!(
+                                    room = %room_id,
+                                    kind = %error.kind(),
+                                    attempt,
+                                    "debounced room snapshot commit failed; next room state change will retry"
+                                );
+                            }
                         }
                     }
                 }));

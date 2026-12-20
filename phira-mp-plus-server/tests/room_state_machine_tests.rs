@@ -4,7 +4,7 @@
 //! the ready-countdown force-start entry point) through
 //! `room_actor::test_harness::RoomHarness`. The harness supplies an in-memory
 //! `RoomLifecycle` and round store, so the P0 state transitions below are
-//! exercised without PostgreSQL, WAL, plugin host, or network sessions.
+//! exercised without PostgreSQL, plugin host, or network sessions.
 //!
 //! Selected coverage:
 //! - 0 players + monitor cannot open a round (empty `.all()` must not start).

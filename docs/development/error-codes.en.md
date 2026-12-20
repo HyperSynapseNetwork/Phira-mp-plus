@@ -55,9 +55,6 @@
 
 | Command | Description |
 |---------|-------------|
-| `wal inspect` | WAL path and size |
-| `dead-letter list [n]` | Show recent dead-letter entries |
-| `dead-letter replay` | Re-queue dead-letter events |
 | `config reload` | Hot-reload YAML config |
 
 Backups are handled by the standalone `pmp-admin` binary, not the server console:

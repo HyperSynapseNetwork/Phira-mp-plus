@@ -23,7 +23,7 @@ Crate 依赖（各 `Cargo.toml`）：
 
 | 层 | 模块与状态 owner |
 |---|---|
-| L0 | `server/config.rs`、`rate_limiter.rs`、`db.rs`（`DbManager`）、`persistence/wal/` |
+| L0 | `server/config.rs`、`rate_limiter.rs`、`db.rs`（`DbManager`）、`persistence/legacy.rs` |
 | L1 | `session*.rs`（`Session`/`User`）、`room.rs` + `room_actor/`（`RoomActorState` 由 mailbox 持有）、`persistence/`（`PersistenceWorker`、高频 writer）、`plugin.rs`、`openuds/` |
 | L2 | `server/`（`PlusServerState`/`ServerHandles`、`init`、`accept`、`rooms`、`events`、`query`、`snapshot`、`recovery`） |
 | L3 | `plugin_http/`、`cli/`、`main.rs`（`pmpd` 入口） |
@@ -33,7 +33,7 @@ Crate 依赖（各 `Cargo.toml`）：
 关键状态流：
 
 - 客户端命令 → `session*` → `RoomCommandGateway`/per-room mailbox → `RoomActor` 修改 `RoomActorState` → 刷新快照 → 广播。
-- 持久化事件 → `PersistenceWorker` → `persistence/wal/` admission fsync → PostgreSQL/DLQ → ACK。
+- 持久化事件 → `PersistenceWorker`（有界 FIFO 队列）→ PostgreSQL 单事务写入：权威事件提交成功后才向调用方 ACK；非权威事件 best-effort 写入并计数丢弃。
 - 插件调用 → `wasm_host.rs`/`wit_host/` → WIT host API；`plugin_http.rs` 处理 HTTP/SSE/WS 路由。
 
 ## 核心组件
@@ -59,11 +59,13 @@ Client → Session Actor → Room Actor Mailbox → Room State
 ### 数据持久化
 
 ```
-Event → WAL (fsync) → Queue → Database/Dead-letter → ACK WAL
-                              → TelemetryBatcher → DB batch commit
+Event → PersistenceWorker（有界 FIFO 队列）
+          ├─ 权威事件（用户/轮次/房间快照）→ PostgreSQL 单事务提交 → 提交成功后 ACK 调用方
+          ├─ 非权威事件（审计/统计/benchmark）→ PostgreSQL 尽力写入；队列满/失败丢弃并计数
+          └─ Touch/Judge 用户数据 → HighFrequencyWriter → PostgreSQL 批量 COPY/事务写入
 ```
 
-WAL 覆盖本地崩溃后的未确认事件重放；dead-letter 保留数据库重试耗尽后已序列化的失败事件。两者都不是复制或端到端不丢数据保证：未写入 WAL 的内存队列、宿主机文件系统丢失和数据库自身故障仍可能造成数据丢失。
+PostgreSQL 是唯一持久化权威，崩溃一致性由数据库事务保证。权威事件只有在 PostgreSQL 事务提交成功后才向调用方确认；提交失败会返回错误并使就绪探针降级，直到后续权威写入成功。非权威事件 best-effort 写入，队列满或写入失败时丢弃并通过指标/日志观测。旧版本遗留的本地 WAL/dead-letter 文件不会被重放：启动恢复会 fail-closed 拒绝（除非显式传 `--ignore-legacy-wal`）。Touch/Judge 数据继续批量写入 `mp_round_player_data` 与 `mp_runtime_telemetry_*`。
 
 ### 插件系统
 
@@ -79,6 +81,6 @@ PMP → wasmtime (component model)
 ## 关键不变量
 
 1. Room 状态变更必须经过 mailbox
-2. WAL ACK 仅在数据到达不可逆终态后发出
+2. 权威写入仅在 PostgreSQL 事务提交成功后 ACK；失败必须返回错误并使健康降级，不得假成功
 3. 插件调用有 fuel/timeout 上限；阻塞的宿主调用仍会占住该插件的执行槽
 4. 会话发送有界队列，慢消费者不会阻塞其他客户端

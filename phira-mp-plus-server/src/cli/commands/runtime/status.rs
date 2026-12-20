@@ -33,7 +33,7 @@ impl CliHandler {
             persistence.pending_ratio_percent
         ));
         self.out(format!(
-            "  {} telemetry path: HighFrequencyWriter (bypasses WAL)",
+            "  {} telemetry path: HighFrequencyWriter (PostgreSQL batch writer)",
             c::dim("│"),
         ));
         let phira = self.state.phira_client.stats();

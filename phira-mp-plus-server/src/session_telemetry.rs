@@ -4,8 +4,8 @@
 //! high-frequency and coordinates persistence, EventBus, plugins and monitor
 //! broadcast.
 //!
-//! Touch/Judge telemetry goes through the HighFrequencyWriter which
-//! bypasses WAL for maximum throughput.
+//! Touch/Judge user data goes through the HighFrequencyWriter, which batches
+//! and writes it directly to PostgreSQL for throughput.
 
 use crate::persistence::high_frequency::{HighFrequencyItem, HighFrequencyKind};
 use crate::plugin::PluginEvent;
@@ -16,7 +16,7 @@ use std::sync::Arc;
 use tracing::{debug, trace, warn};
 
 /// Cache a touch batch via the actor mailbox, then persist via
-/// HighFrequencyWriter (bypassing WAL for maximum throughput).
+/// HighFrequencyWriter (PostgreSQL batch write).
 async fn persist_touches(
     user: &Arc<User>,
     room: &Arc<Room>,
@@ -84,7 +84,7 @@ async fn persist_touches(
 }
 
 /// Cache a judge batch via the actor mailbox, then persist via
-/// HighFrequencyWriter (bypassing WAL for maximum throughput).
+/// HighFrequencyWriter (PostgreSQL batch write).
 async fn persist_judges(
     user: &Arc<User>,
     room: &Arc<Room>,

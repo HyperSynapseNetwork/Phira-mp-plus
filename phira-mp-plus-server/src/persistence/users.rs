@@ -234,8 +234,8 @@ impl DbManager {
     /// idempotent against retry/replay.
     ///
     /// The `server_instance_id` comes from the event itself (captured at event
-    /// creation time, not read from the global at process time) so that WAL/DLQ
-    /// replay on a new instance preserves the original session ownership.
+    /// creation time, not read from the global at process time) so that a
+    /// retried write preserves the original session ownership.
     pub async fn commit_user_authenticated(
         &self,
         event_id: &str,
@@ -258,7 +258,7 @@ impl DbManager {
         // 1. Insert visit record (idempotent guard).
         // `ON CONFLICT DO NOTHING` (no index) catches conflicts on ANY unique
         // constraint (event_id AND session_id); specifying only (event_id)
-        // would hard-error a retry reusing a session_id and loop the DLQ.
+        // would hard-error a retry reusing a session_id and fail the write.
         let is_new_visit = match sqlx::query(
             "INSERT INTO mp_user_visits (event_id, session_id, user_id, connected_at, created_at)
              VALUES ($1, $2, $3, $4, $5)
@@ -436,8 +436,7 @@ impl DbManager {
     /// On startup any `session_start` that is still set belongs to a previous
     /// server instance (planned shutdown or crash).  Only sessions whose
     /// `server_instance_id` differs from the current instance are closed —
-    /// sessions re-established by WAL replay (which carry the current instance
-    /// ID) are left active.
+    /// sessions carrying the current instance ID are left active.
     ///
     /// The elapsed time is accrued to `total_secs` (capped at
     /// `max_recovery_secs` per session) and `session_start` and

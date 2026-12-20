@@ -125,8 +125,8 @@ enum AuthenticationOutcome {
 /// User 的当前 Session；之前任何一步失败都必须撤销绑定与注册，不得留下
 /// 半认证 Session。
 ///
-/// WAL 异步后移后不再有 `DurableAccepted` 阶段——`UserAuthenticated` 持久化
-/// 在 `Active` 之后异步入队，不阻塞握手关键路径。
+/// `UserAuthenticated` 持久化在 `Active` 之后异步提交到 PostgreSQL，不阻塞
+/// 握手关键路径。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum AuthPhase {
     /// 远端认证/用户构建完成，但 Authenticate(Ok) 尚未 flush。
@@ -144,7 +144,7 @@ struct AuthResolved {
 }
 
 /// 认证成功（`AuthenticationOutcome::Accepted` 已发出）后的持久化决策状态，
-/// 供外层 WAL/flush 阶段做回滚判断。
+/// 供外层 flush/Active 阶段做回滚判断。
 struct AuthAcceptedState {
     user: Arc<User>,
     /// 本次认证新建并插入 `server.users` 的用户（回滚时需用 `Arc::ptr_eq`
@@ -170,8 +170,8 @@ struct AuthAcceptedState {
 /// 认证回滚判定（纯逻辑，供单测）。成功路径为
 /// Authenticating --flush 成功--> ResponseFlushed --gate 成功--> Active。
 /// 在 `phase` 处若下一步失败则必须回滚；只有 `ResponseFlushed` 之后才允许
-/// 不再回滚（Authenticate(Ok) 已到达客户端）。WAL 异步后移后不再依赖
-/// WAL admission 结果（`UserAuthenticated` 在 Active 之后才入队）。
+/// 不再回滚（Authenticate(Ok) 已到达客户端）。回滚判定不依赖持久化结果
+///（`UserAuthenticated` 在 Active 之后才提交到 PostgreSQL）。
 fn should_rollback_auth(phase: AuthPhase, flush_ok: bool) -> bool {
     match phase {
         AuthPhase::Authenticating => !flush_ok,
@@ -229,8 +229,8 @@ pub fn rollback_may_remove_registration(
 /// 回滚语义：
 /// - `bound_identity`：本次认证实际绑定到的 `(session_id, generation)`；
 ///   `Some(..)` 表示已 `set_session`，回滚时只精确清除该代际的绑定
-///   `None` 表示尚未绑定（WAL 前失败，旧绑定保持不变）。
-/// - `durable`：`UserAuthenticated` 是否已入队 WAL（阶段 >= DurableAccepted）。
+///   `None` 表示尚未绑定（绑定前失败，旧绑定保持不变）。
+/// - `durable`：`UserAuthenticated` 是否已提交到 PostgreSQL。
 ///   为 true 时必须补发 `UserDisconnect` + `UserOffline` 补偿，否则数据库会
 ///   永远显示该用户在线。
 /// - `send_err`：是否发送 `Authenticate(Err)` 拒绝帧。一旦尝试过
@@ -267,7 +267,7 @@ async fn rollback_failed_auth(
     if let Some(user) = user {
         // 单一写锁内「检查并替换」。仅当失败的 B 仍是当前
         // 绑定且存在旧 A 时，一步恢复 A（绝不覆盖更新的 C）；B 曾绑定但无旧 A
-        // 可恢复时，仍清除 B 的失效绑定（reconnect 路径在 WAL 失败时尚未
+        // 可恢复时，仍清除 B 的失效绑定（reconnect 路径在绑定前失败时尚未
         // set_session，旧绑定保持，旧连接可继续存活）。
         match (&bound_identity, &previous) {
             (Some((b_sid, b_gen)), Some((prev_session, prev_gen))) => {
@@ -346,10 +346,10 @@ async fn rollback_failed_auth(
             }
         }
     }
-    // WAL 事实已存在（durable）则补发断连 + 离线补偿，杜绝
+    // 认证已持久化（durable）但未达 Active 时补发断连 + 离线补偿，杜绝
     // “客户端从未完成认证但 DB 显示在线（visit + playtime）”的幻象。
     if durable {
-        // WAL 已入但认证未达 Active——观测计数（正常趋近 0）。
+        // 认证已持久化但认证未达 Active——观测计数（正常趋近 0）。
         ProtocolTrace::get()
             .auth_durable_but_not_active
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -1358,8 +1358,8 @@ impl Session {
                                 // response latency as every other request-type command.
                                 let auth_received_at = Instant::now();
                                 // 认证绝对预算从网络接收点开始计时，覆盖
-                                // Phira API + 重试 + 退避 + WAL admission + 最低响应时延
-                                // + 响应 flush。必须早于官方客户端约 7 秒 deadline。
+                                // Phira API + 重试 + 退避 + 最低响应时延 + 响应 flush。
+                                // 必须早于官方客户端约 7 秒 deadline。
                                 let auth_deadline = auth_received_at
                                     + std::time::Duration::from_millis(
                                         server.config.compatibility.auth_deadline_ms,
@@ -1599,9 +1599,8 @@ impl Session {
                                                 ),
                                             );
                                             this_inited.notified().await;
-                                            // 注意：set_session 推迟到外层 WAL admission 成功
-                                            // 之后（DurableAccepted 阶段），这样 WAL 失败可
-                                            // 完整撤销绑定，不影响旧会话。
+                                            // 注意：绑定在认证回调返回后执行；失败回滚时按
+                                            // bound_identity 精确撤销绑定，不影响旧会话。
                                             existing.set_auth_token(Some(token.to_string())).await;
                                             Ok(AuthResolved {
                                                 accepted: Some(AuthAcceptedState {
@@ -1795,7 +1794,7 @@ impl Session {
                                                 // BindAndSnapshot 失败即 fail-closed——绝不回退
                                                 // 到非原子的 `build_client_room_state` 进入 Active
                                                 //（非原子多读与认证窗口内的后续事件可能分叉）。
-                                                // 此处 WAL 尚未 admission
+                                                // 此处认证尚未持久化
                                                 //（durable=false）且 Authenticate(Ok) 从未 flush
                                                 //（send_err=true），可安全发送 Authenticate(Err)
                                                 // 并关闭传输，让客户端重试。
@@ -1823,8 +1822,8 @@ impl Session {
                                     None => None,
                                 };
                                 // ── 会话绑定前预算检查 ──────────────────────────
-                                // WAL 异步后移：UserAuthenticated 持久化不再阻塞握手，
-                                // 在 Active 之后异步入队。此处只检查认证预算是否耗尽
+                                // UserAuthenticated 持久化不阻塞握手，在 Active 之后
+                                // 异步提交到 PostgreSQL。此处只检查认证预算是否耗尽
                                 //（Authenticating 阶段，Authenticate(Ok) 尚未 flush，
                                 // 预算耗尽则认证失败回滚，避免“服务端已绑定但客户端
                                 // 早已超时”的幻象）。
@@ -1853,9 +1852,9 @@ impl Session {
                                     panicked.store(true, Ordering::SeqCst);
                                     return;
                                 }
-                                // WAL 异步后移：`UserAuthenticated` 事件在认证达到
-                                // `Active` 之后异步入队（见下方 auth-wal spawn），握手
-                                // 关键路径不再执行 WAL 写 + fsync。现在把新 Session 绑定为
+                                // `UserAuthenticated` 事件在认证达到 `Active` 之后异步
+                                // 提交到 PostgreSQL（见下方 auth-persist spawn），握手
+                                // 关键路径不等待数据库事务。现在把新 Session 绑定为
                                 // User 的当前 Session（set_session + bound_generation）。
                                 // 被取代的旧 Session 不在此时关闭——推迟到新会话达到
                                 // AuthPhase::Active 之后（两阶段交接）。
@@ -2036,8 +2035,8 @@ impl Session {
                                         "auth deadline elapsed after flush; skipping gate activation"
                                     );
                                     // Authenticate(Ok) 已到达客户端，客户端已进入认证后
-                                    // 状态——绝不补发 Err。WAL 异步后移下
-                                    // UserAuthenticated 尚未入队（异步 spawn 在 Active 后），
+                                    // 状态——绝不补发 Err。UserAuthenticated 在 Active
+                                    // 之后才异步提交到 PostgreSQL（此处尚未提交），
                                     // 且此时 accept 尚未把 Session 发布进
                                     // state.sessions，lost-connection worker 找不到它、不会跑
                                     // dangle——因此必须由这里做内存清理并关闭传输；持久化
@@ -2099,8 +2098,8 @@ impl Session {
                                             .fetch_add(1, Ordering::Relaxed);
                                         // 认证屏障排空失败 → fail-closed：
                                         // 不进入 Active。Ok 已 flush——绝不补发 Err；
-                                        // WAL 异步后移下 UserAuthenticated 尚未入队，且
-                                        // 下 accept 不会发布该 Session，lost-connection worker
+                                        // UserAuthenticated 尚未提交，且
+                                        // accept 不会发布该 Session，lost-connection worker
                                         // 不跑 dangle——由这里做内存清理并关闭传输，记录缺失
                                         // 由客户端重连重新认证补齐。
                                         warn!(
@@ -2141,23 +2140,24 @@ impl Session {
                                 if let Some(session) = this.get() {
                                     session.mark_active();
                                 }
-                                // ── WAL 异步后移：UserAuthenticated 持久化不阻塞握手 ──
+                                // ── 认证持久化异步后移：UserAuthenticated 不阻塞握手 ──
                                 // 认证已达成 Active（AuthOK 已 flush、gate 已激活），
-                                // 客户端认证完成；现在异步把上线事件写入 WAL，失败仅
-                                // 记录日志——用户已在线，记录缺失由下次认证补齐（WAL
-                                // 低持久化要求，握手关键路径不再等待 fsync）。
-                                let wal_user_id = user.id;
-                                let wal_user_name = user.name.clone();
-                                let wal_lang = user.lang.0.to_string();
-                                let wal_ip = addr.ip().to_string();
-                                let wal_instance = crate::server_instance::current().to_string();
-                                let wal_session_id = this
+                                // 客户端认证完成；现在异步把上线事件提交到 PostgreSQL，
+                                // 失败仅记录日志——用户已在线，记录缺失由下次认证补齐
+                                //（握手关键路径不等待数据库事务）。
+                                let persist_user_id = user.id;
+                                let persist_user_name = user.name.clone();
+                                let persist_lang = user.lang.0.to_string();
+                                let persist_ip = addr.ip().to_string();
+                                let persist_instance =
+                                    crate::server_instance::current().to_string();
+                                let persist_session_id = this
                                     .get()
                                     .map(|s| s.id.to_string())
                                     .unwrap_or_default();
-                                let wal_state = Arc::clone(&server);
+                                let persist_state = Arc::clone(&server);
                                 crate::supervisor_actor::spawn_named(
-                                    format!("auth-wal-{}-{}", wal_user_id, Uuid::new_v4()),
+                                    format!("auth-persist-{}-{}", persist_user_id, Uuid::new_v4()),
                                     async move {
                                         let connected_at = std::time::SystemTime::now()
                                             .duration_since(std::time::UNIX_EPOCH)
@@ -2165,21 +2165,22 @@ impl Session {
                                             .unwrap_or(0);
                                         let event = crate::persistence::message::PersistenceEvent::UserAuthenticated {
                                             event_id: Uuid::new_v4().to_string(),
-                                            session_id: wal_session_id,
-                                            user_id: wal_user_id,
-                                            user_name: wal_user_name,
-                                            language: wal_lang,
-                                            ip: wal_ip,
+                                            session_id: persist_session_id,
+                                            user_id: persist_user_id,
+                                            user_name: persist_user_name,
+                                            language: persist_lang,
+                                            ip: persist_ip,
                                             connected_at,
-                                            server_instance_id: wal_instance,
+                                            server_instance_id: persist_instance,
                                         };
                                         if let Err(e) =
-                                            wal_state.persistence_worker.enqueue(event).await
+                                            persist_state.persistence_worker.enqueue(event).await
                                         {
                                             tracing::warn!(
-                                                user = wal_user_id,
+                                                user = persist_user_id,
                                                 kind = %e.kind(),
-                                                "async UserAuthenticated enqueue failed"
+                                                %e,
+                                                "async UserAuthenticated PostgreSQL commit failed"
                                             );
                                         }
                                     },
@@ -2286,7 +2287,7 @@ impl Session {
                                             let _ = session.bound_generation.set(gen);
                                         }
                                         // 本次认证的精确绑定身份（console 不做
-                                        // WAL，durable=false，无需持久化补偿）。
+                                        // 持久化，durable=false，无需持久化补偿）。
                                         let bound_identity = Some((this.get().unwrap().id, gen));
                                         // Initialize per-session mailbox for command routing
                                         if let Some(session) = this.get() {
@@ -2295,7 +2296,7 @@ impl Session {
                                         }
                                         // flush 前检查绝对预算——绝不发送
                                         // Authenticate(Ok) 于预算之外。
-                                        // console 会话不做 WAL，flush 失败同样回滚。
+                                        // console 会话不做持久化，flush 失败同样回滚。
                                         if crate::official_client_compat::timing::deadline_expired(
                                             auth_deadline,
                                         ) {
@@ -2445,7 +2446,7 @@ impl Session {
                                                 // 认证屏障排空失败 → fail-closed。
                                                 // Ok 已 flush——绝不补发 Err；此时
                                                 // accept 不发布该 Session，需由这里做内存清理
-                                                //（console 无 WAL，durable=false，无需补偿）。
+                                                //（console 不做持久化，durable=false，无需补偿）。
                                                 warn!(
                                                     user = user.id,
                                                     ?err,
@@ -2536,7 +2537,7 @@ impl Session {
                                             let _ = session.bound_generation.set(gen);
                                         }
                                         // 本次认证的精确绑定身份（monitor 不做
-                                        // WAL，durable=false）。
+                                        // 持久化，durable=false）。
                                         let bound_identity = Some((this.get().unwrap().id, gen));
                                         if let Some(session) = this.get() {
                                             let tx = crate::session_actor::init_session_mailbox(session);
@@ -2546,7 +2547,7 @@ impl Session {
                                             Some(Arc::downgrade(this.get().unwrap()));
                                         // flush 前检查绝对预算——绝不发送
                                         // Authenticate(Ok) 于预算之外。
-                                        // monitor 不做 WAL，flush 失败同样回滚。
+                                        // monitor 不做持久化，flush 失败同样回滚。
                                         if crate::official_client_compat::timing::deadline_expired(
                                             auth_deadline,
                                         ) {
@@ -2801,7 +2802,7 @@ impl Session {
                                             let _ = session.bound_generation.set(gen);
                                         }
                                         // 本次认证的精确绑定身份（monitor 不做
-                                        // WAL，durable=false）。
+                                        // 持久化，durable=false）。
                                         let bound_identity = Some((this.get().unwrap().id, gen));
                                         // Initialize per-session mailbox for command routing
                                         if let Some(session) = this.get() {
@@ -2821,7 +2822,7 @@ impl Session {
                                             .await;
                                         // flush 前检查绝对预算——绝不发送
                                         // Authenticate(Ok) 于预算之外。
-                                        // monitor 不做 WAL，flush 失败同样回滚。
+                                        // monitor 不做持久化，flush 失败同样回滚。
                                         if crate::official_client_compat::timing::deadline_expired(
                                             auth_deadline,
                                         ) {
@@ -3831,7 +3832,7 @@ mod tests {
     /// 认证阶段按
     /// Authenticating → ResponseFlushed → Active 单向推进；
     /// flush 失败必须回滚，只有进入 Active 后才不再回滚。
-    /// WAL 异步后移：不再有 DurableAccepted 阶段，回滚判定不依赖 WAL。
+    /// 回滚判定不依赖持久化结果（UserAuthenticated 在 Active 之后才提交）。
     #[test]
     fn phase_progresses_correctly() {
         // 阶段推进顺序（声明顺序即判别值顺序）。

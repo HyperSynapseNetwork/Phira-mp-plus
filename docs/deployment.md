@@ -333,7 +333,7 @@ config reload
 
 收到 Ctrl+C/SIGTERM 后，PMP 在 `graceful_shutdown_timeout_secs` 总时限内依次停止接入、摘除并关闭会话、刷新插件事件队列、执行插件 cleanup、保存扩展数据、Flush/Shutdown 持久化 Worker，并取消和等待受监督后台任务。所有步骤共享同一 deadline，避免每个子系统分别消耗完整超时。
 
-该机制保证“进程仍正常运行且依赖可响应”条件下已接收队列项按顺序 drain，并把 Flush/Shutdown 的真实失败返回给调用方。数据库重试耗尽的事件会尝试写入 dead-letter；但它仍不是崩溃一致性协议。没有 enqueue-before WAL 时，`kill -9`、进程崩溃或主机掉电仍可能丢失尚在内存队列中的数据。
+该机制保证“进程仍正常运行且依赖可响应”条件下已接收队列项按顺序 drain，并把 Flush/Shutdown 的真实失败返回给调用方。权威事件只有在 PostgreSQL 事务提交成功后才向调用方确认；提交失败会返回错误并使就绪探针降级。非权威审计/统计事件为 best-effort：队列满或写入失败时丢弃并计数，不影响就绪状态。进程被 `kill -9` 或主机掉电时，尚未完成 PostgreSQL 提交的权威写入不会确认成功，一致性由 PostgreSQL 事务保证。
 
 ### 统一 PostgreSQL 持久化
 
@@ -371,7 +371,6 @@ table_retention:
 ```yaml
 runtime:
   persistence_queue_capacity: 2048
-  persistence_dead_letter_path: data/persistence-dead-letter.jsonl  # null = 禁用
   phira_http:
     timeout_ms: 5000
     max_retries: 3
@@ -391,9 +390,9 @@ runtime:
     retry_max_age_ms: 30000
 ```
 
-生产 Touch/Judge 统一通过 `HighFrequencyWriter` 写入 PostgreSQL（绕过 WAL），启用 PostgreSQL COPY 以最大化吞吐量。
+生产 Touch/Judge 用户数据统一通过 `HighFrequencyWriter` 写入 PostgreSQL（批量 COPY/事务写入 `mp_round_player_data` 与 `mp_runtime_telemetry_*`），保留重要用户数据并启用 PostgreSQL COPY 以最大化吞吐量。
 
-普通事件与遥测的数据库写入使用有限重试和稳定幂等键。重试耗尽后，能序列化的失败事件写入 `persistence_dead_letter_path` 指定的 JSONL，并执行 `flush + sync_data`。设置为 `null` 可禁用 dead-letter；此时数据库最终失败会使 Supervisor 进入 degraded。dead-letter 只保全已经完成数据库尝试的失败事件，不是 enqueue-before WAL，无法保证 `kill -9`、进程崩溃或主机掉电时内存队列零丢失，也不会自动 replay。
+PostgreSQL 是唯一持久化权威，不再写本地 WAL/dead-letter 文件。权威事件（认证、离线、断连、轮次结算、持久房间快照）使用稳定幂等键与 3 次内联重试（100/300ms 退避），在单个 PostgreSQL 事务内提交成功后才向调用方 ACK；重试耗尽返回错误并使就绪探针降级，直到后续权威写入成功。非权威审计/统计事件（`ServerEvent`、`UserRoomHistory`、`BenchmarkReport`）为 best-effort，单次尝试，失败或队列满时丢弃并计入 `dropped` / `db_dispatch_failures`。Touch/Judge 批次使用有界队列/溢出队列与重试上限，停机时 flush 并核对 accepted/committed/dropped/pending。
 
 `phira_http` 控制统一 Phira RetryClient。默认策略会在连续失败达到阈值后短暂打开熔断器，避免 Phira 官方服务 502/超时期间继续把认证、选谱、成绩查询压在业务热路径上。基准测试（`benchmark run`）为进程内内部调用，不走线协议，认证/选谱不经过该 client。
 
@@ -555,21 +554,32 @@ MALLOC_CONF=background_thread:true,dirty_decay_ms:3000,muzzy_decay_ms:3000,stats
 | `log/` | 运行日志目录。 |
 | `THIRDPARTY_LICENSES` | 版权归属与第三方依赖许可证声明。 |
 
-### 持久化 WAL（预写日志）
+### PostgreSQL 事务权威（无本地 WAL/DLQ）
 
-`runtime.persistence_wal_path` 配置 PersistenceWorker 队列准入前的本地预写日志。默认路径为 `data/persistence-worker.wal.jsonl`。
+PostgreSQL 是唯一持久化权威；当前版本不再写入、重放或压缩本地 WAL/dead-letter 文件。
 
-PMP 对每个被接受的事件执行：
+- **权威事件**（`UserAuthenticated`、`UserOffline`、`UserDisconnect`、`RoundCompleted`、`RoomSnapshot`）：进入有界 FIFO 队列，由持久化 worker 调用具体 `DbManager` 事务方法写入；**只有 PostgreSQL 提交成功后才向调用方 ACK**。事务失败会回滚（不会部分提交），3 次内联重试（100/300ms 退避）耗尽后向调用方返回错误，并使 `/health/ready` 降级，直到后续权威写入成功。
+- **非权威事件**（`ServerEvent`、`UserRoomHistory`、`BenchmarkReport`）：best-effort 写入；队列满或写入失败时丢弃并计入 `dropped` / `db_dispatch_failures`，不影响就绪状态。
+- **Touch/Judge 用户数据**：由 `HighFrequencyWriter` 以 256 条/500ms 批量写入 `mp_round_player_data` 与 `mp_runtime_telemetry_*`；停机时 flush 并核对 accepted/committed/dropped/pending。
+- **`Flush` / `Shutdown`**：作为同队列控制消息，按 FIFO 等待先前事件处理完成；停止时先把已接收事件写入 PostgreSQL（或完成丢弃计数）。
 
-```text
-序列化准入 → 追加 WAL → flush → sync_data → 入队
-```
+崩溃一致性由 PostgreSQL 事务保证，不再依赖本地文件重放。`kill -9` / 主机掉电时，尚未完成 PostgreSQL 提交的权威写入不会确认成功。
 
-启动时 Worker 扫描日志并重放所有没有匹配 ACK 的准入项。终态处理后追加 ACK。显式 `runtime flush` 和优雅关闭会通过原子重写仅保留未完成的准入项来压缩文件。
+#### 从旧版本升级（遗留 WAL/DLQ）
 
-WAL 提供本地节点持久性，不是复制。它无法在宿主机文件系统丢失后幸存。损坏的记录会停止可信重放并将持久化子系统标记为降级；PMP 不会静默丢弃损坏后缀。
+旧版本可能在 `data/` 留下未清空的本地文件：
 
-对于低频普通事件，ACK 在成功持久化、显式无数据库终态策略或成功 dead-letter 保存后发出。生产 Touch/Judge 绕过 WAL 直接写入 PostgreSQL（通过 HighFrequencyWriter），WAL 不参与高频遥测路径。
+- `data/persistence-worker.wal.jsonl`（及 `data/persistence-worker.wal.wal.instance` 标记、`*.wal.tmp`）
+- `data/persistence-dead-letter.jsonl`（及 `*.replaying-*` 孤儿文件）
+
+当前版本不会重放这些文件。启动恢复的 `legacy-artifact-check` 阶段会扫描默认 `data/` 布局，并读取旧配置文件中仍保留的自定义旧 WAL/DLQ 路径；检测到非空遗留文件、遗留 replay/临时文件，或非 clean / 不可读的 instance marker 时会 **fail-closed 拒绝启动**（日志给出清单与处理指引，文件不被修改或删除）。
+
+推荐升级步骤：
+
+1. 先在旧版本运行至 `pmp wal inspect` 显示 `pending=0`、dead-letter 已清空，然后优雅停机（旧版本 shutdown 会把 WAL 压缩为 0 并移除）；
+2. 升级并启动新版本；`legacy-artifact-check` 通过后正常 ready。
+
+若确认遗留事件可以丢弃，可显式传 `--ignore-legacy-wal` 启动（例如 `pmpd --ignore-legacy-wal --config ...`）：启动会记录警告并忽略遗留文件，但**不会重放或删除**它们。升级前建议按「备份与恢复」创建备份。
 
 ---
 
@@ -587,12 +597,12 @@ pmp-admin backup create /path/to/backup/dir
 
 备份内容（必需项缺失时备份失败）：
 - `server_config.yml`
-- `data/persistence-worker.wal.jsonl`、`data/persistence-dead-letter.jsonl`、`data/extensions.json`
-- `plugins/`
+- `data/extensions.json`（默认布局可缺失并记为 `absent`）
+- `plugins/`（默认布局可缺失/为空）
 - `postgres.dump`（`pg_dump --format=custom --no-owner`）
 - `BACKUP.json`、`MANIFEST.sha256`
 
-`backup create` 要求 PATH 中有 `pg_dump`；Docker 镜像已包含 `postgresql-client`。全新安装（data 目录不存在或为空）允许 WAL/DLQ/extensions/plugins 记为 `absent`；已有数据目录但缺少 WAL 或 dead-letter 时默认失败（`--allow-empty` 可显式允许并记录 `absent`），避免静默产生不完整备份。
+`backup create` 要求 PATH 中有 `pg_dump`；Docker 镜像已包含 `postgresql-client`。全新安装（默认 data/plugins 路径不存在或为空）允许 `extensions`/`plugins` 记为 `absent`；显式配置的路径必须存在。PostgreSQL 承载全部权威状态，备份不再包含本地 WAL/dead-letter 文件；旧版本遗留的 WAL/DLQ 文件不会被纳入备份（升级前按「从旧版本升级」先清空）。
 
 #### 验证备份
 
@@ -604,7 +614,7 @@ pmp-admin backup verify /path/to/backup/dir
 
 #### 恢复
 
-恢复会先校验 manifest/SHA-256，再执行 `pg_restore --clean --if-exists` 导入数据库，最后恢复 config/WAL/DLQ/extensions/plugins。`pg_restore --clean` 会删除并重建目标库中的线上表，恢复前必须停止服务并确认目标数据库：
+恢复会先校验 manifest/SHA-256，再执行 `pg_restore --clean --if-exists` 导入数据库，最后恢复 config/extensions/plugins。`pg_restore --clean` 会删除并重建目标库中的线上表，恢复前必须停止服务并确认目标数据库：
 
 ```bash
 # 0. 停止服务（Docker 用 docker compose stop）
@@ -628,15 +638,13 @@ pmp-admin backup restore /path/to/backup/dir --yes --overwrite
 
 PMP 启动时自动执行恢复流程：
 
-1. **WAL 重放** — Worker 按 WAL sequence 顺序重放未 ACK 事件（先 WAL 后 queue）
-2. **扫描未完成轮次** — 查询 `mp_rounds WHERE finished_at IS NULL`，标记为 aborted
-3. **Schema 验证** — 验证 `_pmp_schema_version` 可读，失败时 not-ready
-4. **WAL 健康检查** — 验证 PersistenceWorker 状态，等待 replay drained 后才 ready
+1. **Schema 验证** — 验证 `_pmp_schema_version` 可读，失败时拒绝启动
+2. **遗留 WAL/DLQ 工件检查（legacy-artifact-check）** — 检测旧版本遗留文件；发现未清空工件时 fail-closed 拒绝启动（除非显式 `--ignore-legacy-wal`）
+3. **扫描未完成轮次** — 查询 `mp_rounds WHERE finished_at IS NULL`；若 `mp_events` 已有 `round.completed` 事件则跳过，否则标记为 aborted
+4. **持久空房恢复** — 从 `mp_settings` 读取 `persistent_rooms` 列表并重建，并应用快照状态
 5. **Playtime 会话修复** — 关闭全部残留 `session_start`（最多补偿 1h，防止停机时间计入）
-6. **持久空房恢复** — 从 `mp_settings` 读取 `persistent_rooms` 列表并重建
-7. **DLQ 重放** — 先 rename active DLQ 文件再读取，避免与 Worker 并发写冲突。完成后删除 replaying 文件
 
-WAL、Schema、DLQ 等关键步骤失败时，服务进入 **not-ready** 状态（不接收客户端连接），必须人工干预。持久空房恢复默认只记录错误；设置 `runtime.persistent_rooms_required: true` 后恢复失败会中止启动。
+Schema、遗留工件检查、未完成轮次恢复等关键步骤失败时，服务拒绝启动/进入 **not-ready** 状态（不接收客户端连接），必须人工干预。持久空房恢复默认只记录错误；设置 `runtime.persistent_rooms_required: true` 后恢复失败会中止启动。
 
 ### Playing 重连宽限
 
@@ -652,32 +660,25 @@ idle:
 - 新 Session 可替换旧 Session
 - timeout 后通过 Actor 执行 `remove_user` + 持久化 offline
 
-### 持久化 admission 顺序
+### 持久化写入顺序与确认语义
 
-关键事件（UserAuthenticated、RoundCompleted、RoomSnapshot 等）的持久化顺序：
+权威事件（`UserAuthenticated`、`UserOffline`、`UserDisconnect`、`RoundCompleted`、`RoomSnapshot`）的持久化顺序：
 
 ```text
-WAL append/fsync → queue reservation → background worker → PostgreSQL commit → WAL ACK
+有界 FIFO 队列 → PersistenceWorker → PostgreSQL 事务提交 → 提交成功后 ACK 调用方
 ```
 
-Queue 满时使用 100ms 有界等待，超过后返回 `WalOnly` 而不是在 WAL 前丢事件。
-WalOnly 事件由 WAL recovery scanner 每 5 秒重新入队，保持 WAL sequence 顺序（不插入队尾）。
+- 认证 `UserAuthenticated` 在会话达到 Active 之后异步提交，不阻塞握手；失败重试耗尽仅记录日志并降级，下一次认证补齐。
+- 轮次 `RoundCompleted`、离线/断连与持久房间快照由调用方 await 提交结果；失败时调用方得到错误（轮次保留在内存 `Failed` 状态，快照由下次状态变更重试），不假成功。
+- 非权威事件 best-effort：单次尝试，队列满或写入失败直接丢弃并计入 `dropped`，不阻塞游戏热路径；`Flush`/`Shutdown` 为同队列控制消息，按 FIFO 等待先前事件处理完成。
 
-#### Admission 返回语义
+#### 确认语义
 
-| 返回 | 含义 |
-|------|------|
-| `Queued` | WAL 已持久化，Worker 已收到通知 |
-| `WalOnly` | WAL 已持久化，queue 满，scanner 会重试 |
-| `RejectedBeforeWal` | 事件未进入持久化系统（极少发生，仅 WAL 文件系统错误） |
-
-#### WAL sequence gating
-
-Worker 维护 `next_expected_sequence` 和 `BTreeMap` 缓冲区。
-来自 channel 的消息如果 sequence 不连续，会先存入缓冲区，等缺失的消息到达后再按序处理。
-来自 replay 和 scanner 的消息自带 sequence，确保 WalOnly 事件不会插队到 Queued 事件之前。
-
-非关键事件（调试 telemetry 等）允许 best-effort 丢弃。
+| 事件类别 | 返回/确认语义 |
+|---|---|
+| 权威事件 | `Ok` 仅在 PostgreSQL 事务提交成功后返回；失败返回 `Err` 并使就绪探针降级 |
+| 非权威事件 | 入队成功即返回；队列满或写入失败时丢弃并计数 |
+| Touch/Judge 批次 | 由 `HighFrequencyWriter` 批量异步写入；停机/`flush` 返回真实数据库结果并核对 dropped/pending |
 
 PMP 配置支持 YAML 文件、环境变量、CLI 参数三层覆盖（优先 CLI > 环境变量 > YAML）。
 
@@ -737,7 +738,7 @@ systemctl status pmpd
 
 - 数据库 migration 是版本化的，新版本会自动运行未应用的 migration
 - 回滚时若已运行不可逆 migration，需手动处理
-- WAL 格式向后兼容（当前版本 v1）
+- 从旧版本升级前先按「从旧版本升级」清空旧版 WAL/dead-letter；新版本不再读取本地 WAL，遗留非空文件会 fail-closed 阻塞启动
 
 ### 容量规划
 
@@ -753,7 +754,7 @@ systemctl status pmpd
 
 - **数据库连接池**：默认 10 连接（`db_max_connections`），高并发下需增加
 - **插件内存**：每个插件上限 64 MB，10 个插件用满可能 640 MB
-- **文件数**：`data/` + `plugins/` + WAL 文件，通常 < 1000
+- **文件数**：`data/` + `plugins/`，通常 < 1000
 
 ### 排障指南
 
@@ -779,9 +780,9 @@ journalctl -u pmpd -n 100 --no-pager
 
 #### 持久化问题
 
-- 数据库连接失败：检查 `database_url` 和 PostgreSQL 状态
-- WAL 损坏：日志会输出 WAL 错误，按提示删除 `.wal.instance`（谨慎操作）
-- Dead-letter 写入失败：检查 `data/persistence-dead-letter.jsonl` 权限
+- 数据库连接失败：检查 `database_url` 和 PostgreSQL 状态；权威写入失败时日志会出现 `authoritative persistence write failed`，`/health/ready` 降级，恢复后的下一次权威写入成功会清除降级
+- 遗留 WAL/DLQ：启动日志出现 `legacy WAL/dead-letter persistence artifacts` 时按「从旧版本升级」处理（先用旧版本清空，或确认可丢弃后传 `--ignore-legacy-wal`；文件不会被删除）
+- 非权威审计/统计事件丢失：检查 `runtime` 诊断中的 `dropped` 与 `db_dispatch_failures`；这些事件为 best-effort，不影响就绪状态
 
 #### 插件问题
 
@@ -796,26 +797,25 @@ plugin reload         # 重载全部插件
 
 #### 1. 数据库连接丢失
 
-**症状**：PersistenceWorker 日志持续报数据库错误
+**症状**：PersistenceWorker 日志持续报 `authoritative persistence write failed` / `best-effort persistence write failed`，`/health/ready` 返回 503
 
 **处理**：
 1. 检查 PostgreSQL 状态：`systemctl status postgresql`
-2. 数据库恢复后 PMP 自动重试并恢复
-3. 如自动恢复失败：`systemctl restart pmpd`
+2. 权威事件在重试耗尽后向调用方返回错误并使就绪探针降级；非权威事件被丢弃并计入 `dropped`
+3. 数据库恢复后，下一次权威写入成功会自动清除降级状态；如未恢复可 `systemctl restart pmpd` 并检查磁盘/连接池
 
-#### 2. WAL 损坏
+#### 2. 遗留 WAL/DLQ 阻塞启动
 
-**症状**：启动时 `WAL replay failed — persistence worker cannot start`
+**症状**：启动失败，日志出现 `legacy WAL/dead-letter persistence artifacts from a pre-PostgreSQL-authority release were found`
 
 **处理**：
-1. 确认所有 admission 已处理（查看日志）
-2. 如有 `persistence-dead-letter.jsonl`，确认死信已处理
-3. 手动移除 `.wal.instance` 标记文件
-4. 重启 PMP（WAL 记录无法恢复的执行重放）
+1. 按日志列出的遗留文件（`data/persistence-worker.wal.jsonl`、`data/persistence-dead-letter.jsonl` 等）确认是否有未清空事件
+2. 先用旧版本运行至 `pmp wal inspect` 显示 `pending=0` 并优雅停机，再启动新版本；或确认数据可丢弃后传 `--ignore-legacy-wal`（不会重放或删除文件）
+3. 不要在未确认前手动删除遗留文件
 
 #### 3. 磁盘空间不足
 
-**症状**：WAL admission 被拒绝，日志 `low disk space`
+**症状**：PostgreSQL 写入或扩展数据文件写入失败，日志出现 `database write failed` / `No space left on device`
 
 **处理**：
 1. `df -h` 确认磁盘使用
@@ -835,7 +835,7 @@ plugin reload         # 重载全部插件
 
 ### HighFrequency Flush/Shutdown
 
-`HighFrequencyWriter` 用于 Touch/Judge 高频遥测（绕过 WAL，直接 PostgreSQL COPY）。
+`HighFrequencyWriter` 用于 Touch/Judge 用户数据（直接 PostgreSQL 批量 COPY/事务写入）。
 
 #### Sequence 跟踪
 

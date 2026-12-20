@@ -60,15 +60,9 @@ impl InternalRoomState {
 /// Persistence status of a completed round's results.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum PersistenceStatus {
-    /// Round results are pending admission to the persistence worker.
-    PendingAdmission,
-    /// Round results have been written to the WAL.
-    WalAdmitted,
-    /// Round results have been committed to the database.
+    /// Round results were committed to PostgreSQL.
     DatabaseCommitted,
-    /// Round results could not be persisted and were dead-lettered.
-    DeadLettered,
-    /// Round results persistence failed definitively.
+    /// Round results could not be committed; kept in memory for settlement.
     Failed,
 }
 

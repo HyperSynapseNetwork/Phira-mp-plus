@@ -1,7 +1,7 @@
 //! PostgreSQL write helpers for the high-frequency telemetry writer.
 //!
-//! Provides CSV-formatting utilities and the COPY-based write path that
-//! bypasses the WAL for Touch/Judge batch and item tables.
+//! Provides CSV-formatting utilities and the COPY-based write path for
+//! Touch/Judge batch and item tables.
 //!
 //! # Usage
 //!

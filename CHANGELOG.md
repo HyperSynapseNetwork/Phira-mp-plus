@@ -2,6 +2,14 @@
 
 近期版本摘要如下；更早版本见 GitHub Releases 与对应 tag。
 
+## Unreleased
+
+### Changed
+
+- 持久化精简：取消自研本地 WAL/dead-letter（`persistence/wal/`、marker、DLQ、WAL replay/compact/ACK、恢复扫描器及 `wal inspect`/`dead-letter list/replay` 命令），PostgreSQL 成为唯一持久化权威。权威事件（`UserAuthenticated`、`UserOffline`、`UserDisconnect`、`RoundCompleted`、`RoomSnapshot`）由有界 FIFO 持久化 worker 直接执行 PostgreSQL 事务，**提交成功后才向调用方 ACK**；重试耗尽返回错误并使 `/health/ready` 降级；非权威审计/统计事件 best-effort 写入，队列满或失败丢弃并计数。Touch/Judge 用户数据保留：`mp_round_player_data`、`mp_runtime_telemetry_*` 与 `HighFrequencyWriter` 批量写入路径不变。
+- 升级 fail-closed：启动恢复新增 `legacy-artifact-check`，检测旧版本遗留的非空 `data/persistence-worker.wal.jsonl` / `data/persistence-dead-letter.jsonl`、遗留 replay/临时文件或非 clean marker 时拒绝启动（文件不重放、不删除），需先用旧版本清空或显式传 `--ignore-legacy-wal`。
+- 配置/备份/CLI：移除 `runtime.persistence_wal_path`、`runtime.persistence_dead_letter_path`、`runtime.startup_recovery_timeout_secs`（旧配置中的这些字段被忽略）；`pmp-admin` 备份/恢复不再包含 WAL/DLQ 与 `--allow-empty`，仅保留 config/extensions/plugins/PostgreSQL dump；`runtime` 诊断与 `/health/ready` 改报直接 PostgreSQL 写入指标（权威失败次数、丢弃计数、worker 降级/关闭）。
+
 ## 2.2.1
 
 ### Fixed

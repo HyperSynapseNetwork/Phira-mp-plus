@@ -22,7 +22,7 @@
 //!
 //! | Layer | Contents |
 //! |-------|----------|
-//! | L0    | config values, `rate_limiter`, `db`, `wal` |
+//! | L0    | config values, `rate_limiter`, `db` |
 //! | L1    | `session`, `room_actor`, `plugin`, `persistence`, `openuds` |
 //! | L2    | this module: `ServerHandles` façade, `init`, `rooms`, `events`, `query` |
 //! | L3    | `cli`, `plugin_http`, `main` |
