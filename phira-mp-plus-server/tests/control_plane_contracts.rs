@@ -41,6 +41,25 @@ fn openuds_is_the_only_local_control_rpc() {
 }
 
 #[test]
+fn in_process_console_module_and_tui_log_channel_are_removed() {
+    let src = server_src();
+    assert!(
+        !src.join("cli_tui.rs").exists(),
+        "the removed in-process console module must not come back"
+    );
+    let lib = std::fs::read_to_string(src.join("lib.rs")).expect("read lib.rs");
+    assert!(
+        !lib.contains("cli_tui"),
+        "lib.rs must not expose the removed in-process console"
+    );
+    let logging = std::fs::read_to_string(src.join("logging.rs")).expect("read logging.rs");
+    assert!(
+        !logging.contains("ChannelWriterFactory") && !logging.contains("tui_tx"),
+        "the dead in-process TUI log channel must not come back"
+    );
+}
+
+#[test]
 fn daemon_is_headless_and_client_is_separate() {
     let src = server_src();
     let main = std::fs::read_to_string(src.join("main.rs")).expect("read main.rs");

@@ -451,7 +451,14 @@ impl CliHandler {
                     c::red("✗"),
                     c::yellow(sub)
                 ));
-                self.out(format!("  {} 可用: room list|create-empty|info|start|ready|cancel|lock|cycle|kick|host|force-move|hide|unhide|close|set|history|rounds|round|uuid|ban|unban|banlist", c::dim("▸")));
+                self.out(format!(
+                    "  {} 可用: room create-empty|info|start|ready|cancel|kick|force-move|close|set|history|rounds|round|uuid|ban|unban|banlist|whitelist-add|whitelist-remove|whitelist-list|whitelist-clear",
+                    c::dim("▸")
+                ));
+                self.out(format!(
+                    "  {} 房间列表用 rooms；lock/cycle/host/hidden/persistent/degraded 等用 room set <房间ID> <字段> <值>",
+                    c::dim("▸")
+                ));
             }
         }
     }

@@ -10,7 +10,8 @@ pub fn specs() -> Vec<CommandSpec> {
         CommandSpec::new("help", "core", "显示命令帮助。", "help [command]")
             .arg(CommandArgSpec::optional("command", "要查看详情的命令名"))
             .example("help")
-            .example("help room list")
+            .example("help rooms")
+            .example("help room set")
             .example("help group rooms")
             .example("help all")
             .example("help groups"),
