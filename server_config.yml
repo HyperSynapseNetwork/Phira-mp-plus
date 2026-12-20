@@ -1,8 +1,15 @@
 # Phira-mp+ 服务端配置文件
-# 所有选项均有默认值，可按需覆盖。
+# 除数据库二选一（database_url 或 embedded_postgres）外，所有选项均有默认值，可按需覆盖。
 # 默认读取当前工作目录的 server_config.yml，也可通过 --config <FILE> 指定。
 # 只有显式提供的命令行参数才覆盖同名 YAML 字段；RUST_LOG/NO_COLOR 只影响日志或终端显示。
-# 完整说明见 docs/deployment.md。
+# 外部 PostgreSQL 模式必须设置 database_url（或 PM_DATABASE_URL）；内嵌模式见下方 embedded_postgres。
+# 完整说明见 docs/deployment.md 与 docs/operations/config-schema.json。
+
+# ---- 安全配置 ----
+
+# 运行配置档：development（默认）/ staging / production。
+# production 会额外校验：http_bind_address 不能为 0.0.0.0，且必须设置有限的 max_rooms。
+# profile: production
 
 # ---- 网络 ----
 
@@ -50,10 +57,9 @@ monitors: []
 # 单个房间可用 `room set <房间ID> phira_api_endpoint <url>` 临时覆盖，设置后立即生效。
 phira_api_endpoint: "https://phira.5wyxi.com"
 
-# ---- 真实网络压测（高级） ----
-# Real Benchmark 是显式真实网络测试，默认不推荐。
-# Simulation 不需要 token，不访问 Phira。
-# 沙箱 benchmark 仅用于进程内参考，对外容量请以真实外压为准。
+# ---- 基准测试 ----
+# benchmark run 为进程内沙箱压测（fixed/ramp 两种模式），不访问真实网络、数据库或生产插件；
+# 仅用于版本间参考，对外容量请以真实外压为准。详见 docs/cli.md 基准测试一节。
 
 # ---- 插件 / 数据 ----
 
@@ -63,20 +69,22 @@ plugins_dir: plugins
 # 扩展数据持久化 JSON 文件路径
 # extensions_file: data/extensions.json
 
-# PostgreSQL 数据库连接（外部模式）。可用 PM_DATABASE_URL / PM_DATABASE_URL_FILE 覆盖。
-# 使用 embedded_postgres 内嵌模式时留空（且不要设置 PM_DATABASE_URL）。
+# ---- 数据库（外部 PostgreSQL 或内嵌 PostgreSQL，二选一）----
+
+# 外部模式：database_url 必填（留空会启动失败），可用 PM_DATABASE_URL / PM_DATABASE_URL_FILE 覆盖。
+# 内嵌模式：database_url 留空（且不要设置 PM_DATABASE_URL），并启用下方 embedded_postgres。
 database_url: ""
 
 # 内嵌 PostgreSQL 子进程（默认关闭）。启用后由 pmpd 通过系统 PostgreSQL 服务端二进制
 # （initdb/pg_ctl/createdb，需以非 root 用户运行）管理一个仅监听 127.0.0.1 的本地集群，
-# 首次启动自动 initdb 并创建应用数据库，停机时优雅停止。
+# 首次启动自动 initdb 并创建应用数据库，停机时优雅停止；与 database_url 互斥。
 # embedded_postgres:
 #   enabled: false
 #   data_dir: data/postgres
 #   port: 54329
 #   user: pmp
 #   database: pmp
-#   # binaries_dir: /usr/lib/postgresql/16/bin   # 不设置时从 PATH 查找
+#   binaries_dir: /usr/lib/postgresql/16/bin   # 可选；不设置时从 PATH 查找
 #   timeout_secs: 30
 
 # PostgreSQL 连接池与每条连接的会话超时（毫秒）。
@@ -91,7 +99,9 @@ database_url: ""
 # runtime:
 #   # 有界持久化队列容量。PostgreSQL 是唯一持久化权威：权威事件等待事务提交成功后才确认，
 #   # 非权威审计/统计事件 best-effort 写入，队列满或写入失败时丢弃并计入 dropped。
-#   persistence_queue_capacity: 4096
+#   persistence_queue_capacity: 2048
+#   # 持久空房恢复失败时是否中止启动（默认 false：记录错误但不阻塞启动）。
+#   persistent_rooms_required: false
 #   phira_http:
 #     timeout_ms: 5000
 #     max_retries: 3
@@ -101,6 +111,15 @@ database_url: ""
 #       enabled: true
 #       failure_threshold: 8
 #       open_duration_ms: 20000
+#   # Touch/Judge 高频批写通道（写 mp_round_player_data 与 mp_runtime_telemetry_*）。
+#   high_frequency:
+#     channel_capacity: 4096
+#     max_batch_size: 256
+#     flush_interval_ms: 500
+#     max_retries: 3
+#     overflow_capacity: 1024
+#     overflow_max_age_ms: 5000
+#     retry_max_age_ms: 30000
 
 # ---- 官方客户端兼容 ----
 
@@ -141,26 +160,54 @@ compatibility:
 # 是否启用聊天功能
 chat_enabled: true
 
-# 是否启用交互式 TUI/CLI 管理控制台
+# 已弃用：管理控制台已拆分到独立 pmp 客户端（经 OpenUDS 连接）；该键保留用于兼容旧配置，
+# 不再启动进程内控制台（--no-cli 已移除）。
 cli_enabled: true
 
-# ---- 房间 / 公开展示 ----
+# ---- 房间 / 游玩 / 公开展示 ----
 
 # 隐藏房间不是全局配置项，而是房间状态：
 # - 房间名以 "-" 开头时默认隐藏；
 # - 隐藏房间不会出现在 Web API 与欢迎语 [active_rooms] 中；
-# - 可通过 room hide/unhide、room set <id> hidden true|false、WIT/API 手动管理。
+# - 可通过 room set <id> hidden true|false、WIT/API 手动管理。
 
-# 最大房间数（不设则无限制）
+# 最大房间数（不设则无限制；production profile 必须设为正整数）
 # max_rooms: 100
 
 # 每房间最大玩家数（不设则使用默认 100）
 # max_users_per_room: 100
 
+# 是否允许玩家建房（false 时只有管理员可通过 CLI 创建房间）
+# room_creation_enabled: true
+
+# 准备倒计时（秒）：发起游戏后未在此时长内准备的玩家自动弃权
+# ready_countdown_secs: 60
+
+# 对局超时相对谱面时长的额外宽限（秒）；谱面时长未知时回退 10000s
+# playing_timeout_offset_secs: 60
+
+# 每房间聊天历史缓存条数（新人加入时回放；0 = 不缓存）
+# chat_history_limit: 50
+
 # 每房间内存保留的最近游玩轮次上限（房间信息 rounds 展示用，默认 100）
 # play_history_cache_size: 100
 
-# ---- 限速 / 数据保留 ----
+# ---- 会话 / 断线超时（配置组 idle；历史命名，不是低功耗开关）----
+
+# idle:
+#   # 心跳超时（秒；最小生效值 10）。
+#   heartbeat_timeout_secs: 30
+#   # 未认证连接超时（秒；最小生效值 5）。
+#   auth_timeout_secs: 15
+#   # 断线重连宽限（秒；最小生效值 5）。
+#   dangle_grace_secs: 10
+#   # Playing 状态断线重连宽限（秒；0 = 立即踢出）。
+#   playing_reconnect_grace_secs: 15
+
+# ---- 日志 / 限速 / 数据保留 ----
+
+# log/ 日志保留天数（已完成日打包为 tar.gz，超期删除；0 = 不清理）
+# log_retention_days: 7
 
 # 连接速率限制（每个窗口内允许的连接次数）
 connection_rate_limit: 30
@@ -168,16 +215,18 @@ connection_rate_limit: 30
 # 连接速率统计窗口（秒）
 connection_rate_window: 10
 
-# 每表保留策略（任意 PMP PostgreSQL 表）。time_col = 表的时间列（BIGINT 毫秒，必填）；
-# max_rows 超限清最旧行至 80%；days 超期删除。缺省该表不清理。
-# DEC-08 默认：事件流与运行遥测保留 30 天，核心数据永久保留；
+# 每表保留策略：仅对内置白名单表（db.rs 的 RETENTION_TABLES）与合法时间列生效；
+# 未知表/未知时间列会跳过并记录告警。time_col = 表的时间列（BIGINT 毫秒，必填；缺省该表跳过）；
+# max_rows 超限清最旧行至 80%；days 超期删除（0 表示该表不自动清理）。
+# 默认（DEC-08）：事件流与运行遥测保留 30 天，核心数据永久保留；
 # 显式配置按表覆盖默认值（days: 0 表示该表不自动清理）。
 # 回放数据源 mp_round_player_data 保留需宽裕；遥测表可设小（只影响观测不影响回放）。
+# 注意：示例表名必须是白名单内的现存表（已删除的旧表名不会生效）。
 table_retention:
   mp_events: { days: 30, time_col: created_at }
   mp_runtime_telemetry_batches: { days: 30, time_col: created_at }
   mp_runtime_telemetry_items: { days: 30, time_col: created_at }
-# 其他表按需显式配置，例如：
+# 其他表按需显式配置，例如（均为白名单内现存表）：
 #   mp_room_snapshots: { max_rows: 50000, days: 7, time_col: created_at }
 #   mp_user_visits: { max_rows: 100000, days: 30, time_col: created_at }
 #   mp_round_player_data: { days: 30, time_col: updated_at }
@@ -204,7 +253,8 @@ table_retention:
 
 # 自动更新默认关闭，需显式开启。开启后启动时与每隔 check_interval_secs 检查
 # GitHub 最新 Release；检测到新版本且无在线玩家超过 min_idle_minutes 时，
-# 自动下载匹配平台的资产、替换自身可执行文件并尝试重启。
+# 自动下载匹配平台的资产、校验后替换自身可执行文件，并走优雅停机以退出码 10 退出
+# （不会自行拉起新进程；需操作者或自管 supervisor 重启；systemd/容器形态会拒绝自替换）。
 # 也可通过 CLI `update auto on|off` 运行时开关。
 # auto_update:
 #   enabled: false
@@ -218,7 +268,7 @@ table_retention:
 # server_name: "My Phira Server"
 
 # 欢迎语（单文件配置）。缺省 = 内置国际化默认（随版本更新，按用户语言渲染）。
-# messages 为 lang → 模板列表（占位符见 `welcome-config` 命令）。
+# messages 为 lang → 模板列表；可用占位符如 [user_name]、[player-count]、[active_rooms]。
 # welcome:
 #   messages:
 #     zh-CN: ["欢迎 [user_name] 来到本服！当前在线 [player-count] 人。", "活跃房间：[active_rooms]"]
