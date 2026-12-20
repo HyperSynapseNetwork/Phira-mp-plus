@@ -12,6 +12,11 @@ set -eu
 REPO=${PMP_REPO:-HyperSynapseNetwork/Phira-mp-plus}
 DEFAULT_BASE_URL="https://github.com/${REPO}/releases/download"
 API_LATEST="https://api.github.com/repos/${REPO}/releases/latest"
+# Gitee mirror of the same releases: fallback download source and latest-version
+# lookup when the GitHub endpoints are unreachable.
+GITEE_REPO=${PMP_GITEE_REPO:-HyperSynapse-Network/Phira-mp-plus}
+GITEE_BASE_URL="https://gitee.com/${GITEE_REPO}/releases/download"
+GITEE_API_LATEST="https://gitee.com/api/v5/repos/${GITEE_REPO}/releases/latest"
 
 PREFIX=${PMP_PREFIX:-/opt/pmpd}
 ETC_DIR=${PMP_ETC_DIR:-/etc/pmpd}
@@ -45,6 +50,7 @@ AUTO_UPDATE=false
 COMMAND=""
 VERSION=""
 BASE_URL=${PMP_BASE_URL:-$DEFAULT_BASE_URL}
+FALLBACK_BASE_URL=""
 LOCAL_BINARY=""
 LOCAL_CLIENT=""
 LOCAL_ADMIN=""
@@ -171,9 +177,10 @@ usage() {
   version       打印已安装版本。
 
 版本与来源:
-  --version vX.Y.Z        精确版本；默认取 GitHub 最新 Release。
+  --version vX.Y.Z        精确版本；默认取 GitHub 最新 Release（GitHub 不可达时回退 Gitee）。
   --base-url URL          Release 下载基址（默认官方 GitHub Releases；必须 https）。
-                          可用环境变量 PMP_BASE_URL 设置镜像/代理基址。
+                          可用环境变量 PMP_BASE_URL 设置镜像/代理基址；
+                          使用默认基址且 GitHub 下载失败时自动回退 Gitee 镜像。
   --local-binary PATH     离线安装/升级 pmpd（跳过下载）。
   --local-client PATH     离线安装 pmp 客户端（省略时尝试 local-binary 同目录）。
   --local-admin PATH      离线安装 pmp-admin（省略时尝试 local-binary 同目录）。
@@ -301,6 +308,15 @@ normalize_base_url() {
     *) fail 2 "invalid download base URL: $base_url_input (must start with https:// and include a host)" ;;
   esac
   printf '%s' "$base_url_input"
+}
+
+# Enable the Gitee mirror fallback only when the official GitHub base URL is
+# in use; an explicit PMP_BASE_URL/--base-url is honored as-is.
+configure_fallback_base_url() {
+  FALLBACK_BASE_URL=""
+  if [ "$BASE_URL" = "$DEFAULT_BASE_URL" ] && [ "$GITEE_BASE_URL" != "$BASE_URL" ]; then
+    FALLBACK_BASE_URL=$GITEE_BASE_URL
+  fi
 }
 
 # Shell startup file used for the user-mode PATH entry. $SHELL is the login
@@ -579,25 +595,59 @@ resolve_version() {
     return 0
   fi
   command -v curl >/dev/null 2>&1 || fail 3 "curl is required to query the latest release"
-  api_out=$(curl -fsSL --proto '=https' --tlsv1.2 --connect-timeout 10 --retry 3 --retry-delay 2 "$API_LATEST") ||
+  VERSION=""
+  if api_out=$(curl -fsSL --proto '=https' --tlsv1.2 --connect-timeout 10 --retry 3 --retry-delay 2 "$API_LATEST" 2>/dev/null); then
+    VERSION=$(printf '%s' "$api_out" | sed -n 's/.*"tag_name"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -n 1)
+  fi
+  if ! valid_tag "${VERSION:-}"; then
+    VERSION=""
+    # Only mirror the official project when the default GitHub source is in
+    # use; a custom mirror keeps its own version selection semantics.
+    if [ -n "${FALLBACK_BASE_URL:-}" ] &&
+      api_out=$(curl -fsSL --proto '=https' --tlsv1.2 --connect-timeout 10 --retry 3 --retry-delay 2 "$GITEE_API_LATEST" 2>/dev/null); then
+      VERSION=$(printf '%s' "$api_out" | sed -n 's/.*"tag_name"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -n 1)
+      if valid_tag "${VERSION:-}"; then
+        say "GitHub 最新 Release 查询失败，已回退 Gitee 镜像：${VERSION}"
+      fi
+    fi
+  fi
+  if ! valid_tag "${VERSION:-}"; then
+    if [ -n "${FALLBACK_BASE_URL:-}" ]; then
+      fail 4 "cannot query $API_LATEST or $GITEE_API_LATEST：大陆网络可设置 HTTPS_PROXY/系统代理，或使用 --version vX.Y.Z / --local-binary PATH 跳过在线查询"
+    fi
     fail 4 "cannot query $API_LATEST：大陆网络可设置 HTTPS_PROXY/系统代理，或使用 --version vX.Y.Z / --local-binary PATH 跳过在线查询"
-  VERSION=$(printf '%s' "$api_out" | sed -n 's/.*"tag_name"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -n 1)
-  valid_tag "$VERSION" || fail 4 "latest release has no usable tag (got: $VERSION)"
+  fi
+}
+
+fetch_one() {
+  # Interactive terminals get a progress bar on stderr; JSON/non-TTY output
+  # stays quiet so logs and NDJSON consumers remain clean.
+  if [ "$JSON" -eq 0 ] && [ -t 2 ]; then
+    curl -fL --progress-bar --proto '=https' --tlsv1.2 --connect-timeout 10 --retry 3 --retry-delay 2 \
+      -o "$2" "$1"
+  else
+    curl -fsSL --proto '=https' --tlsv1.2 --connect-timeout 10 --retry 3 --retry-delay 2 \
+      -o "$2" "$1"
+  fi
 }
 
 fetch() {
   url=$1
   out=$2
   command -v curl >/dev/null 2>&1 || fail 3 "curl is required for downloads"
-  # Interactive terminals get a progress bar on stderr; JSON/non-TTY output
-  # stays quiet so logs and NDJSON consumers remain clean.
   curl_status=0
-  if [ "$JSON" -eq 0 ] && [ -t 2 ]; then
-    curl -fL --progress-bar --proto '=https' --tlsv1.2 --connect-timeout 10 --retry 3 --retry-delay 2 \
-      -o "$out" "$url" || curl_status=$?
-  else
-    curl -fsSL --proto '=https' --tlsv1.2 --connect-timeout 10 --retry 3 --retry-delay 2 \
-      -o "$out" "$url" || curl_status=$?
+  fetch_one "$url" "$out" || curl_status=$?
+  if [ "$curl_status" -ne 0 ] && [ "$curl_status" -ne 23 ] && [ -n "${FALLBACK_BASE_URL:-}" ]; then
+    case $url in
+      "${BASE_URL}"/*)
+        fallback_url="${FALLBACK_BASE_URL}${url#"${BASE_URL}"}"
+        say "下载失败，改用 Gitee 镜像重试：${fallback_url}"
+        rm -f "$out"
+        curl_status=0
+        fetch_one "$fallback_url" "$out" || curl_status=$?
+        url=$fallback_url
+        ;;
+    esac
   fi
   if [ "$curl_status" -ne 0 ]; then
     rm -f "$out"
@@ -2035,6 +2085,65 @@ EOF
     'import json,sys; d=json.load(sys.stdin); assert d["base_url"].startswith("https://github.com/"), d["base_url"]' 2>/dev/null ||
     fail 1 "empty PMP_BASE_URL did not use GitHub releases"
 
+  # ── Gitee mirror fallback: default base only, version lookup, download ──
+  BASE_URL=$DEFAULT_BASE_URL
+  configure_fallback_base_url
+  [ "$FALLBACK_BASE_URL" = "$GITEE_BASE_URL" ] ||
+    fail 1 "default base URL did not enable Gitee fallback"
+  BASE_URL='https://mirror.example/pmp'
+  configure_fallback_base_url
+  [ -z "$FALLBACK_BASE_URL" ] || fail 1 "custom base URL enabled Gitee fallback"
+  fakebin="$tmp/fakebin"
+  mkdir -p "$fakebin"
+  cat >"$fakebin/curl" <<'FAKE_CURL'
+#!/bin/sh
+out=""
+url=""
+while [ "$#" -gt 0 ]; do
+  case $1 in
+    -o) out=$2; shift 2 ;;
+    -*) shift ;;
+    *) url=$1; shift ;;
+  esac
+done
+case $url in
+  *api.github.com*) exit 22 ;;
+  *gitee.com/api/v5/repos/*/releases/latest) printf '%s\n' '{"tag_name":"v9.9.9"}'; exit 0 ;;
+  *gitee.com/*/releases/download/*) printf 'gitee-payload\n' >"$out"; exit 0 ;;
+  *) exit 22 ;;
+esac
+FAKE_CURL
+  chmod 0755 "$fakebin/curl"
+  saved_path=$PATH
+  saved_base=$BASE_URL
+  saved_fallback=$FALLBACK_BASE_URL
+  saved_version=$VERSION
+  PATH="$fakebin:$PATH"
+  BASE_URL=$DEFAULT_BASE_URL
+  FALLBACK_BASE_URL=$GITEE_BASE_URL
+  VERSION=""
+  resolve_version >/dev/null
+  [ "$VERSION" = "v9.9.9" ] || fail 1 "Gitee latest-version fallback returned ${VERSION:-nothing}"
+  : >"$tmp/gitee-asset"
+  fetch "${DEFAULT_BASE_URL}/v9.9.9/pmpd-linux-musl" "$tmp/gitee-asset" >/dev/null
+  [ "$(cat "$tmp/gitee-asset")" = "gitee-payload" ] ||
+    fail 1 "Gitee download fallback wrote wrong content"
+  FALLBACK_BASE_URL=""
+  VERSION=""
+  fallback_status=0
+  ( resolve_version ) >/dev/null 2>&1 || fallback_status=$?
+  [ "$fallback_status" -eq 4 ] ||
+    fail 1 "resolve_version without fallback exited $fallback_status (want 4)"
+  fallback_status=0
+  ( fetch "${DEFAULT_BASE_URL}/v9.9.9/pmpd-linux-musl" "$tmp/no-fallback" ) >/dev/null 2>&1 ||
+    fallback_status=$?
+  [ "$fallback_status" -eq 4 ] ||
+    fail 1 "fetch without fallback exited $fallback_status (want 4)"
+  PATH=$saved_path
+  BASE_URL=$saved_base
+  FALLBACK_BASE_URL=$saved_fallback
+  VERSION=$saved_version
+
   # ── release verification: HTTPS download + SHA256SUMS only ──────────
   command -v sha256sum >/dev/null 2>&1 || fail 1 "sha256sum is required for the self-test"
   asset_file="$tmp/asset"
@@ -2305,6 +2414,7 @@ fi
 BIN_DIR=$PREFIX
 [ "$USER_MODE" -eq 1 ] && BIN_DIR="${PREFIX}/bin"
 BASE_URL=$(normalize_base_url "$BASE_URL")
+configure_fallback_base_url
 
 INIT=$(detect_init)
 [ -n "$BACKEND" ] || BACKEND=$INIT

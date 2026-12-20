@@ -38,7 +38,7 @@ sh install.sh --user --db-url 'postgres://user:password@host:5432/phira_mp_plus'
 
 退出码：`0` 成功；`2` 用法；`3` 环境不支持；`4` 下载/校验失败；`5` 数据库/依赖；`6` 配置；`7` 服务；`8` 健康失败；`9` 不可逆迁移后拒绝自动回滚。Linux 安装器支持 x86_64/aarch64；Windows 使用下一节的 `install.ps1`；不支持 macOS 服务端。
 
-升级前保存二进制 `.bak`、`VERSION.bak`、配置副本与 DB schema 快照；下载受限时可设置 `HTTPS_PROXY`，或用 `--version vX.Y.Z` / `--local-binary PATH` 跳过在线查询。下载默认走 GitHub Releases；可用 `PMP_BASE_URL=https://mirror.example/pmp`（或 `--base-url`）指向镜像/代理，必须为 `https://`，尾随 `/` 会归一化，镜像需提供相同 release 目录结构（建议同时指定 `--version`）。TTY 且非 `--json` 时显示下载进度条，否则保持安静；磁盘写满（curl 23）会给出明确提示。
+升级前保存二进制 `.bak`、`VERSION.bak`、配置副本与 DB schema 快照；下载受限时可设置 `HTTPS_PROXY`，或用 `--version vX.Y.Z` / `--local-binary PATH` 跳过在线查询。下载默认走 GitHub Releases，版本查询或下载失败时会自动回退 Gitee Releases 镜像；也可用 `PMP_BASE_URL=https://mirror.example/pmp`（或 `--base-url`）指向自建镜像/代理，必须为 `https://`，尾随 `/` 会归一化，镜像需提供相同 release 目录结构（显式基址不自动回退，建议同时指定 `--version`）。TTY 且非 `--json` 时显示下载进度条，否则保持安静；磁盘写满（curl 23）会给出明确提示。
 
 发布产物为静态 musl；x86_64 为通用 baseline（不要求 AVX2），安装前会检查 `/proc/cpuinfo` 的 `sse4_2`/`popcnt`，缺失时仅告警、不中止安装。
 
