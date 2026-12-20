@@ -58,14 +58,15 @@ jobs:
         shell: bash
         run: |
           set -o pipefail
-          cargo test --locked --workspace --all-features 2>&1 | tee /tmp/tests.log
+          cargo test --locked --workspace --all-features 2>&1 | tee "$RUNNER_TEMP/tests.log"
       - name: Publish test failure details
         if: failure()
         shell: bash
         run: |
           python3 - <<'PY'
-          import pathlib, re
-          text = pathlib.Path('/tmp/tests.log').read_text(errors='replace') if pathlib.Path('/tmp/tests.log').exists() else ''
+          import os, pathlib, re
+          log_path = pathlib.Path(os.environ.get('RUNNER_TEMP', '/tmp')) / 'tests.log'
+          text = log_path.read_text(errors='replace') if log_path.exists() else ''
           lines = text.splitlines()
           picked = []
           for i, line in enumerate(lines):
@@ -189,18 +190,19 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          cargo test --locked -p phira-mp-plus-server --lib --all-features --target x86_64-pc-windows-msvc -- openuds 2>&1 | tee /tmp/win-openuds.log
-          cargo test --locked -p phira-mp-plus-server --lib --all-features --target x86_64-pc-windows-msvc -- ui_client 2>&1 | tee /tmp/win-ui.log
-          cargo test --locked -p phira-mp-plus-server --lib --all-features --target x86_64-pc-windows-msvc -- persistence 2>&1 | tee /tmp/win-persistence.log
-          cargo test --locked -p phira-mp-plus-server --test pmp_client_cli --all-features --target x86_64-pc-windows-msvc 2>&1 | tee /tmp/win-cli.log
+          cargo test --locked -p phira-mp-plus-server --lib --all-features --target x86_64-pc-windows-msvc -- openuds 2>&1 | tee "$RUNNER_TEMP/win-openuds.log"
+          cargo test --locked -p phira-mp-plus-server --lib --all-features --target x86_64-pc-windows-msvc -- ui_client 2>&1 | tee "$RUNNER_TEMP/win-ui.log"
+          cargo test --locked -p phira-mp-plus-server --lib --all-features --target x86_64-pc-windows-msvc -- persistence 2>&1 | tee "$RUNNER_TEMP/win-persistence.log"
+          cargo test --locked -p phira-mp-plus-server --test pmp_client_cli --all-features --target x86_64-pc-windows-msvc 2>&1 | tee "$RUNNER_TEMP/win-cli.log"
       - name: Publish Windows test failure details
         if: failure()
         shell: bash
         run: |
           python3 - <<'PY'
-          import glob, pathlib, re
+          import glob, os, pathlib, re
           chunks = []
-          for path in sorted(glob.glob('/tmp/win-*.log')):
+          temp = os.environ.get('RUNNER_TEMP', '/tmp')
+          for path in sorted(glob.glob(os.path.join(temp, 'win-*.log'))):
               lines = pathlib.Path(path).read_text(errors='replace').splitlines()
               picked = []
               for i, line in enumerate(lines):

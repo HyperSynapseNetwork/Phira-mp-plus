@@ -573,6 +573,9 @@ mod tests {
                 panic!("worker must receive the event");
             };
             assert_eq!(worker.health().pending, 1);
+            // The real worker loop decrements pending as soon as it dequeues
+            // the event; mirror that here before acknowledging.
+            worker.pending.fetch_sub(1, Ordering::AcqRel);
             reply
                 .expect("authoritative events expect a reply")
                 .send(Ok(()))
@@ -599,6 +602,7 @@ mod tests {
             let Some(WorkerMessage::Event { reply, .. }) = rx.recv().await else {
                 panic!("worker must receive the event");
             };
+            worker.pending.fetch_sub(1, Ordering::AcqRel);
             worker.degraded.store(true, Ordering::Release);
             reply
                 .expect("authoritative events expect a reply")
