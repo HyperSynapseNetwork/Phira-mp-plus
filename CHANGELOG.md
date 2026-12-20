@@ -4,6 +4,10 @@
 
 ## Unreleased
 
+### Added
+
+- 可选内嵌 PostgreSQL 子进程（`embedded_postgres`）：使用系统 `initdb`/`pg_ctl`/`createdb` 与现有 `tokio::process`，不新增 Rust 依赖或 `Cargo.lock` 变更。启用后 `pmpd` 在启动前初始化并启动仅监听 `127.0.0.1` 的本地集群（非 root、Unix 数据目录 `0700`、trust + `sslmode=disable`），首次自动 initdb 并创建应用数据库，停机最后执行 `pg_ctl stop -m fast`（失败使停机非零退出），崩溃遗留集群下次启动复用；与外部 `database_url`/`PM_DATABASE_URL` 互斥，二进制缺失/权限不足/启动失败 fail-closed；`pmp-admin` 从配置推导同一 loopback URL。CI 新增 `embedded-pg-tests` job；Windows 暂仅代码路径适配，建议外部 PostgreSQL。
+
 ### Changed
 
 - 持久化精简：取消自研本地 WAL/dead-letter（`persistence/wal/`、marker、DLQ、WAL replay/compact/ACK、恢复扫描器及 `wal inspect`/`dead-letter list/replay` 命令），PostgreSQL 成为唯一持久化权威。权威事件（`UserAuthenticated`、`UserOffline`、`UserDisconnect`、`RoundCompleted`、`RoomSnapshot`）由有界 FIFO 持久化 worker 直接执行 PostgreSQL 事务，**提交成功后才向调用方 ACK**；重试耗尽返回错误并使 `/health/ready` 降级；非权威审计/统计事件 best-effort 写入，队列满或失败丢弃并计数。Touch/Judge 用户数据保留：`mp_round_player_data`、`mp_runtime_telemetry_*` 与 `HighFrequencyWriter` 批量写入路径不变。

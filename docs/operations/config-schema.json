@@ -25,7 +25,20 @@
     "log_retention_days": { "type": "integer", "minimum": 0, "default": 7 },
     "connection_rate_limit": { "type": "integer", "minimum": 1, "maximum": 10000, "default": 30 },
     "connection_rate_window": { "type": "integer", "minimum": 1, "maximum": 3600, "default": 10 },
-    "database_url": { "type": "string", "minLength": 1, "description": "PostgreSQL connection string; required unless PM_DATABASE_URL is set. Empty or missing fails startup." },
+    "database_url": { "type": "string", "description": "External PostgreSQL connection string; required unless PM_DATABASE_URL is set or embedded_postgres.enabled is true. Mutually exclusive with embedded mode." },
+    "embedded_postgres": {
+      "type": "object",
+      "description": "Managed local PostgreSQL subprocess using system PostgreSQL server binaries (initdb/pg_ctl/createdb); loopback-only, trust auth, non-root only.",
+      "properties": {
+        "enabled": { "type": "boolean", "default": false },
+        "data_dir": { "type": "string", "minLength": 1, "default": "data/postgres", "description": "No whitespace or quotes." },
+        "port": { "type": "integer", "minimum": 1024, "maximum": 65535, "default": 54329 },
+        "user": { "type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_]{0,62}$", "default": "pmp" },
+        "database": { "type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_]{0,62}$", "default": "pmp" },
+        "binaries_dir": { "oneOf": [{ "type": "null" }, { "type": "string", "minLength": 1 }], "default": null },
+        "timeout_secs": { "type": "integer", "minimum": 1, "maximum": 300, "default": 30 }
+      }
+    },
     "db_max_connections": { "type": "integer", "minimum": 1, "maximum": 1000, "default": 10 },
     "db_acquire_timeout_ms": { "type": "integer", "minimum": 1, "maximum": 60000, "default": 5000 },
     "db_statement_timeout_ms": { "type": "integer", "minimum": 0, "maximum": 600000, "default": 15000, "description": "Per-connection PostgreSQL statement_timeout; 0 disables it." },

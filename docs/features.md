@@ -148,6 +148,7 @@
 
 - **PostgreSQL 22 张表**：playtime、mp_users、mp_room_snapshots、mp_events、mp_user_room_history、mp_rounds、mp_round_player_data（合并触控/判定，UUID 主键 + 嵌套批）、mp_round_results、mp_runtime_telemetry_*、mp_runtime_persistence_meta、mp_runtime_retention_policies、mp_runtime_benchmark_reports、mp_settings、user_ip_history、mp_user_visits、mp_server_instances、mp_user_bans、mp_ip_bans、mp_room_bans、mp_room_whitelist、_pmp_schema_version
 - **PostgreSQL 事务权威**：权威事件（`UserAuthenticated`、`UserOffline`、`UserDisconnect`、`RoundCompleted`、`RoomSnapshot`）在单个 PostgreSQL 事务内提交成功后才 ACK 调用方；失败返回错误并使就绪探针降级，不写本地文件。非权威事件（`ServerEvent`、`UserRoomHistory`、`BenchmarkReport`）best-effort 写入，队列满或写入失败时丢弃并计入 `dropped`
+- **内嵌 PostgreSQL 子进程（可选）**：`embedded_postgres.enabled: true` 时由 `pmpd` 使用系统 `initdb`/`pg_ctl`/`createdb` 管理仅监听 `127.0.0.1` 的本地集群（Unix 数据目录 `0700`、trust + `sslmode=disable`、非 root 运行、首次自动 initdb/createdb、停机 `pg_ctl stop -m fast`）；与外部 `database_url`/`PM_DATABASE_URL` 互斥，二进制缺失/权限不足/启动失败均 fail-closed。不新增 Rust 依赖
 - **持久化 worker**：有界 FIFO 队列（2048，`persistence_queue_capacity`）；权威事件 3 次内联重试（100/300ms 退避），非权威事件单次尝试；`Flush`/`Shutdown` 作为同队列控制消息，按序等待先前事件处理完成；无本地 WAL/DLQ
 - **Touch/Judge 高频批写**：`HighFrequencyWriter` 以 256 条/500ms 批量写入 `mp_round_player_data` 与 `mp_runtime_telemetry_*`（重要用户数据，保留且不停写）；停机 flush 并核对 accepted/committed/dropped/pending
 - **遗留 WAL/DLQ**：不再写入或重放。启动恢复检测到未清空的旧 `data/persistence-worker.wal.jsonl` / `data/persistence-dead-letter.jsonl`、遗留 replay 文件或非 clean marker 时 fail-closed 拒绝启动，除非显式传入 `--ignore-legacy-wal`（文件保留、不重放）
@@ -176,6 +177,7 @@
 - **游玩**：ready_countdown_secs(60)、playing_timeout_offset_secs(60)、room_creation_enabled、chat_enabled
 - **Phira 上游**：phira_api_endpoint、HTTP 重试/退避/熔断
 - **WASM**：wasm_runtime（见插件节）
+- **数据库**：`database_url`（外部 PostgreSQL，必填）或 `embedded_postgres`（内嵌 PG 子进程；`enabled/data_dir/port/user/database/binaries_dir?/timeout_secs`，与 `database_url` 互斥）
 - **运行时**：persistence_queue_capacity、persistent_rooms_required
 - **保留**：`table_retention`（每表策略：`{max_rows?, days?, time_col?}`，仅限内置 PMP 表白名单；max_rows 超限清 80%、days 超期删；按时间/主键游标分批清理）。默认（DEC-08）事件流与运行遥测保留 30 天，核心数据永久保留；显式配置按表覆盖
 - **断线**：heartbeat_timeout(30s)、auth_timeout(15s)、dangle_grace(10s)、playing_reconnect_grace(15s)
@@ -312,7 +314,7 @@
 
 | 项 | 官方 | PMP |
 |---|---|---|
-| 数据库 | 无 | PostgreSQL 必填（`database_url`/`PM_DATABASE_URL`） |
+| 数据库 | 无 | PostgreSQL 必填（外部 `database_url`/`PM_DATABASE_URL`，或可选 `embedded_postgres` 内嵌子进程） |
 | 持久化文件 | 无 | `data/`（扩展数据、管理员/更新/插件辅助文件；权威数据在 PostgreSQL） |
 | 插件 | 无 | `plugins/`（WASM） |
 | 端口 | 游戏端口 | 游戏 + HTTP 双端口 + OpenUDS |

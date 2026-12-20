@@ -37,7 +37,7 @@ Crate 依赖：`phira-mp-common` → `phira-mp-macros`；`pmpd` → common、mac
 - **全局状态**：`server/state.rs` 的 `PlusServerState` 持有 `sessions`、`users`、`rooms`、`room_commands`、`persistence_worker`、`high_frequency_writer`、`plugin_manager`、`db_manager` 等；`handles()` 返回 `ServerHandles`。
 - **会话/用户**：`session.rs` 的 `Session`、`session_lifecycle.rs` 的 `User`；`user_registration_gate` 串行化同账号注册/替换；认证在 `session_auth.rs`，断线/封禁在 `server/disconnect.rs`、`ban.rs`。
 - **房间**：`room.rs` 的 `Room` 是广播总线；`room_actor/` 的 `RoomActorState` 由 per-room mailbox 持有。`room_actor/mod.rs` 注明已有房间的写变更经 `RoomCommandGateway`，并列出建房初始化等非 mailbox 路径。
-- **持久化**：`persistence/worker.rs` 的 `PersistenceWorker` 是有界 FIFO 队列 + 直接 PostgreSQL 写入：权威事件提交成功后才向调用方 ACK，非权威事件 best-effort 丢弃计数；`persistence/pipeline.rs` 调用 `DbManager` 的幂等事务方法；`persistence/legacy.rs` 检测旧版遗留 WAL/DLQ（fail-closed）；`db.rs` 的 `DbManager` 执行连接与 `sqlx::migrate!`。Touch/Judge 用户数据由 `persistence/high_frequency/` 批量写入 `mp_round_player_data` 与 `mp_runtime_telemetry_*`。
+- **持久化**：`persistence/worker.rs` 的 `PersistenceWorker` 是有界 FIFO 队列 + 直接 PostgreSQL 写入：权威事件提交成功后才向调用方 ACK，非权威事件 best-effort 丢弃计数；`persistence/pipeline.rs` 调用 `DbManager` 的幂等事务方法；`persistence/legacy.rs` 检测旧版遗留 WAL/DLQ（fail-closed）；`db.rs` 的 `DbManager` 执行连接与 `sqlx::migrate!`。Touch/Judge 用户数据由 `persistence/high_frequency/` 批量写入 `mp_round_player_data` 与 `mp_runtime_telemetry_*`。`embedded_postgres.rs` 实现可选的系统二进制内嵌 PG 子进程（`initdb`/`pg_ctl`/`createdb` + `tokio::process`；loopback-only、非 root、与 `database_url` 互斥），由 `main.rs` 在 `PlusServer::new` 前启动、停机最后停止；`server/config.rs` 的 `effective_database_url()` 在外部/内嵌模式间取值。
 - **插件**：`plugin.rs` 管理生命周期；`wasm_host.rs` 的 `WitPluginComponent` 加载 component；`wit_host/` 实现 host API；`plugin_http.rs` 管理 HTTP/SSE 注册与卸载。
 - **停机**：`main.rs` 用 `graceful_shutdown_timeout_secs` 形成共享 deadline，依次处理会话、插件、扩展持久化、高频写入与 `PersistenceWorker`；`server/config.rs` 将该值限制在 `1..=20`。
 
@@ -70,6 +70,13 @@ PM_REQUIRE_PG_TESTS=1 \
 cargo test --locked -p phira-mp-plus-server --all-features --test persistence_contracts
 ```
 
+`embedded-pg-tests` job：在 ubuntu-latest 上确保存在 PostgreSQL 服务端二进制后运行
+
+```bash
+PM_REQUIRE_EMBEDDED_PG=1 \
+cargo test --locked -p phira-mp-plus-server --all-features --test embedded_postgres_tests
+```
+
 `check-windows` job：Windows 目标 `cargo check`，并实际运行 `openuds`（Named Pipe）、`ui_client`、`persistence`、`pmp_client_cli` 测试。
 
 ## 测试入口
@@ -85,6 +92,7 @@ cargo test --locked -p phira-mp-plus-server --all-features --test persistence_co
 | `control_plane_contracts` | OpenUDS 单一控制面/headless 守卫；`pmp` 经 daemon 获取目录、无硬编码命令列表 |
 | `core_service_adapters` | OpenUDS 只读方法经 CoreService 分发与 parity（含 `capabilities`/`commands`） |
 | `docs_contracts` | README/docs/server_config/config-schema 契约 |
+| `embedded_postgres_tests` | 内嵌 PG 子进程启动/复用/迁移/停止（需系统 PostgreSQL 服务端二进制；`PM_REQUIRE_EMBEDDED_PG=1` 时缺失即失败；`PM_EMBEDDED_PG_BIN_DIR` 可指定 bin 目录） |
 | `persistence_contracts` | PG JSONB/迁移/留存、直接 PostgreSQL 权威（commit-then-ack/原子回滚/降级恢复）、遗留 WAL/DLQ fail-closed |
 | `phira_http_contracts` | 扫描 Phira HTTP 客户端源码路径与禁用模式 |
 | `plugin_timeout_tests` | 插件调用超时/取消语义 |
@@ -126,3 +134,4 @@ cargo test --locked -p phira-mp-plus-server --all-features --test persistence_co
 - **迁移**：`docs/versioning.md` 记录 `db_schema` 取 `migrations/` 最新时间戳且只新增前向迁移；`db.rs` 调用 `sqlx::migrate!`。
 - **停机**：`server/config.rs` 的 `graceful_shutdown_timeout_secs` 范围 `1..=20`；`main.rs` 停机流程使用同一 deadline，任一阶段失败返回错误。
 - **健康检查**：`plugin_http.rs` 注册 `/health/live`、`/health/ready`；`readiness_issues` 检查 shutdown、supervisor、`PersistenceHealth`（权威写入降级/worker 已关闭）与 PostgreSQL 探针。
+- **内嵌 PG**：`embedded_postgres.rs` 的 `EmbeddedPostgres::start/stop`；`EmbeddedPostgresConfig`（`data_dir`/`port`/`user`/`database`/`binaries_dir`/`timeout_secs`）在 `server/config.rs` 的 `PlusConfig.embedded_postgres`；`embedded_postgres.enabled` 与 `database_url`/`PM_DATABASE_URL` 互斥；`main.rs` 在 `PlusServer::new` 前启动，在 supervisor 停止后执行 `pg_ctl stop -m fast`（失败记 `ShutdownStage::EmbeddedPostgresStop`，非零退出）；`pmp-admin`/`backup.rs` 从配置推导同一 loopback URL，不自动拉起/停止集群。

@@ -209,6 +209,33 @@ jobs:
           PM_REQUIRE_PG_TESTS: "1"
         run: cargo test --locked -p phira-mp-plus-server --all-features --test persistence_contracts
 
+  embedded-pg-tests:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+      - uses: actions-rust-lang/setup-rust-toolchain@166cdcfd11aee3cb47222f9ddb555ce30ddb9659 # v1
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          key: embedded-pg-tests
+          cache-on-failure: true
+      - name: Ensure PostgreSQL server binaries
+        shell: bash
+        run: |
+          set -euo pipefail
+          if ! ls /usr/lib/postgresql/*/bin/initdb >/dev/null 2>&1 && ! command -v initdb >/dev/null 2>&1; then
+            sudo apt-get update
+            sudo apt-get install -y postgresql
+          fi
+          ls /usr/lib/postgresql/*/bin/initdb 2>/dev/null || command -v initdb
+      - name: Embedded PostgreSQL tests
+        env:
+          PM_REQUIRE_EMBEDDED_PG: "1"
+        run: cargo test --locked -p phira-mp-plus-server --all-features --test embedded_postgres_tests
+
   build:
     needs: [check]
     # 发布构建只在 main push 执行，供 build 产物归档；PR 只跑 check /
@@ -257,3 +284,30 @@ jobs:
           name: ${{ matrix.artifact }}
           path: ${{ matrix.artifact-path }}
           if-no-files-found: error
+
+  # Temporary CI-only formatter for feat/embedded-postgres.
+  auto-format:
+    if: github.event_name == 'pull_request' && github.head_ref == 'feat/embedded-postgres'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.head_ref }}
+          fetch-depth: 0
+      - uses: actions-rust-lang/setup-rust-toolchain@166cdcfd11aee3cb47222f9ddb555ce30ddb9659 # v1
+      - name: Format and push if changed
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo fmt --all
+          if git diff --quiet; then
+            echo "already formatted"
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git commit -m "style: apply rustfmt"
+          git push origin "HEAD:${GITHUB_HEAD_REF}"

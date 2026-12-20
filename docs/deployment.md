@@ -68,7 +68,7 @@ Invoke-WebRequest https://github.com/HyperSynapseNetwork/Phira-mp-plus/releases/
 
 ## 一、环境配置
 
-PMP 需要 **PostgreSQL**。`database_url` **必填**（留空会启动失败），也可通过环境变量 `PM_DATABASE_URL` 指定。
+PMP 需要 **PostgreSQL**。外部模式下 `database_url` **必填**（留空会启动失败），也可通过环境变量 `PM_DATABASE_URL` 指定；也可以启用 `embedded_postgres` 由 `pmpd` 管理本机 PostgreSQL 子进程（见下文「内嵌 PostgreSQL 子进程」）。
 
 ### 安装 PostgreSQL（Ubuntu/Debian）
 
@@ -80,14 +80,15 @@ sudo systemctl start postgresql
 ### 配置数据库
 
 ```bash
-# database_url 必填，不能留空
+# 外部模式：database_url 必填，不能留空；内嵌模式见 embedded_postgres
 sudo -u postgres psql -c "ALTER USER postgres PASSWORD 'your_password';"
 sudo -u postgres createdb phira_mp_plus
 ```
 
-> `database_url` **必填**（留空会启动失败）：PMP 需要 PostgreSQL 连接。
+> 外部模式下 `database_url` **必填**（留空会启动失败）：PMP 需要 PostgreSQL 连接。
 > 数据库需先创建（`createdb`），PMP 启动后自动 sqlx 迁移建表。
 > 以非 postgres 用户运行时，`localhost` 走密码认证，需先设置 postgres 密码（`ALTER USER`）。
+> 不想手工准备 PostgreSQL 时，可改用下方 `embedded_postgres` 内嵌子进程模式。
 
 ### 启动（环境变量方式）
 
@@ -229,7 +230,8 @@ wasm_runtime:
 | `log_retention_days` | `u32` | `7` | `log/` 日志保留天数（已完成日打包成 tar.gz，超保留期的明文/归档删除；0 = 不清理），默认 7 天。 |
 | `connection_rate_limit` | `u32` | `30` | 每个统计窗口内允许的连接次数。 |
 | `connection_rate_window` | `u32` | `10` | 连接限速窗口，单位秒。 |
-| `database_url` | `String` | 无（必填） | PostgreSQL 连接串，格式 `postgres://user:password@host:port/dbname`。空串/未设置启动失败，也可通过 `PM_DATABASE_URL` 提供；数据库需预先创建（PMP 只执行迁移，不会建库）。 |
+| `database_url` | `String` | 无（外部模式必填） | 外部 PostgreSQL 连接串，格式 `postgres://user:password@host:port/dbname`。与 `embedded_postgres.enabled: true` 互斥；外部模式下空串/未设置启动失败，也可通过 `PM_DATABASE_URL` 提供；数据库需预先创建（PMP 只执行迁移，不会建库）。 |
+| `embedded_postgres` | `object` | 关闭 | 内嵌 PostgreSQL 子进程配置：`{ enabled, data_dir, port, user, database, binaries_dir?, timeout_secs }`。启用后 `database_url`/`PM_DATABASE_URL` 必须留空；由 `pmpd` 调用系统 `initdb`/`pg_ctl`/`createdb` 管理 loopback-only 本地集群（非 root 运行）。详见「内嵌 PostgreSQL 子进程」。 |
 | `db_max_connections` | `u32` | `10` | PostgreSQL 连接池上限，范围 1..=1000。高并发部署按实际连接需求提高。 |
 | `db_acquire_timeout_ms` | `u64` | `5000` | 从连接池获取连接的最长等待时间（毫秒），范围 1..=60000。 |
 | `db_statement_timeout_ms` | `u64` | `15000` | 每条池连接生效的 PostgreSQL `statement_timeout`（毫秒）；0 表示禁用。单条语句超过该预算会报错而不是无限占用连接。 |
@@ -337,7 +339,7 @@ config reload
 
 ### 统一 PostgreSQL 持久化
 
-PMP 需要 PostgreSQL，`database_url` 必填（也可通过 `PM_DATABASE_URL` 提供）；空串/未设置启动失败。数据库需预先创建（PMP 只执行迁移，不会建库）。所有结构化数据统一写入 PostgreSQL。
+PMP 需要 PostgreSQL：外部模式下 `database_url` 必填（也可通过 `PM_DATABASE_URL` 提供），空串/未设置启动失败，数据库需预先创建（PMP 只执行迁移，不会建库）；也可以启用 `embedded_postgres` 由 `pmpd` 管理本地子进程集群（与 `database_url` 互斥，详见「内嵌 PostgreSQL 子进程」）。所有结构化数据统一写入 PostgreSQL。
 
 连接池大小由 `db_max_connections` 控制（默认 10），获取连接最长等待 `db_acquire_timeout_ms`（默认 5000ms）。每条新建池连接都会执行会话级 `SET statement_timeout` / `SET lock_timeout` / `SET idle_in_transaction_session_timeout`，对应默认值 15000ms / 5000ms / 30000ms；三项均可设为 0 表示禁用。这些预算防止单条慢语句、长期等锁或遗留空闲事务耗尽连接池，数据库侧超时后相应操作返回错误而不会无限挂起。
 
@@ -363,6 +365,36 @@ table_retention:
   mp_runtime_telemetry_items: { days: 0 }
 
 ```
+
+### 内嵌 PostgreSQL 子进程（`embedded_postgres`）
+
+不想手工部署 PostgreSQL 时，可让 `pmpd` 通过**系统已安装的 PostgreSQL 服务端二进制**（`initdb`、`pg_ctl`、`postgres`、`createdb`）管理一个仅监听 `127.0.0.1` 的本地集群；不新增 Rust 依赖，也不需要更新 `Cargo.lock`。
+
+```yaml
+database_url: ""            # 必须留空（且不要设置 PM_DATABASE_URL）
+embedded_postgres:
+  enabled: true
+  data_dir: data/postgres   # 不能含空白或引号；Unix 下权限收紧为 0700
+  port: 54329               # 1024..=65535；仅监听 127.0.0.1
+  user: pmp                 # [A-Za-z_][A-Za-z0-9_]*（initdb 创建的超级用户）
+  database: pmp             # [A-Za-z_][A-Za-z0-9_]*（首次启动自动 createdb）
+  # binaries_dir: /usr/lib/postgresql/16/bin   # 默认从 PATH 查找
+  timeout_secs: 30          # initdb / pg_ctl 就绪与停止等待（1..=300）
+```
+
+行为与约束：
+
+- **依赖**：需要 PostgreSQL 服务端包（Debian/Ubuntu：`postgresql`；RHEL 系：`postgresql-server`）。二进制不在 PATH 时用 `binaries_dir` 指定（如 `/usr/lib/postgresql/16/bin`）。找不到 `initdb`/`pg_ctl`/`createdb` 时启动 **fail-closed** 并提示安装或设置 `binaries_dir`。
+- **非 root**：PostgreSQL 服务端拒绝以 root 运行；`pmpd` 以 root 启动内嵌模式会在启动前 fail-closed，请改用普通用户运行（或外部 `database_url`）。系统级安装建议使用专用服务账号。
+- **首次启动**：`data_dir` 不存在或无 `PG_VERSION` 时自动执行 `initdb --auth=trust --encoding=UTF8 --no-locale`；随后 `pg_ctl start` 以 `-h 127.0.0.1 -p <port>`（Unix 额外 `-k <data_dir>` 放置 Unix socket）启动，等待 TCP ready 后创建应用数据库。`initdb` 输出与 `pg_ctl` 启动日志写入 `<data_dir>/pmpd-postgres.log`；失败时错误信息带日志尾部。
+- **认证/监听面**：仅 TCP `127.0.0.1` 与数据目录内 Unix socket；本地 `trust` 认证且连接串带 `sslmode=disable`——不要把 `data_dir` 暴露给不可信用户，也不要改监听地址。
+- **与外部模式互斥**：`embedded_postgres.enabled: true` 与 `database_url`/`PM_DATABASE_URL` 只能二选一，配置校验失败即拒绝启动；外部 PostgreSQL 模式行为不受影响。
+- **崩溃/复用**：上次进程异常退出遗留的集群会在下次启动时通过 `pg_ctl status` 检测并复用；优雅停机时在持久化 worker、心跳与受监督任务全部结束后执行 `pg_ctl stop -m fast`（失败会使停机非零退出且不视为干净重启）。`kill -9` 后可能残留 PostgreSQL 进程，下次启动会复用并在停机时停止。
+- **备份/恢复**：`pmp-admin` 会从配置中的 `embedded_postgres` 推导同一 loopback URL，仍使用 `pg_dump`/`pg_restore`。由于 `pmpd` 停机时会停止内嵌集群：备份请在 `pmpd` 运行期间执行（在线 `pg_dump`），或先手动启动集群；恢复必须先停 `pmpd`，内嵌模式下请手动启动集群后再运行 `pmp-admin backup restore`，完成后再停止 PG（或临时改用外部 PostgreSQL 执行恢复）。手动启动示例：`pg_ctl -D <data_dir> -l <data_dir>/pmpd-postgres.log -o "-p <port> -h 127.0.0.1" -w start`（Unix 可加 `-k <data_dir>`）。`pmp-admin` 不会自动拉起/停止内嵌集群。
+- **Windows**：代码路径按平台处理 `.exe` 与参数差异，但 PostgreSQL 服务端在 Windows 下对服务账号/权限敏感；当前 CI 仅验证 Linux 内嵌启动/迁移/停止，Windows 建议使用外部 PostgreSQL（或手动验证后启用）。
+- **已有外部数据**：内嵌模式首次会创建空集群，不会自动迁移外部数据库数据；切换前请用 `pmp-admin backup create` + `pmp-admin backup restore` 或逻辑导出导入。
+
+**切换注意**：从旧版本升级时先按「从旧版本升级（遗留 WAL/DLQ）」清空旧 WAL/DLQ；切换到内嵌模式前确认 `database_url` 已清空且 `PM_DATABASE_URL`/`PM_DATABASE_URL_FILE` 未设置。
 
 ### 持久化内部策略（配置键 `runtime`）
 
@@ -783,6 +815,7 @@ journalctl -u pmpd -n 100 --no-pager
 - 数据库连接失败：检查 `database_url` 和 PostgreSQL 状态；权威写入失败时日志会出现 `authoritative persistence write failed`，`/health/ready` 降级，恢复后的下一次权威写入成功会清除降级
 - 遗留 WAL/DLQ：启动日志出现 `legacy WAL/dead-letter persistence artifacts` 时按「从旧版本升级」处理（先用旧版本清空，或确认可丢弃后传 `--ignore-legacy-wal`；文件不会被删除）
 - 非权威审计/统计事件丢失：检查 `runtime` 诊断中的 `dropped` 与 `db_dispatch_failures`；这些事件为 best-effort，不影响就绪状态
+- 内嵌 PG 启动失败：查看 `<data_dir>/pmpd-postgres.log`；确认以非 root 运行、`initdb`/`pg_ctl`/`createdb` 在 PATH 或 `embedded_postgres.binaries_dir` 中、端口未被占用、`data_dir` 权限可写；`database_url`/`PM_DATABASE_URL` 已清空
 
 #### 插件问题
 

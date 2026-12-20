@@ -442,6 +442,39 @@ fn backup_create_uses_environment_dsn_over_config() {
 }
 
 #[test]
+fn backup_create_uses_embedded_postgres_loopback_url() {
+    let fixture = Fixture::new("embedded-pg-url");
+    fs::write(
+        &fixture.config,
+        "port: 12346\ndatabase_url: \"\"\nembedded_postgres:\n  enabled: true\n  port: 54329\n  user: pmp\n  database: pmp\n",
+    )
+    .unwrap();
+    let output = run({
+        let mut command = fixture.command(&fixture.fake_bin);
+        command
+            .args(["backup", "create"])
+            .arg(&fixture.output)
+            .arg("--config")
+            .arg(&fixture.config)
+            .arg("--data-dir")
+            .arg(&fixture.data)
+            .arg("--plugins-dir")
+            .arg(&fixture.plugins);
+        command
+    });
+    assert!(
+        output.status.success(),
+        "stderr={}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let args = fs::read_to_string(&fixture.args_log).unwrap();
+    assert!(
+        args.contains("PGDATABASE=postgres://pmp@127.0.0.1:54329/pmp?sslmode=disable"),
+        "{args}"
+    );
+}
+
+#[test]
 fn backup_create_fails_when_pg_dump_is_missing() {
     let fixture = Fixture::new("missing-pg-dump");
     let output = run({

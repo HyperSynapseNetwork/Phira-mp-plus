@@ -42,6 +42,9 @@ pub const PLUGINS_SUBDIR: &str = "plugins";
 pub const EXTENSIONS_FILE_NAME: &str = "extensions.json";
 pub const DEFAULT_EXTENSIONS_PATH: &str = "data/extensions.json";
 pub const DEFAULT_PLUGINS_DIR: &str = "plugins";
+const EMBEDDED_POSTGRES_DEFAULT_PORT: u16 = 54329;
+const EMBEDDED_POSTGRES_DEFAULT_USER: &str = "pmp";
+const EMBEDDED_POSTGRES_DEFAULT_DATABASE: &str = "pmp";
 
 /// Result of a backup verification.
 #[derive(Debug)]
@@ -144,7 +147,9 @@ pub fn read_config_file(path: &Path) -> Result<ConfigPaths, String> {
         .ok_or_else(|| format!("config '{}' must be a YAML mapping", path.display()))?;
 
     Ok(ConfigPaths {
-        database_url: yaml_string(root, "database_url"),
+        database_url: yaml_string(root, "database_url")
+            .filter(|url| !url.trim().is_empty())
+            .or_else(|| embedded_database_url(root)),
         extensions_path: yaml_string(root, "extensions_file"),
         plugins_dir: yaml_string(root, "plugins_dir"),
     })
@@ -154,6 +159,50 @@ fn yaml_string(map: &serde_yaml::Mapping, key: &str) -> Option<String> {
     map.get(Value::String(key.to_string()))
         .and_then(Value::as_str)
         .map(str::to_string)
+}
+
+/// Derive the managed embedded PostgreSQL loopback URL from the config file,
+/// mirroring `EmbeddedPostgresConfig::database_url`.
+fn embedded_database_url(root: &serde_yaml::Mapping) -> Option<String> {
+    let embedded = root
+        .get(Value::String("embedded_postgres".to_string()))
+        .and_then(Value::as_mapping)?;
+    let enabled = embedded
+        .get(Value::String("enabled".to_string()))
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    if !enabled {
+        return None;
+    }
+    let port = embedded
+        .get(Value::String("port".to_string()))
+        .and_then(Value::as_u64)
+        .unwrap_or(u64::from(EMBEDDED_POSTGRES_DEFAULT_PORT));
+    if !(1024..=65535).contains(&port) {
+        return None;
+    }
+    let user = yaml_string(embedded, "user")
+        .filter(|value| !value.trim().is_empty())
+        .unwrap_or_else(|| EMBEDDED_POSTGRES_DEFAULT_USER.to_string());
+    let database = yaml_string(embedded, "database")
+        .filter(|value| !value.trim().is_empty())
+        .unwrap_or_else(|| EMBEDDED_POSTGRES_DEFAULT_DATABASE.to_string());
+    if !is_simple_identifier(&user) || !is_simple_identifier(&database) {
+        return None;
+    }
+    Some(format!(
+        "postgres://{user}@127.0.0.1:{port}/{database}?sslmode=disable"
+    ))
+}
+
+fn is_simple_identifier(value: &str) -> bool {
+    let mut chars = value.chars();
+    let Some(first) = chars.next() else {
+        return false;
+    };
+    value.len() <= 63
+        && (first.is_ascii_alphabetic() || first == '_')
+        && chars.all(|ch| ch.is_ascii_alphanumeric() || ch == '_')
 }
 
 /// Create a complete backup in a new timestamped directory.
@@ -1219,6 +1268,40 @@ mod tests {
 
         let err = validate_backup_inputs(&options).unwrap_err();
         assert!(err.contains("extensions data"), "{err}");
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn embedded_config_derives_loopback_database_url() {
+        let root = temp_dir("embedded-config");
+        let config = root.join("server_config.yml");
+        fs::write(
+            &config,
+            b"port: 12346\ndatabase_url: \"\"\nembedded_postgres:\n  enabled: true\n  port: 54329\n  user: pmp\n  database: pmp\n",
+        )
+        .unwrap();
+        let paths = read_config_file(&config).unwrap();
+        assert_eq!(
+            paths.database_url.as_deref(),
+            Some("postgres://pmp@127.0.0.1:54329/pmp?sslmode=disable")
+        );
+
+        fs::write(
+            &config,
+            b"port: 12346\nembedded_postgres:\n  enabled: false\n",
+        )
+        .unwrap();
+        assert_eq!(read_config_file(&config).unwrap().database_url, None);
+
+        fs::write(
+            &config,
+            b"port: 12346\ndatabase_url: postgres://explicit/db\nembedded_postgres:\n  enabled: true\n",
+        )
+        .unwrap();
+        assert_eq!(
+            read_config_file(&config).unwrap().database_url.as_deref(),
+            Some("postgres://explicit/db")
+        );
         let _ = fs::remove_dir_all(&root);
     }
 }

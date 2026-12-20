@@ -47,6 +47,7 @@ pub mod command_registry;
 pub mod core_service;
 pub mod crypto;
 pub mod db;
+pub mod embedded_postgres;
 pub mod error;
 pub mod event_bus;
 pub mod extensions;
