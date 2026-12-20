@@ -27,6 +27,7 @@
 - **结算**：全员完成/abort → PostgreSQL 单事务持久化 RoundCompleted（提交成功后确认）→ 广播 StartRound + **本地化结算排行**（成绩/准确率/std/FC/判定/弃权）→ GameEnd → 回 SelectChart
 - **循环模式**：整局结束房主按用户列表轮转
 - **房主管理**：`SetHost`、首个非 monitor 加入者成为房主、系统房主（host=-1）
+- **消息显示去重（房主/开局）**：真实用户房主变更（`SetHost`、房主踢出、离开、`RemoveUser` 自动转移）只广播官方 `NewHost`，不再追加 `user-became-host`/`host-transferred-to` 系统聊天；管理员 `StartRoom` 只广播官方 `GameStart { user: 0 }`，不再追加 `admin-started-game` 聊天。**系统房主**（`NewHost { user: -1 }`）保留一条 `host-set-to-system` 说明聊天（官方 `NewHost` 无真实用户名可渲染）。官方客户端本地渲染对应的本地化提示；插件 `send_chat` 行为不变
 - **监视者**：房间 monitor（接收 RoomEvent/UserVisit）、游戏 monitor（实时 Touches/Judges）；绕过锁定/人数/状态门槛
 - **隐藏房间**：`-` 前缀默认隐藏、`SetHidden` 动态切换；不出现在公开列表
 - **持久空房间**：`create_empty_room`、`set_persistent_empty`；快照 debounce 500ms 持久化；启动恢复
@@ -54,7 +55,7 @@
 - **命令权限**：Normal/Console/Monitor 权限区分，拒绝映射官方错误响应
 - **速率限制**：Chat 10 突发、3/s；RoomOp 20 突发、6/s；Api 12 突发、3/s
 - **会话容量**：`max_sessions`（4096）+ `max_pending_auth`（256）
-- **欢迎语**：本地化欢迎消息（en-US/zh-CN/zh-TW **三语键集一致**，按用户语言渲染；**单文件配置** = server_config.yml 的 `welcome` 段，缺省回落内置国际化且随版本更新）
+- **欢迎语**：本地化欢迎消息（en-US/zh-CN/zh-TW **三语键集一致**，按用户语言渲染；**单文件配置** = `server_config.yml` 的 `welcome` 段，缺省回落内置国际化且随版本更新）。占位符含 `[user_name]`、`[user_id]`、`[server_name]`（未配置时回退 `Phira-mp+`）、`[player-count]`/`[players]`、`[playtime]`、`[playtime <id>]`、`[top_playtime]`（Top 10）、`[active_rooms]`（最多 10 个）、`[time]`（本地时间，`show_time=true` 时按 `welcome.time_format` 渲染）；完整清单与规则见[配置参考](reference/config.md)的「欢迎语」
 - **登录统计**：`mp_user_visits`（幂等）、playtime 累计、login_count 对账
 
 ---
