@@ -2,6 +2,12 @@
 
 近期版本摘要如下；更早版本见 GitHub Releases 与对应 tag。
 
+## 2.2.1
+
+### Fixed
+
+- 修复自动发布（Bump Version → Release）后 Benchmark 工作流不触发、README 性能参考数据停留在旧版本的问题：`release.yml` 在发布完成后显式 `workflow_dispatch` 触发 `benchmark.yml`（headless 一次性入口 `pmpd benchmark run ramp ... --output json --headless`），不再依赖被 GITHUB_TOKEN 抑制的 `release: published` / `workflow_run` 链；保留 `release: published` 触发以覆盖在网页手工发布的 Release。
+
 ## 2.2.0
 
 ### Added

@@ -3,12 +3,12 @@ name: Benchmark
 on:
   release:
     types: [published]
-  # GitHub suppresses workflow runs caused by the repository GITHUB_TOKEN except
-  # workflow_dispatch/repository_dispatch. release.yml publishes with that token,
-  # so this fallback guarantees a benchmark after a successful Release run.
-  workflow_run:
-    workflows: ["Release"]
-    types: [completed]
+  # release.yml publishes the Release with GITHUB_TOKEN, so GitHub suppresses the
+  # resulting `release: published` event, and a workflow_run chain from the
+  # bot-dispatched Release run is not guaranteed either. release.yml therefore
+  # dispatches this workflow explicitly after publishing (workflow_dispatch is
+  # allowed for GITHUB_TOKEN). `release: published` still covers Releases created
+  # by hand from the web UI.
   workflow_dispatch:
 
 # The release event runs on the tag ref. Checkout main explicitly (the release
@@ -26,10 +26,7 @@ env:
 
 jobs:
   benchmark:
-    if: >-
-      github.repository == 'HyperSynapseNetwork/Phira-mp-plus' &&
-      (github.event_name != 'workflow_run' ||
-       github.event.workflow_run.conclusion == 'success')
+    if: github.repository == 'HyperSynapseNetwork/Phira-mp-plus'
     runs-on: ubuntu-latest
     steps:
       - name: Enforce main branch for manual dispatch
