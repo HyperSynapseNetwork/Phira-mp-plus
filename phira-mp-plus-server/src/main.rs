@@ -240,7 +240,7 @@ async fn run(mut args: Args) -> Result<()> {
         return Err(e.into());
     }
 
-    let _log_guard = phira_mp_plus_server::logging::init(&args.log_file, None)?;
+    let _log_guard = phira_mp_plus_server::logging::init(&args.log_file)?;
     config_load.report(&args.config);
 
     // Optional managed local PostgreSQL cluster ("embedded" mode). It must be

@@ -14,59 +14,10 @@ use tracing_subscriber::{fmt, prelude::*, EnvFilter};
 /// The sender is stored during `init()`; the OpenUDS server takes the
 /// receiver via [`take_openuds_log_rx`] and forwards formatted log lines to
 /// sessions subscribed to the `"logs"` stream.  Bounded: when the broker is
-/// slow the newest message is dropped (matching the TUI channel) so the
-/// tracing subscriber never blocks.
+/// slow the newest message is dropped so the tracing subscriber never blocks.
 static OPENUDS_LOG_TX: OnceLock<mpsc::Sender<crate::history::LogHistoryEntry>> = OnceLock::new();
 static OPENUDS_LOG_RX: OnceLock<Mutex<Option<mpsc::Receiver<crate::history::LogHistoryEntry>>>> =
     OnceLock::new();
-
-enum ChannelWriter {
-    Sink,
-    Channel(mpsc::Sender<String>, Vec<u8>),
-}
-
-impl Write for ChannelWriter {
-    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        match self {
-            Self::Sink => Ok(buf.len()),
-            Self::Channel(_, pending) => {
-                pending.extend_from_slice(buf);
-                Ok(buf.len())
-            }
-        }
-    }
-
-    fn flush(&mut self) -> io::Result<()> {
-        if let Self::Channel(tx, pending) = self {
-            if !pending.is_empty() {
-                let message = String::from_utf8_lossy(pending).into_owned();
-                pending.clear();
-                // try_send 不阻塞 tracing subscriber；channel 满时丢弃本条新日志（不逐出旧日志）
-                let _ = tx.try_send(message);
-            }
-        }
-        Ok(())
-    }
-}
-
-impl Drop for ChannelWriter {
-    fn drop(&mut self) {
-        let _ = self.flush();
-    }
-}
-
-struct ChannelWriterFactory(Option<mpsc::Sender<String>>);
-
-impl<'a> fmt::MakeWriter<'a> for ChannelWriterFactory {
-    type Writer = ChannelWriter;
-
-    fn make_writer(&'a self) -> Self::Writer {
-        match &self.0 {
-            Some(tx) => ChannelWriter::Channel(tx.clone(), Vec::new()),
-            None => ChannelWriter::Sink,
-        }
-    }
-}
 
 /// OpenUDS 日志输出与 `logs.history` 共用同一个 occurrence 入口，
 /// 因而 history 和 live stream 对同一日志使用完全相同的 `seq`。
@@ -111,17 +62,13 @@ impl Drop for OpenUdsHistorySink {
     }
 }
 
-struct StdoutWriter(bool);
+struct StdoutWriter;
 
 impl<'a> fmt::MakeWriter<'a> for StdoutWriter {
     type Writer = Box<dyn Write + Send + Sync>;
 
     fn make_writer(&'a self) -> Self::Writer {
-        if self.0 {
-            Box::new(io::sink())
-        } else {
-            Box::new(io::stdout())
-        }
+        Box::new(io::stdout())
     }
 }
 
@@ -641,7 +588,7 @@ pub struct LogGuard {
     _worker: WorkerGuard,
 }
 
-pub fn init(file_name: &str, tui_tx: Option<mpsc::Sender<String>>) -> Result<LogGuard> {
+pub fn init(file_name: &str) -> Result<LogGuard> {
     let log_dir = Path::new("log");
     if log_dir.exists() && !log_dir.is_dir() {
         anyhow::bail!("'log' exists and is not a directory");
@@ -659,7 +606,6 @@ pub fn init(file_name: &str, tui_tx: Option<mpsc::Sender<String>>) -> Result<Log
         .add_directive("reqwest=info".parse()?)
         .add_directive("wasmtime=info".parse()?);
 
-    let has_tui = tui_tx.is_some();
     let log_format = std::env::var("RUST_LOG_FORMAT").unwrap_or_default();
 
     // Create the OpenUDS log-stream channel.  The broker task is started by
@@ -684,14 +630,10 @@ pub fn init(file_name: &str, tui_tx: Option<mpsc::Sender<String>>) -> Result<Log
             .with_filter(filter.clone());
         let stdout_layer = fmt::layer()
             .json()
-            .with_writer(RedactingMakeWriter(StdoutWriter(has_tui)))
+            .with_writer(RedactingMakeWriter(StdoutWriter))
             .with_ansi(false)
             .with_current_span(true)
             .with_span_list(true)
-            .with_filter(filter.clone());
-        let tui_layer = fmt::layer()
-            .with_writer(RedactingMakeWriter(ChannelWriterFactory(tui_tx)))
-            .with_ansi(false)
             .with_filter(filter.clone());
         // OpenUDS live + history share one occurrence sequence. Exclude benchmark
         // bursts so the bounded history/live channel remains operationally useful.
@@ -709,7 +651,6 @@ pub fn init(file_name: &str, tui_tx: Option<mpsc::Sender<String>>) -> Result<Log
             .with(RateLimitLayer::new(RATE_LIMIT_BURST))
             .with(json_file_layer)
             .with(stdout_layer)
-            .with(tui_layer)
             .with(openuds_layer)
             .init();
     } else {
@@ -720,11 +661,7 @@ pub fn init(file_name: &str, tui_tx: Option<mpsc::Sender<String>>) -> Result<Log
             .with_ansi(false)
             .with_filter(filter.clone());
         let stdout_layer = fmt::layer()
-            .with_writer(RedactingMakeWriter(StdoutWriter(has_tui)))
-            .with_ansi(false)
-            .with_filter(filter.clone());
-        let tui_layer = fmt::layer()
-            .with_writer(RedactingMakeWriter(ChannelWriterFactory(tui_tx)))
+            .with_writer(RedactingMakeWriter(StdoutWriter))
             .with_ansi(false)
             .with_filter(filter.clone());
         let mut openuds_filter = filter.clone();
@@ -741,7 +678,6 @@ pub fn init(file_name: &str, tui_tx: Option<mpsc::Sender<String>>) -> Result<Log
             .with(RateLimitLayer::new(RATE_LIMIT_BURST))
             .with(file_layer)
             .with(stdout_layer)
-            .with(tui_layer)
             .with(openuds_layer)
             .init();
     }
