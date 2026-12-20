@@ -495,10 +495,8 @@ async fn run_lifecycle_maintenance(
             .map(|d| d.as_millis() as i64)
             .unwrap_or(0);
         let room = Arc::clone(&actor.room);
-        let lc = crate::room_actor::lifecycle::DefaultRoomLifecycle::new(
-            room,
-            Arc::clone(&actor.state),
-        );
+        let lc =
+            crate::room_actor::lifecycle::DefaultRoomLifecycle::new(room, Arc::clone(&actor.state));
         crate::room_actor::handler::tick_progress_notices(&lc, as_, now).await;
     }
 

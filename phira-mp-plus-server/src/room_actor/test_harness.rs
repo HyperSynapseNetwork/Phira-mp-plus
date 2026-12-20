@@ -701,8 +701,7 @@ impl RoomHarness {
 
     /// Drive the same periodic progress push used by the mailbox lifecycle tick.
     pub async fn tick_progress(&mut self, now_ms: i64) {
-        super::handler::tick_progress_notices(&self.lifecycle, &mut self.actor.state, now_ms)
-            .await;
+        super::handler::tick_progress_notices(&self.lifecycle, &mut self.actor, now_ms).await;
     }
 
     /// Drive the same force-start entry point used by the ready countdown.

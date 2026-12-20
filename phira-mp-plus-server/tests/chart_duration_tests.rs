@@ -8,10 +8,10 @@
 //! - progress notices report pending/unavailable at most once and resume when
 //!   a plausible duration arrives.
 
+use phira_mp_common::{Message, ServerCommand};
 use phira_mp_plus_server::room::InternalRoomState;
 use phira_mp_plus_server::room_actor::actor::ChartDurationState;
 use phira_mp_plus_server::room_actor::test_harness::{RoomHarness, TestRoomCommand};
-use phira_mp_common::{Message, ServerCommand};
 
 const CHART_ID: i32 = 7;
 const NEXT_CHART_ID: i32 = 8;
@@ -42,7 +42,11 @@ async fn select_chart(harness: &mut RoomHarness, chart_id: i32) {
             chart_name: format!("chart-{chart_id}"),
         })
         .await;
-    assert!(result.is_ok(), "SetChart failed: {:?}", result.error_message());
+    assert!(
+        result.is_ok(),
+        "SetChart failed: {:?}",
+        result.error_message()
+    );
     assert_eq!(harness.actor.state.chart, Some(chart_id));
     assert_eq!(
         harness.actor.state.chart_duration_state,
@@ -80,11 +84,19 @@ async fn playing_room(room_id: &str) -> RoomHarness {
     harness.set_host(Some(1));
     select_chart(&mut harness, CHART_ID).await;
     let phase = harness.execute(TestRoomCommand::EnterReadyPhase).await;
-    assert!(phase.is_ok(), "EnterReadyPhase failed: {:?}", phase.error_message());
+    assert!(
+        phase.is_ok(),
+        "EnterReadyPhase failed: {:?}",
+        phase.error_message()
+    );
     let ready = harness
         .execute(TestRoomCommand::SetReady { user_id: 2 })
         .await;
-    assert!(ready.is_ok(), "SetReady failed: {:?}", ready.error_message());
+    assert!(
+        ready.is_ok(),
+        "SetReady failed: {:?}",
+        ready.error_message()
+    );
     assert!(harness.is_playing(), "two ready players must enter Playing");
     harness
 }
@@ -196,7 +208,11 @@ async fn progress_reports_pending_once_then_resumes_when_ready() {
     let register = harness
         .execute(TestRoomCommand::RegisterProgress { user_id: 2 })
         .await;
-    assert!(register.is_ok(), "RegisterProgress failed: {:?}", register.error_message());
+    assert!(
+        register.is_ok(),
+        "RegisterProgress failed: {:?}",
+        register.error_message()
+    );
     let base = now_ms();
     let after_register = chat_contents(&harness);
     assert_eq!(
@@ -268,10 +284,7 @@ async fn progress_reports_unavailable_once_then_resumes_when_ready() {
         "a later Ready state must resume progress updates"
     );
     harness.tick_progress(base + 62_000).await;
-    assert_eq!(
-        count_containing(&chat_contents(&harness), "Progress:"),
-        2
-    );
+    assert_eq!(count_containing(&chat_contents(&harness), "Progress:"), 2);
 }
 
 #[tokio::test]
@@ -281,7 +294,10 @@ async fn round_end_clears_duration_and_progress_notice_state() {
         .execute(TestRoomCommand::RegisterProgress { user_id: 2 })
         .await;
     set_duration(&mut harness, Some(120.0), Some(CHART_ID)).await;
-    assert_eq!(harness.actor.state.chart_duration_state, ChartDurationState::Ready);
+    assert_eq!(
+        harness.actor.state.chart_duration_state,
+        ChartDurationState::Ready
+    );
 
     let submit = harness
         .execute(TestRoomCommand::SubmitResult {
@@ -289,17 +305,28 @@ async fn round_end_clears_duration_and_progress_notice_state() {
             round_id: None,
         })
         .await;
-    assert!(submit.is_ok(), "SubmitResult failed: {:?}", submit.error_message());
+    assert!(
+        submit.is_ok(),
+        "SubmitResult failed: {:?}",
+        submit.error_message()
+    );
     let submit = harness
         .execute(TestRoomCommand::SubmitResult {
             user_id: 2,
             round_id: None,
         })
         .await;
-    assert!(submit.is_ok(), "SubmitResult failed: {:?}", submit.error_message());
+    assert!(
+        submit.is_ok(),
+        "SubmitResult failed: {:?}",
+        submit.error_message()
+    );
 
     assert!(
-        !matches!(&harness.actor.state.lifecycle, InternalRoomState::Playing { .. }),
+        !matches!(
+            &harness.actor.state.lifecycle,
+            InternalRoomState::Playing { .. }
+        ),
         "both results must finish the round"
     );
     assert_eq!(harness.actor.state.chart_duration, None);
