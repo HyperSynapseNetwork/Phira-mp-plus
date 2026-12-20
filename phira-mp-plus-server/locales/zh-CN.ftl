@@ -61,7 +61,7 @@ already-authenticated = 已经认证过了
 
 user-became-host = { $name } 成为了房主
 host-transferred-to = 房主已转移给 { $name }
-host-set-to-system = 房主已设为系统？
+host-set-to-system = 房主已设为系统
 admin-started-game = 服务器已发起游戏，请加载谱面并点击准备
 game-start-failed-retry = 游戏启动失败，请重新点击准备重试
 result-summary = 完成率：{ $passed }/{ $total } 已完成
@@ -79,7 +79,7 @@ system-broadcast-prefix = [系统广播]
 # ── 欢迎语 ──
 
 welcome-message =
-    欢迎 [user_name] 来到 Phira-mp+！当前在线 [player-count] 人。以 - 开头的房间会被隐藏，游戏中的房间也可以直接加入。
+    欢迎 [user_name] 来到 [server_name]！当前在线 [player-count] 人。以 - 开头的房间会被隐藏，游戏中的房间也可以直接加入。
     你在这里已经游玩了 [playtime]。谱面加载中，少女祈祷中…
     --------------------------------------------------
     游玩时间排行榜：[top_playtime]
