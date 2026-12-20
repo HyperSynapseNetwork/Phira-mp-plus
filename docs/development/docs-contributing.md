@@ -1,12 +1,13 @@
 # 文档贡献指南
 
-本文说明 PMP 文档的归属约定、自动校验、写作/格式与迁移规则。贡献流程见 [CONTRIBUTING](../../CONTRIBUTING.md)，项目结构与命令见 [AGENTS](../../AGENTS.md)，测试入口见 [测试指南](testing.md)。
+本文说明 PMP 文档的归属约定、自动校验、写作/格式与迁移规则。文档总索引与按角色阅读路径见[文档地图](../README.md)；贡献流程见 [CONTRIBUTING](../../CONTRIBUTING.md)，项目结构与命令见 [AGENTS](../../AGENTS.md)，测试入口见 [测试指南](testing.md)。
 
 ## 1. 文档归属（当前结构）
 
 | 主题 | 归属文件 | 说明 |
 |---|---|---|
 | 项目门面与最短上手 | [README](../../README.md) | 只保留“是什么 + 最短安装/启动路径 + 文档入口 + 性能参考”；细节下沉到 `docs/` |
+| 文档总索引 | [docs/README.md](../README.md) | 按角色阅读路径、全部文档清单与维护约定摘要 |
 | 功能与行为总览 | [features.md](../features.md) | PMP 相对官方 phira-mp 的新增能力、数据存储总览 |
 | 部署、配置、运维 | [deployment.md](../deployment.md)（+ [config-schema.json](../operations/config-schema.json)） | 安装/升级/备份/恢复/配置项/健康检查/排障；配置字段的机器可读定义在 schema |
 | 对外接口 | [api.md](../api.md) | HTTP/SSE/WS、插件 WIT API、Capability 映射表、OpenUDS |
