@@ -14,8 +14,8 @@
 //! section name, or an invalid `pmp-manifest` payload is an error instead of
 //! silently falling back to a sibling manifest file.
 
-use super::PluginManifestV2;
 use super::updater;
+use super::PluginManifestV2;
 use std::path::Path;
 
 /// Name of the custom section carrying an embedded manifest v2.

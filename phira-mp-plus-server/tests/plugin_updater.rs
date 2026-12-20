@@ -151,8 +151,8 @@ mod wasm_updater {
     use phira_mp_plus_server::benchmark::sandbox::BenchmarkSandbox;
     use phira_mp_plus_server::extensions::ExtensionManager;
     use phira_mp_plus_server::plugin::{PluginManager, UpdateOutcome, WasmRuntimeConfig};
-    use phira_mp_plus_server::plugin_manifest::EMBEDDED_MANIFEST_SECTION;
     use phira_mp_plus_server::plugin_manifest::updater;
+    use phira_mp_plus_server::plugin_manifest::EMBEDDED_MANIFEST_SECTION;
     use phira_mp_plus_server::server::config::PlusConfig;
     use phira_mp_plus_server::wasm_host_helpers;
     use std::path::Path;
