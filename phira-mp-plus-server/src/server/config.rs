@@ -3,6 +3,7 @@
 //! Extracted from the original `server.rs` — see the parent module for
 //! the re-exported type list.
 
+use crate::embedded_postgres::EmbeddedPostgresConfig;
 use crate::error::AppError;
 use crate::persistence::high_frequency::HighFrequencyConfig;
 use crate::phira_client::PhiraHttpPolicyConfig;
@@ -475,6 +476,11 @@ pub struct PlusConfig {
     pub chat_enabled: bool,
     #[serde(default)]
     pub database_url: String,
+    /// Managed local PostgreSQL subprocess ("embedded" mode). Disabled by
+    /// default; when enabled, `database_url` must be empty and the server
+    /// starts/stops a loopback-only cluster using system PostgreSQL binaries.
+    #[serde(default)]
+    pub embedded_postgres: EmbeddedPostgresConfig,
     /// PostgreSQL `statement_timeout` applied to every pooled connection, in
     /// milliseconds. `0` disables the timeout.
     #[serde(default = "default_db_statement_timeout_ms")]
@@ -564,6 +570,7 @@ impl Default for PlusConfig {
             phira_api_endpoint: "https://phira.5wyxi.com".to_string(),
             chat_enabled: true,
             database_url: String::new(),
+            embedded_postgres: EmbeddedPostgresConfig::default(),
             db_statement_timeout_ms: default_db_statement_timeout_ms(),
             db_lock_timeout_ms: default_db_lock_timeout_ms(),
             db_idle_in_transaction_timeout_ms: default_db_idle_in_transaction_timeout_ms(),
@@ -609,6 +616,17 @@ impl PlusConfig {
         self.phira_api_endpoint = normalize_phira_api_endpoint(&self.phira_api_endpoint)
             .map_err(AppError::ConfigValidation)?;
         Ok(())
+    }
+
+    /// Effective PostgreSQL connection URL: the managed embedded cluster
+    /// loopback URL when `embedded_postgres.enabled` is set, otherwise the
+    /// explicitly configured external `database_url`.
+    pub fn effective_database_url(&self) -> String {
+        if self.embedded_postgres.enabled {
+            self.embedded_postgres.database_url()
+        } else {
+            self.database_url.clone()
+        }
     }
 
     /// Database pool and per-session timeout policy derived from this config.
@@ -792,9 +810,20 @@ impl PlusConfig {
                 "runtime.persistence_queue_capacity 必须在 16..=1000000 范围内".into(),
             ));
         }
-        if self.database_url.trim().is_empty() {
+        if self.embedded_postgres.enabled {
+            if !self.database_url.trim().is_empty() {
+                return Err(AppError::ConfigValidation(
+                    "embedded_postgres.enabled 与 database_url 只能二选一：内嵌模式请留空 database_url（且不要设置 PM_DATABASE_URL）"
+                        .into(),
+                ));
+            }
+            self.embedded_postgres
+                .validate()
+                .map_err(AppError::ConfigValidation)?;
+        } else if self.database_url.trim().is_empty() {
             return Err(AppError::ConfigValidation(
-                "database_url 不能为空；必须指定 PostgreSQL 连接地址".into(),
+                "database_url 不能为空；必须指定 PostgreSQL 连接地址（或启用 embedded_postgres）"
+                    .into(),
             ));
         }
         // 数据库连接池与会话超时。0 表示禁用对应 PostgreSQL 超时；连接数与
@@ -1505,6 +1534,46 @@ mod tests {
         }
         .validate()
         .is_err());
+    }
+
+    #[test]
+    fn embedded_postgres_mode_derives_loopback_url_and_is_mutually_exclusive() {
+        use crate::embedded_postgres::EmbeddedPostgresConfig;
+
+        let mut config = PlusConfig {
+            database_url: String::new(),
+            embedded_postgres: EmbeddedPostgresConfig {
+                enabled: true,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        assert_eq!(
+            config.effective_database_url(),
+            "postgres://pmp@127.0.0.1:54329/pmp?sslmode=disable"
+        );
+        assert!(config.validate().is_ok());
+
+        // External URL and embedded mode must not be configured together.
+        config.database_url = "postgres://external:5432/pmp".to_string();
+        assert!(config.validate().is_err());
+
+        // Invalid embedded settings fail validation.
+        let mut config = PlusConfig {
+            database_url: String::new(),
+            embedded_postgres: EmbeddedPostgresConfig {
+                enabled: true,
+                port: 80,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        assert!(config.validate().is_err());
+        config.embedded_postgres.port = 54329;
+        config.embedded_postgres.data_dir = "data dir".to_string();
+        assert!(config.validate().is_err());
+        config.embedded_postgres.data_dir = "data/postgres".to_string();
+        assert!(config.validate().is_ok());
     }
 
     #[test]

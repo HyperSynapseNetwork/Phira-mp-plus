@@ -243,6 +243,26 @@ async fn run(mut args: Args) -> Result<()> {
     let _log_guard = phira_mp_plus_server::logging::init(&args.log_file, None)?;
     config_load.report(&args.config);
 
+    // Optional managed local PostgreSQL cluster ("embedded" mode). It must be
+    // ready before PlusServer::new connects to PostgreSQL; the handle stops the
+    // cluster after the graceful shutdown (or on an early startup error via
+    // Drop). External database_url mode leaves this as None.
+    let mut embedded_postgres = if config.embedded_postgres.enabled {
+        match phira_mp_plus_server::embedded_postgres::EmbeddedPostgres::start(
+            &config.embedded_postgres,
+        )
+        .await
+        {
+            Ok(cluster) => Some(cluster),
+            Err(error) => {
+                print_startup_guidance("内嵌 PostgreSQL", &error);
+                return Err(anyhow!("embedded PostgreSQL startup failed: {error}"));
+            }
+        }
+    } else {
+        None
+    };
+
     // 日志保留清理：启动时清一次，之后每天清一次（`log_retention_days`，默认 7 天；
     // 0 = 不清理）。已完成日打包成 tar.gz，超保留期的删除，避免 `log/` 无限累积。
     {
@@ -297,6 +317,11 @@ async fn run(mut args: Args) -> Result<()> {
     let server = match PlusServer::new(config).await {
         Ok(server) => server,
         Err(e) => {
+            if let Some(cluster) = embedded_postgres.as_mut() {
+                if let Err(stop_error) = cluster.stop().await {
+                    warn!(error = %stop_error, "failed to stop embedded PostgreSQL after startup failure");
+                }
+            }
             print_startup_guidance("服务器启动", &e.to_string());
             return Err(e);
         }
@@ -735,6 +760,24 @@ async fn run(mut args: Args) -> Result<()> {
 
     force_exit.abort();
 
+    // Stop the managed embedded PostgreSQL cluster after every persistence
+    // stage and background task has finished. A stop failure makes the
+    // shutdown non-clean (non-zero exit, no clean restart).
+    if let Some(cluster) = embedded_postgres.as_mut() {
+        let stop_timeout = std::time::Duration::from_secs(cluster.timeout_secs().max(1) + 20);
+        match tokio::time::timeout(stop_timeout, cluster.stop()).await {
+            Ok(Ok(())) => {}
+            Ok(Err(error)) => {
+                warn!(%error, "embedded PostgreSQL stop failed");
+                shutdown.fail(ShutdownStage::EmbeddedPostgresStop);
+            }
+            Err(_) => {
+                warn!("embedded PostgreSQL stop timed out");
+                shutdown.fail(ShutdownStage::EmbeddedPostgresStop);
+            }
+        }
+    }
+
     // An auto-update replaced the binary and asked for a restart: use the
     // documented non-zero code so the operator (or a custom supervisor) can
     // tell an update restart from a clean stop and start the new binary.
@@ -802,11 +845,12 @@ enum ShutdownStage {
     PersistenceShutdown,
     FinalHeartbeat,
     SupervisorStop,
+    EmbeddedPostgresStop,
 }
 
 impl ShutdownStage {
     #[cfg(test)]
-    const ALL: [Self; 12] = [
+    const ALL: [Self; 13] = [
         Self::SessionLifecycle,
         Self::PluginEventFlush,
         Self::PluginEventDispatcher,
@@ -819,6 +863,7 @@ impl ShutdownStage {
         Self::PersistenceShutdown,
         Self::FinalHeartbeat,
         Self::SupervisorStop,
+        Self::EmbeddedPostgresStop,
     ];
 
     fn label(self) -> &'static str {
@@ -835,6 +880,7 @@ impl ShutdownStage {
             Self::PersistenceShutdown => "persistence-shutdown",
             Self::FinalHeartbeat => "final-heartbeat",
             Self::SupervisorStop => "supervisor-stop",
+            Self::EmbeddedPostgresStop => "embedded-postgres-stop",
         }
     }
 }
@@ -999,7 +1045,13 @@ impl ConfigLoad {
 fn print_startup_guidance(stage: &str, err_text: &str) {
     eprintln!("\n⚠️  启动失败（{stage}）: {err_text}");
     let msg = err_text.to_lowercase();
-    if msg.contains("database_url") || msg.contains("postgres") || msg.contains("连接失败") {
+    if msg.contains("embedded_postgres") || msg.contains("embedded postgresql") {
+        eprintln!("  ─ 解决方案 ─");
+        eprintln!(
+            "  内嵌模式需要 PostgreSQL 服务端二进制（initdb/pg_ctl/createdb）：安装发行版 postgresql 服务端包并确保其在 PATH，或设置 embedded_postgres.binaries_dir；也可关闭 embedded_postgres.enabled 并配置外部 database_url"
+        );
+    } else if msg.contains("database_url") || msg.contains("postgres") || msg.contains("连接失败")
+    {
         eprintln!("  ─ 解决方案 ─");
         eprintln!(
             "  1. 安装 PostgreSQL：sudo apt install postgresql && sudo systemctl start postgresql"

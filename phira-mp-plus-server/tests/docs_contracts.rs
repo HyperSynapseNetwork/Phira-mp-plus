@@ -580,6 +580,53 @@ fn legacy_wal_upgrade_guidance_is_documented() {
 }
 
 #[test]
+fn embedded_postgres_is_documented_and_in_config_schema() {
+    let config = std::fs::read_to_string(workspace_root().join("server_config.yml"))
+        .expect("server_config.yml should be readable");
+    let deployment = read_doc_required("deployment.md");
+    let schema =
+        std::fs::read_to_string(workspace_root().join("docs/operations/config-schema.json"))
+            .expect("config-schema.json readable");
+    for needle in [
+        "embedded_postgres",
+        "binaries_dir",
+        "data/postgres",
+        "54329",
+    ] {
+        assert!(
+            config.contains(needle),
+            "server_config.yml must document embedded postgres option '{needle}'"
+        );
+    }
+    for needle in [
+        "embedded_postgres",
+        "binaries_dir",
+        "127.0.0.1",
+        "pg_ctl stop -m fast",
+        "sslmode=disable",
+    ] {
+        assert!(
+            deployment.contains(needle),
+            "deployment.md must document embedded postgres behavior '{needle}'"
+        );
+    }
+    assert!(
+        deployment.contains("非 root"),
+        "deployment.md must document the non-root requirement for embedded PostgreSQL"
+    );
+    for needle in [
+        "\"embedded_postgres\"",
+        "\"binaries_dir\"",
+        "\"timeout_secs\"",
+    ] {
+        assert!(
+            schema.contains(needle),
+            "config-schema.json must describe embedded postgres field {needle}"
+        );
+    }
+}
+
+#[test]
 fn config_schema_drops_invented_fields() {
     let schema =
         std::fs::read_to_string(workspace_root().join("docs/operations/config-schema.json"))

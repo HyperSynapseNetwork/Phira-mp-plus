@@ -65,7 +65,7 @@ Event → PersistenceWorker（有界 FIFO 队列）
           └─ Touch/Judge 用户数据 → HighFrequencyWriter → PostgreSQL 批量 COPY/事务写入
 ```
 
-PostgreSQL 是唯一持久化权威，崩溃一致性由数据库事务保证。权威事件只有在 PostgreSQL 事务提交成功后才向调用方确认；提交失败会返回错误并使就绪探针降级，直到后续权威写入成功。非权威事件 best-effort 写入，队列满或写入失败时丢弃并通过指标/日志观测。旧版本遗留的本地 WAL/dead-letter 文件不会被重放：启动恢复会 fail-closed 拒绝（除非显式传 `--ignore-legacy-wal`）。Touch/Judge 数据继续批量写入 `mp_round_player_data` 与 `mp_runtime_telemetry_*`。
+PostgreSQL 是唯一持久化权威，崩溃一致性由数据库事务保证。数据库可以外部部署（`database_url`），也可以由 `pmpd` 通过系统 `initdb`/`pg_ctl`/`createdb` 管理 loopback-only 的内嵌子进程（`embedded_postgres`，见 `src/embedded_postgres.rs`；两者互斥）。权威事件只有在 PostgreSQL 事务提交成功后才向调用方确认；提交失败会返回错误并使就绪探针降级，直到后续权威写入成功。非权威事件 best-effort 写入，队列满或写入失败时丢弃并通过指标/日志观测。旧版本遗留的本地 WAL/dead-letter 文件不会被重放：启动恢复会 fail-closed 拒绝（除非显式传 `--ignore-legacy-wal`）。Touch/Judge 数据继续批量写入 `mp_round_player_data` 与 `mp_runtime_telemetry_*`。
 
 ### 插件系统
 

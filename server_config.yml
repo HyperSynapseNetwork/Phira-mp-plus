@@ -63,8 +63,21 @@ plugins_dir: plugins
 # 扩展数据持久化 JSON 文件路径
 # extensions_file: data/extensions.json
 
-# PostgreSQL 数据库连接。留空时默认尝试 postgres://postgres:postgres@localhost:5432/phira_mp_plus，会自动建库。
+# PostgreSQL 数据库连接（外部模式）。可用 PM_DATABASE_URL / PM_DATABASE_URL_FILE 覆盖。
+# 使用 embedded_postgres 内嵌模式时留空（且不要设置 PM_DATABASE_URL）。
 database_url: ""
+
+# 内嵌 PostgreSQL 子进程（默认关闭）。启用后由 pmpd 通过系统 PostgreSQL 服务端二进制
+# （initdb/pg_ctl/createdb，需以非 root 用户运行）管理一个仅监听 127.0.0.1 的本地集群，
+# 首次启动自动 initdb 并创建应用数据库，停机时优雅停止。
+# embedded_postgres:
+#   enabled: false
+#   data_dir: data/postgres
+#   port: 54329
+#   user: pmp
+#   database: pmp
+#   # binaries_dir: /usr/lib/postgresql/16/bin   # 不设置时从 PATH 查找
+#   timeout_secs: 30
 
 # PostgreSQL 连接池与每条连接的会话超时（毫秒）。
 # 三个超时设为 0 表示禁用对应 PostgreSQL 限制；连接数与获取超时必须为正。

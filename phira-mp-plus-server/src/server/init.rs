@@ -109,8 +109,10 @@ impl PlusServer {
         }
         let runtime = config.runtime.clone();
         // PostgreSQL is required infrastructure — the server refuses to start if
-        // the connection or migration fails.
-        let db_url = config.database_url.clone();
+        // the connection or migration fails. In embedded mode the managed
+        // cluster on 127.0.0.1 is started by the process entry point before
+        // this point and its loopback URL is derived from the config.
+        let db_url = config.effective_database_url();
         let db_pool_config = config.db_pool_config();
         let db_manager = crate::db::DbManager::new_with_pool_config(&db_url, db_pool_config)
             .await
