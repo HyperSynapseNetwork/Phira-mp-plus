@@ -9,7 +9,11 @@
 | 项目门面与最短上手 | [README](../../README.md) | 只保留“是什么 + 最短安装/启动路径 + 文档入口 + 性能参考”；细节下沉到 `docs/` |
 | 文档总索引 | [docs/README.md](../README.md) | 按角色阅读路径、全部文档清单与维护约定摘要 |
 | 功能与行为总览 | [features.md](../features.md) | PMP 相对官方 phira-mp 的新增能力、数据存储总览 |
-| 部署、配置、运维 | [deployment.md](../deployment.md)（+ [config-schema.json](../operations/config-schema.json)） | 安装/升级/备份/恢复/配置项/健康检查/排障；配置字段的机器可读定义在 schema |
+| 部署、升级、备份、运行行为 | [deployment.md](../deployment.md) | 安装/升级/备份/恢复/内嵌 PG/自动更新/运行时重载/关闭与排障入口 |
+| 配置参考 | [reference/config.md](../reference/config.md)（+ [config-schema.json](../operations/config-schema.json)） | 加载规则、最小/完整示例、全量配置项与 `compatibility`/`welcome`/`runtime`/`idle` 等分组；机器可读定义在 schema |
+| 排障与事故 | [operations/troubleshooting.md](../operations/troubleshooting.md) | 容量参考、排障指南、事故处理 |
+| 协议参考 | [reference/protocol.md](../reference/protocol.md) | wire 协议命令/消息/状态枚举 |
+| 持久化/数据模型 | [development/persistence.md](persistence.md)、[development/data-model.md](data-model.md) | 事务权威、写入顺序/确认语义、HighFrequency 内部语义；22 张表与内存数据边界 |
 | 对外接口 | [api.md](../api.md) | HTTP/SSE/WS、插件 WIT API、Capability 映射表、OpenUDS |
 | 插件开发 | [plugin-dev.md](../plugin-dev.md) | 插件作者教程、能力声明、manifest v2、示例 |
 | CLI / 客户端 | [cli.md](../cli.md) | `pmpd`/`pmp` 选项、管理控制台命令、benchmark、update |
@@ -21,7 +25,7 @@
 
 **一事实一归属**：
 
-- 配置字段、默认值、范围：以 `phira-mp-plus-server/src/server/config.rs` 与 [`docs/operations/config-schema.json`](../operations/config-schema.json) 为准；运维说明集中写 `deployment.md`，其它文档只写摘要并链接。
+- 配置字段、默认值、范围：以 `phira-mp-plus-server/src/server/config.rs` 与 [`docs/operations/config-schema.json`](../operations/config-schema.json) 为准；参考说明集中写 `reference/config.md`，部署/运维步骤写 `deployment.md`，其它文档只写摘要并链接。
 - WIT 接口/函数/记录：以 `wit/phira-plugin.wit` 为准；能力以 `phira-mp-plus-server/src/capabilities/mod.rs` 为单一源；`api.md`、`plugin-dev.md`、`features.md` 的计数/清单必须与其一致（见 §3）。
 - CLI 命令/参数：以 `phira-mp-plus-server/src/cli/commands/specs/` 为准；`cli.md` 是唯一命令参考，`error-codes.en.md` 只保留退出码/错误格式并链接过去。
 - 测试 target：以 `phira-mp-plus-server/tests/*.rs` 为准；`testing.md` 是唯一维护点，`AGENTS.md` 只保留指针与最常用命令。
@@ -65,7 +69,7 @@ Rust 侧契约由 CI `check` job 的 `cargo test --locked --workspace --all-feat
 
 | 改动 | 需要同步的位置 |
 |---|---|
-| 配置键 / 默认值 / 范围 | `server/config.rs`（类型/默认/校验）、`docs/operations/config-schema.json`、`server_config.yml`、`docs/deployment.md` 配置表/示例、`docs/features.md` 配置摘要（若涉及）、`server/config.rs` 单测、`docs_contracts` 相关断言 |
+| 配置键 / 默认值 / 范围 | `server/config.rs`（类型/默认/校验）、`docs/operations/config-schema.json`、`server_config.yml`、`docs/reference/config.md` 配置表/示例、`docs/deployment.md`（部署相关说明，若涉及）、`docs/features.md` 配置摘要（若涉及）、`server/config.rs` 单测、`docs_contracts` 相关断言 |
 | CLI 命令 / 选项 | `src/cli/commands/specs/*.rs`（注册/usage/audience）、实现、`docs/cli.md`（`### \`usage\`` 标题须与注册表匹配）、`tests/command_surface_contracts.rs`（数量上限/帮助文本）、必要时的 `error-codes.en.md`（仅退出码/格式） |
 | WIT / 插件能力 | `wit/phira-plugin.wit`、`src/capabilities/mod.rs`、`docs/api.md`（接口概览/能力表/WIT 参考）、`docs/plugin-dev.md`（能力允许值/默认授予/WIT 概览）、`docs/features.md`（能力计数/插件概览）、`tests/wit_abi_contracts.rs`；涉及兼容性时更新 `versioning.json`/`docs/versioning.md`/`CHANGELOG.md` |
 | 测试 target | `phira-mp-plus-server/tests/<target>.rs`、`docs/development/testing.md`（目标表与模块→测试映射）、`AGENTS.md` 的测试指针、必要时 `.github/workflows/build.yml` |
@@ -77,7 +81,7 @@ Rust 侧契约由 CI `check` job 的 `cargo test --locked --workspace --all-feat
 ## 5. 迁移 / 拆分 / 重命名文档
 
 1. **先改检查器与契约**：确认哪些路径/标题/计数被 `scripts/check-docs.py`、`tests/docs_contracts.rs` 硬编码（可先 `grep -n` 旧路径/旧标题）。
-2. **保留入口或同步所有入链**：被契约要求存在的文件（`docs/features.md`、`deployment.md`、`api.md`、`cli.md`、`plugin-dev.md`、`development/error-codes.en.md`）优先保留为 hub/摘要页，把明细移到新文件，避免一次性改断所有链接。
+2. **保留入口或同步所有入链**：被契约要求存在的文件（`docs/features.md`、`deployment.md`、`api.md`、`cli.md`、`plugin-dev.md`、`development/error-codes.en.md`；以及 `reference/config.md`、`reference/protocol.md`、`operations/troubleshooting.md`、`development/persistence.md`、`development/data-model.md`）优先保留为 hub/摘要页，把明细移到新文件，避免一次性改断所有链接。
 3. **同一 PR 内完成**：文档移动、链接更新、检查器/测试路径更新放在同一个 PR；跨 PR 搬迁容易让 CI 处于半红状态。
 4. **验证**：`python3 scripts/check-docs.py` + CI `check`；对旧路径/旧标题做 `git grep` 确认无残留（保留的 stub 除外）。
 5. **兼容外部链接**：仓库外可能有人链接 `docs/...`；删除/重命名前优先考虑保留 stub（顶部写“已迁移至 …”并链接新位置）或在 PR 说明中标注。
