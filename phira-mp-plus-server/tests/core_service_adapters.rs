@@ -9,10 +9,12 @@
 #![cfg(unix)]
 
 use phira_mp_plus_server::benchmark::sandbox::BenchmarkSandbox;
+use phira_mp_plus_server::capabilities;
+use phira_mp_plus_server::command_registry::runtime_registry;
 use phira_mp_plus_server::core_service::openuds;
 use phira_mp_plus_server::core_service::state_query;
 use phira_mp_plus_server::core_service::{CoreError, CoreService, MethodKind};
-use phira_mp_plus_server::openuds::dispatch::dispatch_command;
+use phira_mp_plus_server::openuds::dispatch::{command_catalog_json, dispatch_command};
 use phira_mp_plus_server::openuds::session::Session;
 use phira_mp_plus_server::server::config::PlusConfig;
 use phira_mp_plus_server::server::query::server_state_query_for_host;
@@ -117,6 +119,32 @@ async fn openuds_readonly_commands_keep_their_response_shape() {
     assert_eq!(status["data"]["server"], json!("Phira-mp+"));
     assert_eq!(status["data"]["running"], json!(true));
 
+    let capabilities_rpc = dispatch_command(
+        &session,
+        "capabilities",
+        &json!({}),
+        Some("req-capabilities"),
+        &state,
+    )
+    .await;
+    assert_eq!(capabilities_rpc["ok"], json!(true));
+    assert_eq!(capabilities_rpc["id"], json!("req-capabilities"));
+    assert_eq!(capabilities_rpc["data"], capabilities::catalog_json());
+
+    let commands_rpc = dispatch_command(
+        &session,
+        "commands",
+        &json!({}),
+        Some("req-commands"),
+        &state,
+    )
+    .await;
+    assert_eq!(commands_rpc["ok"], json!(true));
+    assert_eq!(commands_rpc["id"], json!("req-commands"));
+    // The benchmark sandbox has an empty command registry: the RPC still
+    // returns the catalog envelope.
+    assert_eq!(commands_rpc["data"], json!({"commands": []}));
+
     let error = dispatch_command(
         &session,
         "room.info",
@@ -139,6 +167,40 @@ async fn openuds_readonly_commands_keep_their_response_shape() {
     .await;
     assert_eq!(unknown["ok"], json!(false));
     assert_eq!(unknown["error"]["code"], json!("UNKNOWN_COMMAND"));
+}
+
+#[test]
+fn commands_catalog_matches_the_runtime_registry() {
+    let registry = runtime_registry();
+    let catalog = command_catalog_json(&registry);
+    let commands = catalog["commands"].as_array().expect("commands array");
+    let expected: Vec<&str> = registry.iter().map(|spec| spec.name.as_str()).collect();
+    let names: Vec<&str> = commands
+        .iter()
+        .filter_map(|command| command["name"].as_str())
+        .collect();
+    assert_eq!(names, expected);
+    assert!(
+        names.len() >= 50,
+        "unexpected command count: {}",
+        names.len()
+    );
+    for command in commands {
+        assert!(command["group"].is_string());
+        assert!(command["description"].is_string());
+        assert!(command["usage"].is_string());
+        let audience = command["audience"].as_str().expect("audience string");
+        assert!(
+            matches!(audience, "primary" | "advanced" | "developer"),
+            "unexpected audience: {audience}"
+        );
+    }
+    let banlist = commands
+        .iter()
+        .find(|command| command["name"].as_str() == Some("banlist"))
+        .expect("banlist command");
+    assert_eq!(banlist["group"], json!("security"));
+    assert_eq!(banlist["audience"], json!("primary"));
 }
 
 #[tokio::test]

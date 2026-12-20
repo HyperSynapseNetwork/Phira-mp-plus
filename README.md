@@ -166,7 +166,7 @@ Phira-mp-plus/
 
 ## 终端兼容性
 
-`pmpd` 是无控制台的守护进程（headless），OpenUDS 是唯一本地控制面；管理 TUI/CLI 由独立客户端 `pmp` 提供（经 OpenUDS 连接）。`pmp attach` 默认是只读 viewer（观众模式），`--write` 才允许命令输入；`Ctrl-P` 命令面板、`Tab` 补全、`PgUp/PgDn` 滚动、`Ctrl-B d` detach；attach 先回放当前快照与 daemon 日志环最近 200 条，再跟随实时日志/事件。`--plain`/非 TTY 自动降级为行式；`pmp` 启动时检测 stdin/stdout、`TERM`、`STY` 与 `TMUX`：GNU Screen、Linux console、`ansi`/`cons25` 等环境使用保守布局（修正 Ctrl+H Backspace），项目遵循 `NO_COLOR`。多客户端可同时 attach（受 `openuds.max_connections` 限制）；一个客户端断开或崩溃不影响 `pmpd` 与其他客户端。另含 `status`/`events`/`exec`/`capabilities` 子命令。
+`pmpd` 是无控制台的守护进程（headless），OpenUDS 是唯一本地控制面；管理 TUI/CLI 由独立客户端 `pmp` 提供（经 OpenUDS 连接）。`pmp attach` 默认是只读 viewer（观众模式），`--write` 才允许命令输入；`Ctrl-P` 命令面板与 `Tab` 补全来自 daemon 控制台命令目录（经 OpenUDS `commands` RPC），`PgUp/PgDn` 滚动、`Ctrl-B d` detach；attach 先回放当前快照与 daemon 日志环最近 200 条，再跟随实时日志/事件。`--plain`/非 TTY 自动降级为行式；`pmp` 启动时检测 stdin/stdout、`TERM`、`STY` 与 `TMUX`：GNU Screen、Linux console、`ansi`/`cons25` 等环境使用保守布局（修正 Ctrl+H Backspace），项目遵循 `NO_COLOR`。多客户端可同时 attach（受 `openuds.max_connections` 限制）；一个客户端断开或崩溃不影响 `pmpd` 与其他客户端。另含 `status`/`events`/`exec`/`capabilities` 子命令（`capabilities` 经 OpenUDS `capabilities` RPC 查询 daemon 宿主能力目录）。
 
 `http_port` 默认 `12347`（PMP 的 HTTP/SSE/WebSocket 端口）。
 

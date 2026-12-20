@@ -1089,6 +1089,39 @@ pub(crate) async fn cmd_server_status(state: &Arc<PlusServerState>) -> Result<Va
     }))
 }
 
+/// Build the console command catalog served by the `commands` RPC.
+///
+/// The catalog comes from the daemon's [`CommandRegistry`] and is sorted by
+/// command name. Each entry carries `name`, `group`, `description`, `usage`
+/// and `audience` (`primary` / `advanced` / `developer`).
+///
+/// [`CommandRegistry`]: crate::command_registry::CommandRegistry
+pub fn command_catalog_json(registry: &crate::command_registry::CommandRegistry) -> Value {
+    let mut specs: Vec<_> = registry.iter().collect();
+    specs.sort_by(|left, right| left.name.cmp(&right.name));
+    let mut commands = Vec::new();
+    for spec in specs {
+        commands.push(serde_json::json!({
+            "name": spec.name,
+            "group": spec.group,
+            "description": spec.description,
+            "usage": spec.usage,
+            "audience": spec.audience.as_str(),
+        }));
+    }
+    serde_json::json!({ "commands": commands })
+}
+
+/// `commands` — daemon console command catalog (read-only).
+pub(crate) async fn cmd_commands(state: &Arc<PlusServerState>) -> Result<Value, String> {
+    Ok(command_catalog_json(&state.command_registry))
+}
+
+/// `capabilities` — daemon host capability catalog (read-only).
+pub(crate) async fn cmd_capabilities() -> Result<Value, String> {
+    Ok(crate::capabilities::catalog_json())
+}
+
 async fn cmd_server_config_reload(state: &Arc<PlusServerState>) -> Result<Value, String> {
     // Same implementation as CLI `config reload` (shared validation, same
     // failure semantics: parse/validate errors leave the runtime untouched).
@@ -1587,6 +1620,8 @@ mod core_service_tests {
     ) -> Result<Value, String> {
         match method {
             "admin.id_list" => cmd_admin_id_list(state, params).await,
+            "capabilities" => cmd_capabilities().await,
+            "commands" => cmd_commands(state).await,
             "player.banlist" => cmd_player_banlist(state).await,
             "player.info" => cmd_player_info(state, params).await,
             "plugin.info" => cmd_plugin_info(state, params).await,
@@ -1640,6 +1675,8 @@ mod core_service_tests {
             ("player.banlist", json!({})),
             ("player.info", json!({"user_id": 7})),
             ("admin.id_list", json!({})),
+            ("capabilities", json!({})),
+            ("commands", json!({})),
             ("users.list", json!({})),
             ("server.status", json!({})),
             ("plugin.list", json!({})),
