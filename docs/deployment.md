@@ -135,62 +135,94 @@ _phira._tcp.example.com. 300 IN SRV 0 5 12346 game.example.com.
 
 ### 最小可用配置
 
+数据库二选一（外部 PostgreSQL 或内嵌 PostgreSQL）；其余字段可省略并使用默认值。复制后请把占位连接串改成实际值；若配置有误，启动校验会指出字段与范围，修正后重启即可。
+
 ```yaml
+# 1) 数据库：二选一（外部模式必填）
+database_url: "postgres://pmp:CHANGE_ME@127.0.0.1:5432/phira_mp_plus"
+# 或内嵌模式（需系统 PostgreSQL 服务端二进制；以非 root 用户运行）：
+# database_url: ""
+# embedded_postgres:
+#   enabled: true
+#   data_dir: data/postgres
+#   port: 54329
+#   user: pmp
+#   database: pmp
+
+# 2) 监听与对外地址（默认值已可用；对外部署请确认 http_bind_address）
 port: 12346
 http_port: 12347
-max_sessions: 4096
-max_pending_auth: 256
-graceful_shutdown_timeout_secs: 20
-monitors:
-  - 2
-plugins_dir: plugins
-chat_enabled: true
-cli_enabled: true
-connection_rate_limit: 30
-connection_rate_window: 10
-table_retention:
-  mp_events: { days: 30, time_col: created_at }
+# http_bind_address: "127.0.0.1"
+
+# 3) Phira API 上游（默认官方；自建/代理时修改）
+phira_api_endpoint: "https://phira.5wyxi.com"
 ```
 
 ### 完整配置示例
 
+按主题列出的全量示例；未列出的键使用默认值，完整字段与默认值见 [`operations/config-schema.json`](operations/config-schema.json) 与仓库根的 [`server_config.yml`](../server_config.yml)。
+
 ```yaml
+# ---- 安全配置 ----
+# profile: production          # production 额外要求 http_bind_address 非 0.0.0.0 且 max_rooms 有限
+
+# ---- 数据库（外部或内嵌，二选一） ----
+database_url: "postgres://user:password@localhost:5432/phira_mp_plus"
+# 或内嵌模式：清空 database_url 并启用：
+# embedded_postgres:
+#   enabled: true
+#   data_dir: data/postgres
+#   port: 54329
+#   user: pmp
+#   database: pmp
+#   timeout_secs: 30
+
 # ---- 网络 ----
 port: 12346
 http_port: 12347
+# http_bind_address: "127.0.0.1"
 # trusted_forwarded_http_port: 12344  # 可信 X-Forwarded-For 兼容监听；不是 PROXY v1/v2
+# proxy_allow_cidr: "10.0.0.0/8"      # HAProxy PROXY protocol 可信来源 CIDR
 max_sessions: 4096
 max_pending_auth: 256
 graceful_shutdown_timeout_secs: 20
 
 # ---- 认证 / Phira API ----
-monitors:
-  - 2
+monitors: []
 phira_api_endpoint: "https://phira.5wyxi.com"
 
-# ---- 压测 ----
-# 压测使用 Real 模式（需要 Phira token）。
+# ---- 房间 / 游玩 ----
+# max_rooms: 100
+# max_users_per_room: 100
+ready_countdown_secs: 60
+playing_timeout_offset_secs: 60
+room_creation_enabled: true
+chat_history_limit: 50
+play_history_cache_size: 100
 
 # ---- 插件 / 数据 ----
 plugins_dir: plugins
 extensions_file: data/extensions.json
-# database_url: "postgres://user:password@localhost:5432/phira_mp_plus"
+log_retention_days: 7
 table_retention:
   mp_events: { days: 30, time_col: created_at }
 
 # ---- 功能开关 ----
 chat_enabled: true
-cli_enabled: true
+# cli_enabled: true    # 已弃用：仅保留旧配置兼容，不再启动进程内控制台
 
 # ---- 容量与限速 ----
-# max_rooms: 100
-# max_users_per_room: 100
 connection_rate_limit: 30
 connection_rate_window: 10
 
 # ---- 展示 / 管理 ----
 # server_name: "My Phira Server"
 admin_phira_ids: []
+# filtered_player_ids: []
+# welcome:
+#   messages:
+#     zh-CN: ["欢迎 [user_name] 来到本服！当前在线 [player-count] 人。"]
+#   show_time: true
 
 # ---- WASM 运行时限制 ----
 wasm_runtime:
@@ -211,10 +243,13 @@ wasm_runtime:
 
 | 配置项 | 类型 | 默认值 | 说明 |
 |---|---:|---:|---|
+| `profile` | `String` | `development` | 运行配置档：`development` / `staging` / `production`。`production` 额外校验：`http_bind_address` 不能为 `0.0.0.0`，且必须设置有限的 `max_rooms`（同时把 `max_rooms` 设为正整数）。 |
 | `port` | `u16` | `12346` | TCP 游戏协议监听端口。Phira 客户端连接这个端口。 |
 | `http_port` | `u16` | `12347` | PMP HTTP/SSE/WebSocket 端口 |
 | `cors_allow_origins` | `Vec<String>` | `[]` | 允许跨域调用 HTTP API 的浏览器 Origin（如 `https://hns.example`）；默认同源 only。 |
 | `http_bind_address` | `String` | `127.0.0.1` | HTTP/SSE/WebSocket 监听地址。默认仅本机；直接对外需显式改为 `0.0.0.0` 或具体网卡地址。 |
+| `trusted_forwarded_http_port` | `u16` | `0` | 可信转发头（`X-Forwarded-For`）兼容监听端口；`0` 禁用；不是 PROXY protocol v1/v2。启用时需 `http_port > 0` 且不能与 `port`/`http_port` 冲突。 |
+| `proxy_allow_cidr` | `String?` | 无 | 逗号分隔的 HAProxy PROXY protocol v1/v2 来源 CIDR 白名单；仅从这些来源读取 PROXY 头并用其客户端地址做认证/限速；须部署在可信网络内。 |
 | `monitors` | `Vec<i32>` | `[]` | Phira 用户 ID 白名单，允许用 room monitor 协议旁观的用户；可通过 `config reload` 热更新，重载后下一次 `JoinRoom{monitor:true}` 立即按新名单判定（白名单 Normal 账号兼容官方 `TeamFlos/phira-monitor`）。 |
 | `phira_api_endpoint` | `String` | `https://phira.5wyxi.com` | 全局 Phira API 地址。认证默认访问它；房间未配置覆盖时，查谱面、查成绩也访问它。 |
 | `plugins_dir` | `String` | `plugins` | WASM 插件目录。服务端启动时会自动创建。 |
@@ -223,7 +258,11 @@ wasm_runtime:
 | `chat_enabled` | `bool` | `true` | 是否允许聊天；可通过 `config reload` 热更新。 |
 | `max_rooms` | `usize?` | 不限制 | 最大房间数。达到上限后会拒绝继续创建房间；`production` profile 必须设为正整数。 |
 | `max_users_per_room` | `usize?` | 不限制 | 每个房间最大玩家数；设置时必须大于 0 且不超过 `max_sessions`。 |
+| `play_history_cache_size` | `usize` | `100` | 每房间内存保留的最近游玩轮次上限（房间信息 `rounds` 展示用）。 |
 | `chat_history_limit` | `usize` | `50` | 每房间内存保留的最近聊天消息条数（新人加入时回放；0 = 不缓存）。 |
+| `ready_countdown_secs` | `u64` | `60` | 准备倒计时（秒）：发起游戏后未在此时长内准备的玩家自动弃权。 |
+| `playing_timeout_offset_secs` | `u64` | `60` | 对局超时相对谱面时长的额外宽限（秒）；谱面时长未知时回退 10000s；开赛后首个完成者会再顺延一个 offset。 |
+| `room_creation_enabled` | `bool` | `true` | 是否允许玩家建房；`false` 时只有管理员可通过 CLI 创建房间。可由 `roomcreation` 运行时开关切换。 |
 | `max_sessions` | `usize` | `4096` | 在线/已注册会话硬上限；容量名额从认证前预留到 Session 生命周期结束。 |
 | `max_pending_auth` | `usize` | `256` | 并发认证握手上限；必须大于 0 且不超过 `max_sessions`。 |
 | `graceful_shutdown_timeout_secs` | `u64` | `20` | 会话通知、插件事件、持久化 flush 和后台任务退出共享的总时限；范围 1..=20，必须低于 systemd/Compose 的 30s 外部停止超时。 |
@@ -237,12 +276,15 @@ wasm_runtime:
 | `db_statement_timeout_ms` | `u64` | `15000` | 每条池连接生效的 PostgreSQL `statement_timeout`（毫秒）；0 表示禁用。单条语句超过该预算会报错而不是无限占用连接。 |
 | `db_lock_timeout_ms` | `u64` | `5000` | 每条池连接生效的 PostgreSQL `lock_timeout`（毫秒）；0 表示禁用。等锁超时返回错误而不是长期挂起。 |
 | `db_idle_in_transaction_timeout_ms` | `u64` | `30000` | 每条池连接生效的 PostgreSQL `idle_in_transaction_session_timeout`（毫秒）；0 表示禁用。事务空闲超时后连接被服务端回收，避免脏连接长期占用池。 |
-| `table_retention` | `map` | 事件/遥测 30 天 | 每表保留策略：`{ days?: u32, max_rows?: u64, time_col?: string }`；仅支持内置 PMP 表白名单，清理按 `(time_col, 主键)` 分批执行。DEC-08 默认仅清理 `mp_events`、`mp_runtime_telemetry_batches`、`mp_runtime_telemetry_items`（`days: 30`，`created_at`），核心数据永久保留；显式条目按表覆盖默认值（`days: 0` 关闭该表默认清理）。旧的全局 retention_days / table_row_caps 配置已移除，未知字段会被忽略。 |
-| `runtime` | `object` | 见下文 | 持久化内部策略。用于配置 PersistenceWorker。 |
-| `idle` | `object` | 见下文 | 空载调度提示。不得暂停或丢弃权威持久化与可靠插件事件；只允许降低非关键后台活动。 |
+| `table_retention` | `map` | 事件/遥测 30 天 | 每表保留策略：`{ max_rows?: u64, days?: u32, time_col?: string }`；**仅对内置白名单表与合法时间列生效**（`db.rs` 的 `RETENTION_TABLES`），未知表/未知时间列会跳过并记录告警；`time_col` 缺省时该表跳过（`days`/`max_rows` 不生效），清理按 `(time_col, 主键)` 分批执行。默认（DEC-08）仅清理 `mp_events`、`mp_runtime_telemetry_batches`、`mp_runtime_telemetry_items`（`days: 30`，`created_at`），核心数据永久保留；显式条目按表覆盖默认值（`days: 0` 关闭该表默认清理）。旧的全局 retention_days / table_row_caps 配置已移除，未知字段会被忽略。 |
+| `runtime` | `object` | 见下文 | 持久化内部策略（持久化队列、Phira HTTP、Touch/Judge 批写）；见下文「持久化内部策略」。 |
+| `idle` | `object` | 见下文 | 会话超时与断线宽限（配置组名 `idle` 为历史命名，**不是低功耗/空载模式开关**）；见下文「会话与断线超时」。 |
 | `server_name` | `String?` | 未设置 | 服务器展示名称，可用于欢迎语等场景。 |
 | `admin_phira_ids` | `Vec<i32>` | `[]` | 游戏内管理员 Phira ID。管理员可在创建房间弹窗输入 `_命令` 执行 CLI 命令。 |
 | `filtered_player_ids` | `Vec<i32>` | `[]` | 全局过滤玩家（如测试站 Bot）：不计游玩时长/排行榜/房间历史/领域事件，只计入在线数与访问人次；自动更新空闲判定剔除；已有数据启动时自动清除。 |
+| `welcome` | `object` | 内置国际化默认 | 欢迎语配置（`messages`/`show_time`/`time_format`）；缺省回落内置国际化并随版本更新；见下文「欢迎语」。 |
+| `compatibility` | `object` | 见下文 | 官方客户端兼容时序参数（最低响应延迟、命令/认证 deadline、认证屏障等）；见下文「官方客户端兼容」。 |
+| `openuds` | `object` | 默认启用 | 本地控制面（Unix 域套接字 / Windows 命名管道）：`enabled`/`socket_path`/`auth_token`/`max_connections`/`event_buffer_size`/`heartbeat_interval_secs`；见下文「TUI / 终端相关配置」与 [api.md](api.md)。 |
 | `wasm_runtime` | `object` | 见下表 | WASM 插件运行时资源限制。 |
 | `auto_update` | `object` | 见下表 | 自动更新配置（默认关闭）。 |
 
@@ -294,6 +336,36 @@ auto_update:
   `min_idle_minutes` 后自动执行）；`update apply` 立即更新（不满足空闲条件
   只返回原因，不预约）；`update force` 跳过在线玩家检查强制更新；
   `update cancel` 取消预约更新。
+
+### 官方客户端兼容（`compatibility`）
+
+PMP 以未修改的官方 Phira 客户端为兼容目标；`compatibility.*` 控制响应时序与认证屏障预算。一般无需修改；调优或差分测试前请先阅读 [`server_config.yml`](../server_config.yml) 的对应注释。
+
+| 配置项 | 默认值 | 说明 |
+|---|---:|---|
+| `official_phira_client` | `true` | 是否启用官方客户端兼容延迟；`false` 用于差分/压测。 |
+| `minimum_response_latency_ms` | `0` | 请求型命令响应的最低服务端延迟（毫秒），从收到命令开始计时。 |
+| `session_command_deadline_ms` | `4500` | 单条普通客户端命令的总业务 deadline（毫秒，范围 100..=6000），需小于官方客户端约 7 秒等待。 |
+| `commit_response_reserve_ms` | `1000` | 权威提交后保留的响应/发送/flush 预算（毫秒，范围 200..=2500），必须严格小于 `session_command_deadline_ms`。 |
+| `auth_deadline_ms` | `5000` | 认证绝对预算（毫秒，范围 1000..=6500）；`minimum_response_latency_ms + commit_response_reserve_ms` 必须严格小于它。 |
+| `gate_max_pending_events` | `256` | 认证握手期间出站认证屏障缓冲的事件数上限（范围 64..=4096）。 |
+| `gate_max_pending_bytes` | `1048576` | 认证屏障缓冲字节上限（范围 64KiB..=8MiB）。 |
+| `gate_max_auth_duration_ms` | `8000` | 认证屏障最大持续时间（毫秒，范围 1000..=15000），超过后强制关闭认证（fail-closed）。 |
+| `protocol_hack_delay_ms` | 省略（回退 `minimum_response_latency_ms`） | ProtocolHack 补偿消息延迟（毫秒，最大 1000）；设为 `0` 用于差分测试。 |
+
+跨字段约束（`commit_response_reserve_ms < session_command_deadline_ms`、`minimum_response_latency_ms + commit_response_reserve_ms < auth_deadline_ms` 等）由启动校验检查，不满足会拒绝启动。生效的时序参数会写入启动日志（`compat_official_phira_client` 等字段），可用 `runtime` 诊断的 latency 分区观察。
+
+### 欢迎语（`welcome`）
+
+欢迎语在 `server_config.yml` 的 `welcome` 段配置（单文件，按用户语言渲染）；缺省使用内置国际化默认（随版本更新）。
+
+| 配置项 | 默认值 | 说明 |
+|---|---:|---|
+| `welcome.messages` | 内置国际化默认 | `语言 → 模板列表`；可用占位符如 `[user_name]`、`[player-count]`、`[active_rooms]`。 |
+| `welcome.show_time` | `true` | 是否在欢迎语中显示时间。 |
+| `welcome.time_format` | `%Y-%m-%d %H:%M` | 时间格式串。 |
+
+修改欢迎语后重启服务生效（热更新字段以「运行时重载」一节为准）。
 
 ### WASM 运行时限制
 
@@ -544,16 +616,18 @@ RUST_LOG=debug ./pmpd
 
 `RUST_LOG` 只控制日志过滤级别，不会覆盖 `server_config.yml` 的业务字段。
 
-### 空载模式 (Idle Mode)
+### 会话与断线超时（配置组 `idle`）
 
-空载状态只降低非关键后台活动，不改变权威持久化、可靠插件事件或连接接入的正确性语义。当前实现不会在 idle 时卸载 HTTP、插件或 PersistenceWorker，也不会把 `suspended` 当作丢弃数据的许可。
+> 配置组名 `idle` 是历史命名，**不是低功耗/空载模式开关**；它只控制心跳、认证、断线与重连宽限。当前版本没有“空闲时自动降载/卸载子系统”的行为。
 
 | 配置项 | 类型 | 默认值 | 说明 |
 |---|---:|---:|---|
-| `idle.heartbeat_timeout_secs` | `u64` | `30` | 会话心跳超时阈值。 |
-| `idle.auth_timeout_secs` | `u64` | `15` | 未认证连接超时阈值。 |
-| `idle.dangle_grace_secs` | `u64` | `10` | 断线重连宽限时间（秒）。玩家断线后在此时长内重连可恢复。 |
-| `idle.playing_reconnect_grace_secs` | `u64` | `15` | Playing 状态断线重连宽限（秒）。Playing 中断线不立即踢出房间，保留成员资格等待重连。设为 0 恢复旧行为（立即踢出）。 |
+| `idle.heartbeat_timeout_secs` | `u64` | `30` | 会话心跳超时阈值（秒）；小于 10 会按 10 生效。 |
+| `idle.auth_timeout_secs` | `u64` | `15` | 未认证连接超时阈值（秒）；小于 5 会按 5 生效。 |
+| `idle.dangle_grace_secs` | `u64` | `10` | 断线重连宽限时间（秒）；小于 5 会按 5 生效。 |
+| `idle.playing_reconnect_grace_secs` | `u64` | `15` | Playing 状态断线重连宽限（秒）；Playing 中断线不立即踢出房间，保留成员资格等待重连；设为 0 恢复立即踢出。 |
+
+说明：`idle.*` 当前未纳入启动校验；上表“最小生效值”是代码侧钳制（`session.rs`、`server/accept.rs`、`session_lifecycle.rs`），调小到阈值以下不会生效。会话/断线行为另见[功能总览](features.md)的“会话 / 认证”一节。
 
 ### jemalloc 内存分配器
 
@@ -580,10 +654,11 @@ MALLOC_CONF=background_thread:true,dirty_decay_ms:3000,muzzy_decay_ms:3000,stats
 | 路径 | 说明 |
 |---|---|
 | `data/extensions.json` | 扩展数据持久化文件，受 `extensions_file` 影响。 |
-| `welcome`（server_config.yml 段） | 欢迎语每语言配置（单文件；缺省用内置国际化，随版本更新）。 |
-| `data/rounds/` | 轮次 Touches/Judges 数据。 |
+| `data/postgres/` | 内嵌 PostgreSQL 数据目录（启用 `embedded_postgres` 时；`embedded_postgres.data_dir` 可改）。 |
 | `data/plugins/<plugin>/` | 插件私有持久化文件目录。 |
-| `log/` | 运行日志目录。 |
+| `data/update/` | 自动更新下载的临时/待替换二进制与 `updated-version` 标记。 |
+| `log/` | 运行日志目录（按 `log_retention_days` 清理）。 |
+| `welcome`（server_config.yml 段） | 欢迎语每语言配置（单文件；缺省用内置国际化，随版本更新）。 |
 | `THIRDPARTY_LICENSES` | 版权归属与第三方依赖许可证声明。 |
 
 ### PostgreSQL 事务权威（无本地 WAL/DLQ）
