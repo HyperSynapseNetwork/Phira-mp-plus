@@ -284,30 +284,3 @@ jobs:
           name: ${{ matrix.artifact }}
           path: ${{ matrix.artifact-path }}
           if-no-files-found: error
-
-  # Temporary CI-only formatter for feat/embedded-postgres.
-  auto-format:
-    if: github.event_name == 'pull_request' && github.head_ref == 'feat/embedded-postgres'
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-        with:
-          ref: ${{ github.head_ref }}
-          fetch-depth: 0
-      - uses: actions-rust-lang/setup-rust-toolchain@166cdcfd11aee3cb47222f9ddb555ce30ddb9659 # v1
-      - name: Format and push if changed
-        shell: bash
-        run: |
-          set -euo pipefail
-          cargo fmt --all
-          if git diff --quiet; then
-            echo "already formatted"
-            exit 0
-          fi
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add -A
-          git commit -m "style: apply rustfmt"
-          git push origin "HEAD:${GITHUB_HEAD_REF}"
