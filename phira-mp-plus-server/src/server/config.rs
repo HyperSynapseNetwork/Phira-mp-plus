@@ -1519,10 +1519,7 @@ mod tests {
         )
         .unwrap();
         assert!(!parsed.ignore_legacy_wal);
-        assert_eq!(
-            parsed.runtime.persistence_queue_capacity,
-            default_runtime_persistence_queue_capacity()
-        );
+        assert_eq!(parsed.runtime.persistence_queue_capacity, 2048);
     }
 
     #[test]
