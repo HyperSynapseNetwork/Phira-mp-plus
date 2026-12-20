@@ -107,6 +107,8 @@ cp target/wasm32-unknown-unknown/release/my_plugin.component.wasm \
    /path/to/phira-mp-plus/plugins/my-plugin.wasm
 ```
 
+manifest 若已内嵌为 wasm custom section `pmp-manifest`，无需再复制 manifest 文件；否则需同时放置同级 `<stem>.manifest.json`（或旧 `<stem>.capabilities.json` sidecar），详见下文「Manifest 与 Capabilities」。
+
 启动服务器后插件自动加载。用 `pmp exec "plugin list"`（或 `pmp attach --write` 后输入 `plugin list`）确认。
 
 ---
@@ -114,10 +116,10 @@ cp target/wasm32-unknown-unknown/release/my_plugin.component.wasm \
 
 ## Capability 清单
 
-宿主从 `phira-mp-plus-server/src/capabilities/mod.rs` 的**单一能力表**读取可声明能力、敏感标记、默认授予与 WIT/api-call 方法映射；manifest 与旧 sidecar 都按同一张表校验。推荐在 manifest v2 里内联声明所需能力（`plugins/my-plugin.manifest.json`，见下文「Manifest 与 Capabilities」）；旧版 sidecar `plugins/my-plugin.capabilities.json` 仍兼容：
+宿主从 `phira-mp-plus-server/src/capabilities/mod.rs` 的**单一能力表**读取可声明能力、敏感标记、默认授予与 WIT/api-call 方法映射；内嵌 manifest、同级 manifest 文件与旧 sidecar 都按同一张表校验。推荐在 manifest v2 里声明所需能力并把它内嵌进 wasm 的 `pmp-manifest` custom section（也可以放在同级 `plugins/my-plugin.manifest.json`，见下文「Manifest 与 Capabilities」）；旧版 sidecar `plugins/my-plugin.capabilities.json` 仍兼容：
 
 ```json
-// plugins/my-plugin.capabilities.json（旧格式；只在没有 manifest 时回退读取）
+// plugins/my-plugin.capabilities.json（旧格式；只在没有内嵌/同级 manifest 时回退读取）
 {
   "capabilities": ["state.read", "send", "http"]
 }
@@ -125,7 +127,7 @@ cp target/wasm32-unknown-unknown/release/my_plugin.component.wasm \
 
 允许值为 `state.read`、`send`、`ext`、`config`、`file.read`、`file.write`、`plugin.call`、`plugin.register`、`http`、`room.manage`、`admin`、`crypto`、`timer`、`tcp`、`room-state`、`handler`。未知值会拒绝加载。`room.manage`、`admin` 和 `http` 等能力必须显式授予；不要用可变的插件显示名称作为授权身份。
 
-没有 manifest 与 sidecar 时仅获得 `state.read`、`send`、`ext`、`config`、`timer`、`room-state`；其余能力必须显式授予。插件应提交最小 capability 清单，不要依赖默认集合。
+没有内嵌/同级 manifest 与 sidecar 时仅获得 `state.read`、`send`、`ext`、`config`、`timer`、`room-state`；其余能力必须显式授予。插件应提交最小 capability 清单，不要依赖默认集合。
 
 `pmp capabilities [--json]` 打印该能力目录；`docs/api.md` 的 Capability 映射表列出每个能力覆盖的 WIT 方法（由 `scripts/check-docs.py` 与单一源做 drift 校验）。
 
@@ -306,7 +308,10 @@ PMP 插件状态机：`加载 → 验证 → 启用 → 运行 → 禁用 → �
 
 ### Manifest 与 Capabilities
 
-插件用 **manifest v2** 声明身份与能力：在 `<stem>.wasm` 同目录放置 `<stem>.manifest.json`（推荐，能力内联在 manifest 里）：
+插件用 **manifest v2** 声明身份与能力。同一份 JSON 文档有两种交付方式（推荐内嵌）：
+
+- **内嵌到 wasm**：把 manifest JSON 作为顶层 custom section `pmp-manifest` 追加到 `.wasm` / component 二进制末尾；manifest 随 `plugin update` 校验的 wasm 字节一起分发，不需要额外文件。
+- **同级文件**：在 `<stem>.wasm` 同目录放置 `<stem>.manifest.json`。
 
 ```json
 {
@@ -327,15 +332,67 @@ PMP 插件状态机：`加载 → 验证 → 启用 → 运行 → 禁用 → �
 | `version` | 是 | SemVer（`major.minor.patch`，可带 `-pre`/`+build`） |
 | `api_version` | 是 | 必须为 `3`（WIT ABI v3） |
 | `author` / `description` | 否 | 展示信息 |
-| `entry` | 否 | 入口 `.wasm` 文件名；缺省由 manifest 文件 stem 推导 |
+| `entry` | 否 | 入口 `.wasm` 文件名；同级 manifest 缺省由 manifest 文件 stem 推导。内嵌 manifest 绑定在 wasm 字节内，`entry` 可省略；若填写仍按 schema 校验，但不要求与安装后的文件名一致 |
 | `capabilities` | 否 | 请求的能力名数组；空/缺省 = 仅默认授予；重复或未知能力拒绝加载 |
 | `update.repository` | 否 | `owner/repo` 形式的更新来源（当前只做格式校验；`plugin update` 只支持本地文件） |
 
-能力声明解析顺序：`<stem>.manifest.json` → 旧版 `<stem>.capabilities.json` sidecar → 默认授予（`state.read`、`send`、`ext`、`config`、`timer`、`room-state`）。manifest 存在时以 manifest 为准；sidecar 继续兼容旧插件。HTTP、TCP、文件、加密、handler、插件调用、房间管理和管理员能力必须显式授予。**动态**能力请求（`request-capability`）默认拒绝（并且需要 `handler` 能力）。
+能力声明解析顺序：**wasm 内嵌 `pmp-manifest` custom section → 同级 `<stem>.manifest.json` → 旧版 `<stem>.capabilities.json` sidecar → 默认授予**（`state.read`、`send`、`ext`、`config`、`timer`、`room-state`）。
+
+- 内嵌 manifest 与同级 manifest、旧 sidecar 同时存在时以**内嵌为准**；`plugin update --manifest <json>` 显式指定的 manifest 会覆盖同级 `<stem>.manifest.json`，但同样不会覆盖内嵌声明（内嵌声明随已校验的 wasm 字节一起分发）。
+- 内嵌 section 损坏（section 表截断/超长、非法 UTF-8、非法 JSON、schema/api 版本不符、未知或重复能力）会**直接拒绝加载或更新**，不会静默回退到同级文件。解析器只扫描顶层 section 表，非 `pmp-manifest` 的 custom section（如 `component-name`、`producers`）会被忽略；同一个二进制里出现多个 `pmp-manifest` section 也会被拒绝。
+- 同级 manifest 存在时以 manifest 为准；sidecar 继续兼容旧插件。HTTP、TCP、文件、加密、handler、插件调用、房间管理和管理员能力必须显式授予。**动态**能力请求（`request-capability`）默认拒绝（并且需要 `handler` 能力）。
+
+#### 内嵌 manifest（`pmp-manifest` custom section）
+
+`pmp-manifest` section 的内容就是与 `<stem>.manifest.json` 完全相同的 UTF-8 JSON 文档；section 编码为 `0x00`（custom section id）+ LEB128(section 剩余长度) + LEB128(name 长度) + `pmp-manifest` + manifest JSON（其中 section 剩余长度 = name 长度字段 + name + manifest JSON 的总字节数）。核心 wasm module 与 component 二进制都支持，追加在二进制末尾即可。可在构建后用一个小脚本完成内嵌：
+
+```python
+#!/usr/bin/env python3
+"""Append a pmp-manifest custom section to a wasm module or component."""
+import sys
+
+
+def leb128(value: int) -> bytes:
+    out = bytearray()
+    while True:
+        byte = value & 0x7F
+        value >>= 7
+        if value:
+            byte |= 0x80
+        out.append(byte)
+        if not value:
+            return bytes(out)
+
+
+def append_manifest(wasm_path: str, manifest_path: str, out_path: str) -> None:
+    with open(wasm_path, "rb") as handle:
+        wasm = handle.read()
+    if wasm[:4] != b"\0asm":
+        raise SystemExit(f"{wasm_path}: not a WebAssembly binary")
+    with open(manifest_path, "rb") as handle:
+        payload = handle.read()
+    name = b"pmp-manifest"
+    body = leb128(len(name)) + name + payload
+    section = b"\x00" + leb128(len(body)) + body
+    with open(out_path, "wb") as handle:
+        handle.write(wasm + section)
+
+
+if __name__ == "__main__":
+    append_manifest(sys.argv[1], sys.argv[2], sys.argv[3])
+```
+
+把脚本保存为 `embed_manifest.py` 后：
+
+```bash
+python3 embed_manifest.py my_plugin.component.wasm my_plugin.manifest.json embedded.wasm
+```
+
+发布时应**先内嵌 manifest、再计算 `plugin update --sha256` 使用的摘要**，保证摘要覆盖内嵌后的字节（追加 custom section 会改变 wasm 的 SHA-256）。
 
 **更新、审批与回滚**：
 
-- `plugin update <name> --file <wasm> --sha256 <hex> [--manifest <json>]`：从本地文件安装更新并校验 SHA-256。若新版本**新增敏感能力**，更新进入待审批：**旧版本继续服务**，`plugin list` / `plugin info` 展示待审批版本；`plugin approve <name>` 批准并切换，`plugin reject <name>` 丢弃待审批更新。
+- `plugin update <name> --file <wasm> --sha256 <hex> [--manifest <json>]`：从本地文件安装更新并校验 SHA-256。资产 wasm 可内嵌 `pmp-manifest`（优先于同级 manifest 与 `--manifest`）；若新版本**新增敏感能力**，更新进入待审批：**旧版本继续服务**，`plugin list` / `plugin info` 展示待审批版本；`plugin approve <name>` 批准并切换，`plugin reject <name>` 丢弃待审批更新。安装带内嵌 manifest 的版本时不会写入同级 manifest，并会清理旧的 `<stem>.manifest.json` / `<stem>.capabilities.json`。
 - 应用更新/回滚前保留当前版本备份（最多保留最近 3 个版本）；`plugin versions <name>` 查看当前/待审批/备份版本，`plugin rollback <name>` 回滚到上一个备份版本。
 - 插件 API/事件调用按插件实例串行执行，不支持配置并发上限；`max_concurrent_calls` 不会被读取，设置它没有任何效果。
 
@@ -346,9 +403,13 @@ cargo build --target wasm32-unknown-unknown --release
 wasm-tools component new \
   target/wasm32-unknown-unknown/release/my_plugin.wasm \
   -o my_plugin.component.wasm
-cp my_plugin.component.wasm plugins/
-cp my_plugin.manifest.json plugins/     # manifest v2（内联能力声明）
-# 旧插件仍可放 my_plugin.capabilities.json（仅在缺少 manifest 时回退读取）
+# 推荐：把 manifest v2 内嵌为 wasm custom section `pmp-manifest`（脚本见上文）
+python3 embed_manifest.py \
+  my_plugin.component.wasm my_plugin.manifest.json my_plugin.component.wasm
+cp my_plugin.component.wasm plugins/my-plugin.wasm
+# 替代做法：manifest 与 wasm 同级存放，文件名与 wasm 的 stem 保持一致
+# cp my_plugin.manifest.json plugins/my-plugin.manifest.json
+# 旧插件仍可放 my-plugin.capabilities.json（仅在没有内嵌/同级 manifest 时回退读取）
 ```
 
 热加载：`plugin reload`

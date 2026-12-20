@@ -151,6 +151,7 @@ mod wasm_updater {
     use phira_mp_plus_server::benchmark::sandbox::BenchmarkSandbox;
     use phira_mp_plus_server::extensions::ExtensionManager;
     use phira_mp_plus_server::plugin::{PluginManager, UpdateOutcome, WasmRuntimeConfig};
+    use phira_mp_plus_server::plugin_manifest::EMBEDDED_MANIFEST_SECTION;
     use phira_mp_plus_server::plugin_manifest::updater;
     use phira_mp_plus_server::server::config::PlusConfig;
     use phira_mp_plus_server::wasm_host_helpers;
@@ -287,6 +288,58 @@ mod wasm_updater {
         let wasm = assets.join(format!("{file_stem}.wasm"));
         std::fs::copy(fixture_wasm_path(), &wasm).unwrap();
         write_manifest(&wasm, "test-plugin", version, capabilities);
+        let sha256 = updater::sha256_hex(&std::fs::read(&wasm).unwrap());
+        Asset { wasm, sha256 }
+    }
+
+    fn fixture_bytes() -> Vec<u8> {
+        std::fs::read(fixture_wasm_path()).expect("test fixture must exist")
+    }
+
+    fn encode_leb128(mut value: u32) -> Vec<u8> {
+        let mut out = Vec::new();
+        loop {
+            let mut byte = (value & 0x7f) as u8;
+            value >>= 7;
+            if value != 0 {
+                byte |= 0x80;
+            }
+            out.push(byte);
+            if value == 0 {
+                return out;
+            }
+        }
+    }
+
+    /// Append a top-level custom section to an existing wasm/component binary.
+    fn append_custom_section(wasm: &[u8], name: &str, payload: &[u8]) -> Vec<u8> {
+        let mut body = encode_leb128(name.len() as u32);
+        body.extend_from_slice(name.as_bytes());
+        body.extend_from_slice(payload);
+        let mut bytes = wasm.to_vec();
+        bytes.push(0);
+        bytes.extend_from_slice(&encode_leb128(body.len() as u32));
+        bytes.extend_from_slice(&body);
+        bytes
+    }
+
+    fn embedded_fixture(manifest: &str) -> Vec<u8> {
+        append_custom_section(
+            &fixture_bytes(),
+            EMBEDDED_MANIFEST_SECTION,
+            manifest.as_bytes(),
+        )
+    }
+
+    fn stage_embedded_asset(root: &Path, file_stem: &str, manifest: &str) -> Asset {
+        let assets = root.join("assets");
+        std::fs::create_dir_all(&assets).unwrap();
+        let wasm = assets.join(format!("{file_stem}.wasm"));
+        std::fs::write(&wasm, embedded_fixture(manifest)).unwrap();
+        // Conflicting sibling manifest and sidecar must not override the
+        // embedded declaration.
+        write_manifest(&wasm, "test-plugin", "9.9.9", &["admin"]);
+        std::fs::write(wasm.with_extension("capabilities.json"), r#"["admin"]"#).unwrap();
         let sha256 = updater::sha256_hex(&std::fs::read(&wasm).unwrap());
         Asset { wasm, sha256 }
     }
@@ -474,6 +527,141 @@ mod wasm_updater {
             manager.plugin_capabilities("legacy").await.unwrap(),
             vec!["http".to_string(), "send".to_string()]
         );
+    }
+
+    // ── Embedded `pmp-manifest` custom sections ─────────────────────────
+
+    #[tokio::test]
+    async fn embedded_manifest_load_takes_precedence_over_sibling_and_sidecar() {
+        let dir = TestDir::new("embedded_load");
+        let plugins = dir.plugins_dir();
+        let wasm = plugins.join("test-plugin.wasm");
+        let embedded = manifest_json_with(
+            "test-plugin",
+            "2.1.0",
+            &["state.read", "http"],
+            Some("embedded-author"),
+            Some("embedded description"),
+        );
+        std::fs::write(&wasm, embedded_fixture(&embedded)).unwrap();
+        // Conflicting sibling manifest and legacy sidecar must be ignored.
+        write_manifest(&wasm, "test-plugin", "0.9.0", &["send"]);
+        std::fs::write(
+            plugins.join("test-plugin.capabilities.json"),
+            r#"["admin"]"#,
+        )
+        .unwrap();
+        let (_sandbox, manager) = manager_for(dir.path()).await;
+        assert_eq!(manager.load_plugins().await.unwrap(), 1);
+        let loaded = manager.list_plugins().await;
+        assert_eq!(loaded.len(), 1);
+        assert_eq!(loaded[0].info.name, "test-plugin");
+        assert_eq!(loaded[0].info.version, "2.1.0");
+        assert_eq!(loaded[0].info.author, "embedded-author");
+        assert_eq!(loaded[0].info.description, "embedded description");
+        assert_eq!(
+            manager.plugin_capabilities("test-plugin").await.unwrap(),
+            vec!["http".to_string(), "state.read".to_string()]
+        );
+        let report = manager.plugin_version_report("test-plugin").await.unwrap();
+        assert_eq!(report.active_version.as_deref(), Some("2.1.0"));
+        assert!(manager
+            .call_plugin_api("test-plugin", "ping", Vec::new())
+            .await
+            .is_ok());
+    }
+
+    #[tokio::test]
+    async fn embedded_manifest_alone_defines_capabilities_and_version() {
+        let dir = TestDir::new("embedded_only");
+        let plugins = dir.plugins_dir();
+        let wasm = plugins.join("test-plugin.wasm");
+        let embedded = manifest_json("test-plugin", "1.4.0", &["state.read", "send"]);
+        std::fs::write(&wasm, embedded_fixture(&embedded)).unwrap();
+        assert_eq!(
+            updater::installed_capabilities(&plugins, "test-plugin").unwrap(),
+            vec!["send".to_string(), "state.read".to_string()]
+        );
+        assert_eq!(
+            updater::installed_manifest_version(&plugins, "test-plugin")
+                .unwrap()
+                .as_deref(),
+            Some("1.4.0")
+        );
+        let (_sandbox, manager) = manager_for(dir.path()).await;
+        assert_eq!(manager.load_plugins().await.unwrap(), 1);
+        let loaded = manager.list_plugins().await;
+        assert_eq!(loaded.len(), 1);
+        assert_eq!(loaded[0].info.name, "test-plugin");
+        assert_eq!(loaded[0].info.version, "1.4.0");
+        assert_eq!(
+            manager.plugin_capabilities("test-plugin").await.unwrap(),
+            vec!["send".to_string(), "state.read".to_string()]
+        );
+        assert!(manager
+            .call_plugin_api("test-plugin", "ping", Vec::new())
+            .await
+            .is_ok());
+    }
+
+    #[tokio::test]
+    async fn malformed_embedded_manifest_refuses_load_instead_of_falling_back() {
+        let dir = TestDir::new("embedded_invalid");
+        let plugins = dir.plugins_dir();
+        let broken = plugins.join("broken-plugin.wasm");
+        std::fs::write(&broken, embedded_fixture("{not json")).unwrap();
+        write_manifest(&broken, "broken-plugin", "1.0.0", &["state.read", "send"]);
+
+        let truncated = plugins.join("truncated-plugin.wasm");
+        let mut bytes = fixture_bytes();
+        bytes.push(0);
+        bytes.push(0x7f);
+        std::fs::write(&truncated, bytes).unwrap();
+        write_manifest(&truncated, "truncated-plugin", "1.0.0", &["send"]);
+
+        let bad_schema = plugins.join("bad-schema-plugin.wasm");
+        let mut value: serde_json::Value =
+            serde_json::from_str(&manifest_json("bad-schema-plugin", "1.0.0", &["send"])).unwrap();
+        value["schema_version"] = serde_json::json!(3);
+        std::fs::write(&bad_schema, embedded_fixture(&value.to_string())).unwrap();
+        write_manifest(&bad_schema, "bad-schema-plugin", "1.0.0", &["send"]);
+
+        let (_sandbox, manager) = manager_for(dir.path()).await;
+        assert_eq!(
+            manager.load_plugins().await.unwrap(),
+            0,
+            "a malformed embedded manifest must not fall back to its sibling file"
+        );
+        let error = manager
+            .load_plugin_file(&broken)
+            .await
+            .expect_err("malformed embedded JSON must refuse the load");
+        assert!(error.contains("not a valid manifest"), "{error}");
+        let error = manager
+            .load_plugin_file(&truncated)
+            .await
+            .expect_err("truncated section must refuse the load");
+        assert!(error.contains("truncated"), "{error}");
+        let error = manager
+            .load_plugin_file(&bad_schema)
+            .await
+            .expect_err("invalid schema must refuse the load");
+        assert!(
+            error.contains("unsupported manifest schema version"),
+            "{error}"
+        );
+        assert!(manager.list_plugins().await.is_empty());
+
+        // Negative control: fixing the embedded manifest makes the plugin load.
+        let fixed = manifest_json("broken-plugin", "1.0.0", &["state.read", "send"]);
+        std::fs::write(&broken, embedded_fixture(&fixed)).unwrap();
+        let meta = manager
+            .load_plugin_file(&broken)
+            .await
+            .expect("valid embedded manifest must load");
+        assert_eq!(meta.info.name, "broken-plugin");
+        assert_eq!(meta.info.version, "1.0.0");
+        assert_eq!(manager.list_plugins().await.len(), 1);
     }
 
     // ── Update verification, pending approval and rollback ─────────────
@@ -919,10 +1107,10 @@ mod wasm_updater {
             before_wasm
         );
 
-        // 3. A payload that passes the magic check but fails component loading
-        // must restore the previous version and drop the transaction backup.
+        // 3. A valid wasm payload that fails component loading must restore the
+        // previous version and drop the transaction backup.
         let corrupt = assets.join("corrupt.wasm");
-        std::fs::write(&corrupt, b"\0asm not a real component").unwrap();
+        std::fs::write(&corrupt, b"\0asm\x01\0\0\0").unwrap();
         std::fs::write(
             corrupt.with_extension("manifest.json"),
             manifest_json("test-plugin", "2.0.0", &["state.read", "send"]),
@@ -1104,5 +1292,208 @@ mod wasm_updater {
             .call_plugin_api("test-plugin", "ping", Vec::new())
             .await
             .is_ok());
+    }
+
+    #[tokio::test]
+    async fn embedded_manifest_update_applies_and_rollback_restores_previous_layout() {
+        let dir = TestDir::new("embedded_update");
+        let (_sandbox, manager) = setup_installed(&dir, "1.0.0", &["state.read", "send"]).await;
+        let plugins = dir.plugins_dir();
+        let before_wasm = std::fs::read(plugins.join("test-plugin.wasm")).unwrap();
+        let before_manifest = std::fs::read(plugins.join("test-plugin.manifest.json")).unwrap();
+        let asset = stage_embedded_asset(
+            dir.path(),
+            "next",
+            &manifest_json("test-plugin", "2.0.0", &["state.read", "send"]),
+        );
+        let outcome = manager
+            .update_plugin("test-plugin", &asset.wasm, &asset.sha256, None)
+            .await
+            .expect("embedded update must apply without approval");
+        match outcome {
+            UpdateOutcome::Applied {
+                old_version,
+                new_version,
+                ..
+            } => {
+                assert_eq!(old_version, "1.0.0");
+                assert_eq!(new_version, "2.0.0");
+            }
+            other => panic!("expected Applied, got {other:?}"),
+        }
+        assert_eq!(
+            std::fs::read(plugins.join("test-plugin.wasm")).unwrap(),
+            std::fs::read(&asset.wasm).unwrap()
+        );
+        assert!(
+            !plugins.join("test-plugin.manifest.json").exists(),
+            "a stale sibling manifest must not survive an embedded update"
+        );
+        assert!(!plugins.join("test-plugin.capabilities.json").exists());
+        assert_eq!(manager.list_plugins().await[0].info.version, "2.0.0");
+        assert_eq!(
+            manager.plugin_capabilities("test-plugin").await.unwrap(),
+            vec!["send".to_string(), "state.read".to_string()]
+        );
+        let report = manager.plugin_version_report("test-plugin").await.unwrap();
+        assert_eq!(report.active_version.as_deref(), Some("2.0.0"));
+        assert!(manager
+            .call_plugin_api("test-plugin", "ping", Vec::new())
+            .await
+            .is_ok());
+
+        // Rolling back restores the sibling-manifest layout of version 1.0.0.
+        let outcome = manager.rollback_plugin("test-plugin").await.unwrap();
+        assert_eq!(outcome.from_version, "2.0.0");
+        assert_eq!(outcome.to_version, "1.0.0");
+        assert_eq!(
+            std::fs::read(plugins.join("test-plugin.wasm")).unwrap(),
+            before_wasm
+        );
+        assert_eq!(
+            std::fs::read(plugins.join("test-plugin.manifest.json")).unwrap(),
+            before_manifest
+        );
+        assert_eq!(manager.list_plugins().await[0].info.version, "1.0.0");
+        assert_eq!(
+            manager.plugin_capabilities("test-plugin").await.unwrap(),
+            vec!["send".to_string(), "state.read".to_string()]
+        );
+        assert!(manager
+            .call_plugin_api("test-plugin", "ping", Vec::new())
+            .await
+            .is_ok());
+    }
+
+    #[tokio::test]
+    async fn embedded_sensitive_update_requires_approval_and_approve_revalidates_embedded() {
+        let dir = TestDir::new("embedded_pending");
+        let (_sandbox, manager) = setup_installed(&dir, "1.0.0", &["state.read", "send"]).await;
+        let plugins = dir.plugins_dir();
+        let before_manifest = std::fs::read(plugins.join("test-plugin.manifest.json")).unwrap();
+        let asset = stage_embedded_asset(
+            dir.path(),
+            "sensitive",
+            &manifest_json("test-plugin", "3.0.0", &["state.read", "send", "admin"]),
+        );
+        let outcome = manager
+            .update_plugin("test-plugin", &asset.wasm, &asset.sha256, None)
+            .await
+            .unwrap();
+        match outcome {
+            UpdateOutcome::PendingApproval {
+                old_version,
+                new_version,
+                sensitive_added,
+                ..
+            } => {
+                assert_eq!(old_version, "1.0.0");
+                assert_eq!(new_version, "3.0.0");
+                assert_eq!(sensitive_added, vec!["admin".to_string()]);
+            }
+            other => panic!("expected PendingApproval, got {other:?}"),
+        }
+        assert_eq!(manager.list_plugins().await[0].info.version, "1.0.0");
+        assert_eq!(
+            std::fs::read(plugins.join("test-plugin.manifest.json")).unwrap(),
+            before_manifest
+        );
+        let report = manager.plugin_version_report("test-plugin").await.unwrap();
+        let pending = report.pending.expect("pending state must be visible");
+        assert_eq!(
+            pending.new_capabilities,
+            vec![
+                "admin".to_string(),
+                "send".to_string(),
+                "state.read".to_string()
+            ]
+        );
+
+        // Approval re-reads the staged wasm and accepts the embedded declaration.
+        let approved = manager.approve_plugin_update("test-plugin").await.unwrap();
+        match approved {
+            UpdateOutcome::Applied {
+                old_version,
+                new_version,
+                ..
+            } => {
+                assert_eq!(old_version, "1.0.0");
+                assert_eq!(new_version, "3.0.0");
+            }
+            other => panic!("expected Applied, got {other:?}"),
+        }
+        assert_eq!(manager.list_plugins().await[0].info.version, "3.0.0");
+        assert_eq!(
+            manager.plugin_capabilities("test-plugin").await.unwrap(),
+            vec![
+                "admin".to_string(),
+                "send".to_string(),
+                "state.read".to_string()
+            ]
+        );
+        assert!(manager.pending_updates().is_empty());
+        assert!(!plugins.join("test-plugin.manifest.json").exists());
+        assert!(!plugins.join(".pending").join("test-plugin").exists());
+        assert!(manager
+            .call_plugin_api("test-plugin", "ping", Vec::new())
+            .await
+            .is_ok());
+    }
+
+    #[tokio::test]
+    async fn embedded_update_with_malformed_manifest_is_rejected_before_writes() {
+        let dir = TestDir::new("embedded_update_bad");
+        let (_sandbox, manager) = setup_installed(&dir, "1.0.0", &["state.read", "send"]).await;
+        let plugins = dir.plugins_dir();
+        let before_wasm = std::fs::read(plugins.join("test-plugin.wasm")).unwrap();
+        let before_manifest = std::fs::read(plugins.join("test-plugin.manifest.json")).unwrap();
+        let assets = dir.assets_dir();
+        std::fs::create_dir_all(&assets).unwrap();
+
+        // A malformed pmp-manifest section must fail closed even though a valid
+        // sibling manifest sits next to the asset.
+        let asset = assets.join("bad-embedded.wasm");
+        let mut bytes = fixture_bytes();
+        bytes.push(0);
+        bytes.push(0x7f);
+        std::fs::write(&asset, &bytes).unwrap();
+        write_manifest(&asset, "test-plugin", "2.0.0", &["state.read", "send"]);
+        let sha = updater::sha256_hex(&bytes);
+        let error = manager
+            .update_plugin("test-plugin", &asset, &sha, None)
+            .await
+            .expect_err("malformed embedded section must reject the update");
+        assert!(error.contains("truncated"), "{error}");
+        assert_eq!(
+            std::fs::read(plugins.join("test-plugin.wasm")).unwrap(),
+            before_wasm
+        );
+        assert_eq!(
+            std::fs::read(plugins.join("test-plugin.manifest.json")).unwrap(),
+            before_manifest
+        );
+        assert!(manager.pending_updates().is_empty());
+        assert!(updater::read_version_index(&plugins, "test-plugin")
+            .unwrap()
+            .versions
+            .is_empty());
+
+        // Unknown capability in the embedded manifest is also rejected.
+        let unknown = assets.join("bad-embedded-capability.wasm");
+        let embedded = manifest_json("test-plugin", "2.0.0", &["root.everything"]);
+        let bytes = embedded_fixture(&embedded);
+        std::fs::write(&unknown, &bytes).unwrap();
+        write_manifest(&unknown, "test-plugin", "2.0.0", &["state.read", "send"]);
+        let sha = updater::sha256_hex(&bytes);
+        let error = manager
+            .update_plugin("test-plugin", &unknown, &sha, None)
+            .await
+            .expect_err("unknown embedded capability must reject the update");
+        assert!(error.contains("unknown capability"), "{error}");
+        assert_eq!(
+            std::fs::read(plugins.join("test-plugin.wasm")).unwrap(),
+            before_wasm
+        );
+        assert!(manager.pending_updates().is_empty());
     }
 }

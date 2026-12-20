@@ -309,7 +309,7 @@ auto_update:
 | `call_timeout_ms` | `2000` | init/event/API 的墙钟期限。fuel 约束 guest CPU，但进程内宿主阻塞调用不能获得 OS 级强杀保证。 |
 | `init_timeout_ms` | `10000` | 插件 init（WASM 加载与初始化）的一次性墙钟期限。 |
 
-插件能力声明优先读取 manifest v2 `<stem>.manifest.json`（内联 `capabilities` 字段），缺失时回退旧版 `<stem>.capabilities.json` sidecar；两者都没有时只授予非特权默认能力。未知能力会被拒绝加载；新增敏感能力需要 `plugin approve` 审批（旧版继续服务），`plugin rollback` 可回到上一个备份版本。详见 [plugin-dev.md](plugin-dev.md)。
+插件能力声明按顺序解析：wasm 内嵌 `pmp-manifest` custom section → 同级 manifest v2 `<stem>.manifest.json`（内联 `capabilities` 字段）→ 旧版 `<stem>.capabilities.json` sidecar → 默认非特权能力。内嵌与同级 manifest 同时存在时以内嵌为准；格式错误的声明会拒绝加载，不会静默回退。未知能力会被拒绝加载；新增敏感能力需要 `plugin approve` 审批（旧版继续服务），`plugin rollback` 可回到上一个备份版本。详见 [plugin-dev.md](plugin-dev.md)。
 
 ### 运行时重载
 

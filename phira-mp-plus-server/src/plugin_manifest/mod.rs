@@ -1,18 +1,23 @@
 //! Plugin manifest (schema version 2) parsing and validation.
 //!
-//! A plugin directory may contain `<stem>.manifest.json` next to `<stem>.wasm`.
-//! The manifest declares the plugin identity, the plugin API version it was
-//! built against, the capabilities it requests, and an optional update source.
+//! A plugin declares its manifest v2 either inside its wasm binary as a
+//! `pmp-manifest` custom section ([`embedded`]) or as `<stem>.manifest.json`
+//! next to `<stem>.wasm`. The manifest declares the plugin identity, the
+//! plugin API version it was built against, the capabilities it requests, and
+//! an optional update source.
 //!
-//! Plugins without a manifest keep using the legacy `<stem>.capabilities.json`
-//! sidecar; [`parse_legacy_capabilities`] accepts that format so the manifest
-//! can be compared with an existing installation. Reading files and wiring the
-//! manifest into the plugin loader is left to the caller so this module stays
-//! free of I/O and can be tested in isolation.
+//! The effective declaration resolves in order: embedded `pmp-manifest`
+//! section, sibling `<stem>.manifest.json`, legacy `<stem>.capabilities.json`
+//! sidecar, then the default grant. [`parse_legacy_capabilities`] accepts the
+//! sidecar format so a manifest can be compared with an existing installation.
+//! The manifest types and parsers stay free of I/O; reading files and wiring
+//! the manifest into the plugin loader lives in [`updater`] and [`embedded`].
 
+pub mod embedded;
 pub mod permissions;
 pub mod updater;
 
+pub use embedded::{load_effective_manifest, read_embedded_manifest, EMBEDDED_MANIFEST_SECTION};
 pub use permissions::{classify_permission_change, PermissionChange, PermissionDiff};
 
 use serde::{Deserialize, Serialize};

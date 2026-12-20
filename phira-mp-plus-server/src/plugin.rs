@@ -968,10 +968,11 @@ impl PluginManager {
 
     /// Load one plugin from an explicit `.wasm` path.
     ///
-    /// A `<stem>.manifest.json` next to the wasm file is authoritative for the
-    /// capability grant and identity fields. Invalid manifests refuse the load
-    /// with the reason in the returned error; without a manifest the legacy
-    /// capability sidecar or the default grant applies.
+    /// Capability and identity declarations resolve in order: an embedded
+    /// `pmp-manifest` custom section inside the wasm, `<stem>.manifest.json`
+    /// next to the wasm file, the legacy `<stem>.capabilities.json` sidecar,
+    /// then the default grant. Invalid declarations refuse the load with the
+    /// reason in the returned error.
     pub async fn load_plugin_file(&self, path: &Path) -> Result<PluginMeta, String> {
         if path.extension().and_then(|ext| ext.to_str()) != Some("wasm") {
             return Err("only .wasm plugins are supported".to_string());
