@@ -61,7 +61,7 @@ already-authenticated = 已經認證過了
 
 user-became-host = { $name } 成為了房主
 host-transferred-to = 房主已轉移給 { $name }
-host-set-to-system = 房主已設為系統？
+host-set-to-system = 房主已設為系統
 admin-started-game = 伺服器已發起遊戲，請加載譜面並點擊準備
 game-start-failed-retry = 遊戲啟動失敗，請重新點擊準備重試
 result-summary = 完成率：{ $passed }/{ $total } 已完成
@@ -79,7 +79,7 @@ system-broadcast-prefix = [系統廣播]
 # ── 歡迎語 ──
 
 welcome-message =
-    歡迎 [user_name] 來到 Phira-mp+！目前線上 [player-count] 人。以 - 開頭的房間會被隱藏，遊戲中的房間也可以直接加入。
+    歡迎 [user_name] 來到 [server_name]！目前線上 [player-count] 人。以 - 開頭的房間會被隱藏，遊戲中的房間也可以直接加入。
     你在這裡已經遊玩了 [playtime]。譜面載入中，少女祈禱中…
     --------------------------------------------------
     遊玩時間排行榜：[top_playtime]

@@ -1400,25 +1400,11 @@ impl RoomCommandHandler {
                             .cloned()
                             .or(fallback_name)
                             .unwrap_or_else(|| uid.to_string());
-                        // Send messages directly via Room broadcast
-                        let name_clone = name.clone();
-                        if as_.state.control.host_id.is_some() {
-                            lc.room()
-                                .send_system_msg(&|lang| {
-                                    let mut a = fluent::FluentArgs::new();
-                                    a.set("name", &name_clone);
-                                    crate::l10n::translate_system(lang, "host-transferred-to", &a)
-                                })
-                                .await;
-                        } else {
-                            lc.room()
-                                .send_system_msg(&|lang| {
-                                    let mut a = fluent::FluentArgs::new();
-                                    a.set("name", &name_clone);
-                                    crate::l10n::translate_system(lang, "user-became-host", &a)
-                                })
-                                .await;
-                        }
+                        // The official `NewHost` message already renders a
+                        // localized "X became the host" line on clients; do not
+                        // send a second system chat for real-user host changes.
+                        // (System host still gets an explanatory chat below,
+                        // because `NewHost { user: -1 }` has no real user name.)
                         // Notify old host
                         if let Some(old_uid) = as_.state.control.host_id {
                             if old_uid != *uid {
@@ -1619,14 +1605,8 @@ impl RoomCommandHandler {
                             let _seq = bump_room_seq(lc, &mut as_.state).await;
                             as_.state.control.host_id = Some(next.id);
                             as_.state.control.system_host = false;
-                            let next_name = next.name.clone();
-                            lc.room()
-                                .send_system_msg(&|lang| {
-                                    let mut a = fluent::FluentArgs::new();
-                                    a.set("name", &next_name);
-                                    crate::l10n::translate_system(lang, "host-transferred-to", &a)
-                                })
-                                .await;
+                            // `NewHost` is enough: clients render the localized
+                            // host-change line themselves. Avoid a duplicate chat.
                             lc.send_msg(Message::NewHost { user: next.id }).await;
                             next.try_send(ServerCommand::ChangeHost(true), room_seq(lc))
                                 .await;
@@ -1696,8 +1676,10 @@ impl RoomCommandHandler {
                 }
 
                 lc.reset_game_time().await;
+                // Official `GameStart` already tells players the game has
+                // started ("? started the game, others ready up"); do not add a
+                // duplicate system chat on top of it.
                 lc.send_msg(Message::GameStart { user: 0 }).await;
-                lc.room().send_system_msg_simple("admin-started-game").await;
                 as_.state.lifecycle = InternalRoomState::WaitForReady {
                     started: HashSet::new(),
                     admin_started: true,
@@ -2586,18 +2568,8 @@ impl RoomCommandHandler {
                                     let _seq = bump_room_seq(lc, &mut as_.state).await;
                                     as_.state.control.host_id = Some(next.id);
                                     as_.state.control.system_host = false;
-                                    let next_name = next.name.clone();
-                                    lc.room()
-                                        .send_system_msg(&|lang| {
-                                            let mut a = fluent::FluentArgs::new();
-                                            a.set("name", &next_name);
-                                            crate::l10n::translate_system(
-                                                lang,
-                                                "host-transferred-to",
-                                                &a,
-                                            )
-                                        })
-                                        .await;
+                                    // `NewHost` is enough: clients render the
+                                    // localized host-change line themselves.
                                     lc.send_msg(Message::NewHost { user: next.id }).await;
                                     next.try_send(ServerCommand::ChangeHost(true), room_seq(lc))
                                         .await;

@@ -135,7 +135,7 @@ pub async fn init_internal_hooks(
 /// 内置默认欢迎语模板（最终回退，中文）。三语默认模板位于 locales/*.ftl 的
 /// `welcome-message` 键。
 const FALLBACK_WELCOME_MESSAGES: &[&str] = &[
-    "欢迎 [user_name] 来到 Phira-mp+！当前在线 [player-count] 人。以 - 开头的房间会被隐藏，游戏中的房间也可以直接加入。",
+    "欢迎 [user_name] 来到 [server_name]！当前在线 [player-count] 人。以 - 开头的房间会被隐藏，游戏中的房间也可以直接加入。",
     "谱面加载中，少女祈祷中…",
     "您在本服务器上游玩了[playtime]",
     "--------------------------------------------------",
@@ -157,6 +157,8 @@ enum WelcomeSegment {
     PlayerCount,
     /// [time]（仅当 show_time = true）
     Time,
+    /// [server_name] — 服务器展示名称（未配置时回退 "Phira-mp+"）
+    ServerName,
     /// [playtime] — 当前用户
     Playtime,
     /// [playtime <id>] — 指定用户
@@ -242,6 +244,7 @@ fn compile_template(tpl: &str, show_time: bool) -> Vec<WelcomeSegment> {
         try_placeholder!("[player-count]", WelcomeSegment::PlayerCount);
         try_placeholder!("[active_rooms]", WelcomeSegment::ActiveRooms);
         try_placeholder!("[top_playtime]", WelcomeSegment::TopPlaytime);
+        try_placeholder!("[server_name]", WelcomeSegment::ServerName);
         try_placeholder!("[user_name]", WelcomeSegment::UserName);
         try_placeholder!("[user_id]", WelcomeSegment::UserId);
         try_placeholder!("[players]", WelcomeSegment::PlayerCount);
@@ -257,13 +260,43 @@ fn compile_template(tpl: &str, show_time: bool) -> Vec<WelcomeSegment> {
     segs
 }
 
+/// `[server_name]` 的取值：配置了非空 `server_name` 用它，否则回退品牌名。
+fn display_server_name(configured: Option<&str>) -> &str {
+    configured
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .unwrap_or("Phira-mp+")
+}
+
+/// 把 `[time]` 按 `welcome.time_format`（本地时间）格式化。无效的 strftime
+/// 规格不会 panic，而是回退到默认格式。
+fn format_welcome_time(format: &str) -> String {
+    use chrono::format::{Item, StrftimeItems};
+    use std::fmt::Write as _;
+    const FALLBACK_FORMAT: &str = "%Y-%m-%d %H:%M";
+    let items: Vec<Item<'_>> = StrftimeItems::new(format).collect();
+    if items.iter().any(|item| matches!(item, Item::Error)) {
+        return chrono::Local::now().format(FALLBACK_FORMAT).to_string();
+    }
+    let mut out = String::new();
+    if write!(
+        out,
+        "{}",
+        chrono::Local::now().format_with_items(items.iter())
+    )
+    .is_err()
+    {
+        return chrono::Local::now().format(FALLBACK_FORMAT).to_string();
+    }
+    out
+}
+
 pub fn send_welcome(
     user_id: i32,
     user_name: &str,
     online: usize,
     state: &PlusServerState,
 ) -> usize {
-    use std::time::{SystemTime, UNIX_EPOCH};
     let lang = state
         .users
         .try_read()
@@ -276,6 +309,8 @@ pub fn send_welcome(
         .iter()
         .map(|msg| compile_template(msg, show_time))
         .collect();
+    let server_name = display_server_name(state.config.server_name.as_deref());
+    let time_format = state.config.welcome.time_format.clone();
     let mut texts: Vec<String> = Vec::with_capacity(compiled.len());
 
     for segments in compiled.iter() {
@@ -286,13 +321,8 @@ pub fn send_welcome(
                 WelcomeSegment::UserName => text.push_str(user_name),
                 WelcomeSegment::UserId => text.push_str(&user_id.to_string()),
                 WelcomeSegment::PlayerCount => text.push_str(&online.to_string()),
-                WelcomeSegment::Time => {
-                    let ts = SystemTime::now()
-                        .duration_since(UNIX_EPOCH)
-                        .map(|d| d.as_secs())
-                        .unwrap_or(0);
-                    text.push_str(&ts.to_string());
-                }
+                WelcomeSegment::ServerName => text.push_str(server_name),
+                WelcomeSegment::Time => text.push_str(&format_welcome_time(&time_format)),
                 WelcomeSegment::Playtime => {
                     let pt = ensure_playtime_cache().lock().unwrap();
                     let secs = pt.get(&user_id).copied().unwrap_or(0);
@@ -506,10 +536,13 @@ async fn init_welcome(_state: &PlusServerState, pm: &PluginManager) {
                 out.push("  ■ 占位符:".to_string());
                 out.push("  │ [user_name]    用户名".to_string());
                 out.push("  │ [user_id]      Phira ID".to_string());
-                out.push("  │ [player-count] 当前在线数".to_string());
+                out.push("  │ [server_name]  服务器名称（server_name，未设置时回退 Phira-mp+）".to_string());
+                out.push("  │ [player-count] 当前在线数（[players] 同义）".to_string());
                 out.push("  │ [playtime]     该用户游玩时间".to_string());
                 out.push("  │ [playtime <id>]指定用户游玩时间".to_string());
-                out.push("  │ [active_rooms] 活跃房间数".to_string());
+                out.push("  │ [top_playtime] 游玩时间排行榜（Top 10）".to_string());
+                out.push("  │ [active_rooms] 活跃房间列表（最多 10 个）".to_string());
+                out.push("  │ [time]         当前本地时间；仅当 welcome.show_time=true 时可用，按 welcome.time_format 格式化".to_string());
                 out
             }),
         })
@@ -634,3 +667,47 @@ pub fn playtime_disconnect(user_id: i32, state: &PlusServerState) {
 // ════════════════════════════════════
 //  辅助
 // ════════════════════════════════════
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn welcome_time_uses_strftime_and_falls_back_on_invalid_format() {
+        let year = format_welcome_time("%Y");
+        assert_eq!(year.len(), 4, "year format must produce 4 digits: {year}");
+        assert!(year.chars().all(|ch| ch.is_ascii_digit()));
+
+        let fallback = format_welcome_time("%");
+        assert!(
+            fallback.contains('-') && fallback.contains(':'),
+            "invalid strftime must fall back to %Y-%m-%d %H:%M: {fallback}"
+        );
+    }
+
+    #[test]
+    fn server_name_falls_back_when_unset_or_blank() {
+        assert_eq!(display_server_name(None), "Phira-mp+");
+        assert_eq!(display_server_name(Some("")), "Phira-mp+");
+        assert_eq!(display_server_name(Some("   ")), "Phira-mp+");
+        assert_eq!(display_server_name(Some("  My Server  ")), "My Server");
+    }
+
+    #[test]
+    fn server_name_placeholder_is_compiled() {
+        let segments = compile_template("[server_name]", true);
+        assert_eq!(segments.len(), 1);
+        assert!(matches!(segments.first(), Some(WelcomeSegment::ServerName)));
+    }
+
+    #[test]
+    fn time_placeholder_is_disabled_when_show_time_is_false() {
+        let segments = compile_template("[time]", false);
+        assert!(
+            !segments
+                .iter()
+                .any(|segment| matches!(segment, WelcomeSegment::Time)),
+            "show_time=false must disable the [time] placeholder"
+        );
+    }
+}
