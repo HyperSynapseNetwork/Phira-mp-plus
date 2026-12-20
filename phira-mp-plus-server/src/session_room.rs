@@ -1270,16 +1270,31 @@ pub async fn select_chart(
             tokio::spawn(async move {
                 match state.phira_client.fetch_chart_duration(&url).await {
                     Some(duration) => {
-                        let _ = state
+                        if let Err(error) = state
                             .room_commands
                             .set_chart_duration(&state, &rid, Some(duration), Some(cid))
-                            .await;
-                        debug!(chart = cid, duration, "chart duration set");
+                            .await
+                        {
+                            warn!(chart = cid, %error, "failed to record chart duration");
+                        } else {
+                            debug!(chart = cid, duration, "chart duration set");
+                        }
                     }
-                    None => warn!(
-                        chart = cid,
-                        "chart duration probe failed, using long fallback"
-                    ),
+                    None => {
+                        // 明确回写失败状态：订阅者只会收到一次“解析失败”提示，
+                        // 对局超时继续走长兜底值。
+                        if let Err(error) = state
+                            .room_commands
+                            .set_chart_duration(&state, &rid, None, Some(cid))
+                            .await
+                        {
+                            warn!(chart = cid, %error, "failed to record chart duration failure");
+                        }
+                        warn!(
+                            chart = cid,
+                            "chart duration probe failed, using long fallback"
+                        );
+                    }
                 }
             });
         }

@@ -12,6 +12,7 @@
 //! - `users()` / `monitors()` / `on_user_leave()` — user management
 
 use super::{
+    actor::ChartDurationState,
     command::{RoomActorCommand, RoomOrigin},
     context::RoomCommandContext,
     lifecycle::RoomLifecycle,
@@ -30,6 +31,20 @@ use tracing::{debug, info, warn};
 /// chart_duration 未知时的兜底值。设大（~2.8h）避免进度显示/超时受
 /// 错误短值误导——真实时长靠下载扫描，游玩结束由首结算人+offset 收敛。
 const DEFAULT_CHART_DURATION: f64 = 10000.0;
+
+/// 探测得到的谱面时长必须落在合理区间内。损坏的音频或下载错位可能让扫描
+/// 得到极小值（甚至 0），会误导进度显示并让对局超时提前触发；宁可不采用
+/// 这个值，走 10000s 兜底 + “解析失败”提示。
+const MIN_PLAUSIBLE_CHART_DURATION_SECS: f64 = 5.0;
+const MAX_PLAUSIBLE_CHART_DURATION_SECS: f64 = 3600.0;
+
+/// 判断探测得到的谱面时长是否合理。仅用于探测路径（`expected_chart_id`
+/// 存在）；内部调用（例如压测注入超大时长）不经过该闸门。
+fn chart_duration_is_plausible(seconds: f64) -> bool {
+    seconds.is_finite()
+        && (MIN_PLAUSIBLE_CHART_DURATION_SECS..=MAX_PLAUSIBLE_CHART_DURATION_SECS)
+            .contains(&seconds)
+}
 
 /// Calculate and set the playing timeout deadline based on chart duration + offset.
 /// Falls back to a default if no cached duration is available.
@@ -62,9 +77,12 @@ fn now_ms() -> i64 {
 
 /// 向订阅者发送一次游戏进度通知（进度条 + 百分比 + 剩余分钟）。
 /// 仅在 Playing 且已记录游玩开始时间时发送；用户不在房间则跳过。
+///
+/// 时长未就绪时：`Pending` 与 `Unavailable` 分别只提示一次，避免每 30 秒
+/// 重复刷“解析失败/解析中”；进入 `Ready` 后恢复正常进度推送。
 pub(super) async fn send_progress_notice(
     lc: &dyn RoomLifecycle,
-    as_: &crate::room_actor::actor::RoomActorState,
+    as_: &mut crate::room_actor::actor::RoomActorState,
     user_id: i32,
 ) {
     if !matches!(as_.state.lifecycle, InternalRoomState::Playing { .. }) {
@@ -74,6 +92,14 @@ pub(super) async fn send_progress_notice(
         return;
     };
 
+    let duration_state = as_.state.chart_duration_state;
+    if duration_state != ChartDurationState::Ready
+        && as_.state.progress_notice_state.get(&user_id) == Some(&duration_state)
+    {
+        // 同一非 Ready 状态只提示一次；30 秒 tick 仍会推进 last_sent。
+        return;
+    }
+
     // 用户在房间（玩家或观战者）才发送；否则可能已离开。
     let mut user = lc.users().await.into_iter().find(|u| u.id == user_id);
     if user.is_none() {
@@ -82,10 +108,10 @@ pub(super) async fn send_progress_notice(
     let Some(user) = user else { return };
 
     let now = now_ms();
-    // 谱面时长未知（下载/解析失败）时明确提示，不伪造进度。
+    // 谱面时长未知（解析中/解析失败）时明确提示，不伪造进度。
     // 文案在拿到 user.lang 后同步构建，避免 FluentArgs（非 Send）跨 await。
-    let content = match as_.state.chart_duration {
-        Some(dur) => {
+    let content = match (duration_state, as_.state.chart_duration) {
+        (ChartDurationState::Ready, Some(dur)) => {
             let elapsed = ((now - started) as f64 / 1000.0).max(0.0);
             let ratio = (elapsed / dur).clamp(0.0, 1.0);
             let percent = (ratio * 100.0).round() as i64;
@@ -101,17 +127,57 @@ pub(super) async fn send_progress_notice(
             args.set("remaining", format!("{remaining:.1}"));
             crate::l10n::translate_system(&user.lang, "room-progress-notice", &args)
         }
-        None => crate::l10n::translate_system(
+        (ChartDurationState::Pending, _) => crate::l10n::translate_system(
+            &user.lang,
+            "room-progress-pending",
+            &fluent::FluentArgs::new(),
+        ),
+        _ => crate::l10n::translate_system(
             &user.lang,
             "room-progress-unavailable",
             &fluent::FluentArgs::new(),
         ),
     };
+    if duration_state == ChartDurationState::Ready {
+        as_.state.progress_notice_state.remove(&user_id);
+    } else {
+        as_.state
+            .progress_notice_state
+            .insert(user_id, duration_state);
+    }
     user.try_send(
         ServerCommand::Message(Message::Chat { user: 0, content }),
         None,
     )
     .await;
+}
+
+/// 每 30 秒向订阅者推送一次进度；非 Playing 时清理订阅与提示状态。
+/// 由 mailbox 的周期维护与测试 harness 共用，避免两处调度逻辑分叉。
+pub(super) async fn tick_progress_notices(
+    lc: &dyn RoomLifecycle,
+    as_: &mut crate::room_actor::actor::RoomActorState,
+    now: i64,
+) {
+    if !matches!(as_.state.lifecycle, InternalRoomState::Playing { .. }) {
+        as_.state.progress_subscribers.clear();
+        as_.state.progress_notice_state.clear();
+        return;
+    }
+    if as_.state.progress_subscribers.is_empty() {
+        return;
+    }
+    let due: Vec<i32> = as_
+        .state
+        .progress_subscribers
+        .iter()
+        .filter(|(_, &last)| now.saturating_sub(last) >= 30_000)
+        .map(|(&uid, _)| uid)
+        .collect();
+    for uid in due {
+        send_progress_notice(lc, as_, uid).await;
+        as_.state.progress_subscribers.insert(uid, now);
+    }
 }
 
 /// Helper: build an error result.
@@ -808,7 +874,7 @@ async fn check_all_ready(
                 as_.state.round.round_id = None;
                 as_.state.ready_countdown_started_at = None;
                 as_.state.playing_timeout_deadline = None;
-                as_.state.chart_duration = None;
+                as_.state.reset_chart_duration();
                 as_.state.playing_started_at = None;
                 as_.state.progress_subscribers.clear();
                 // Safety net: leaving Playing must always clear a stale pending
@@ -1139,7 +1205,7 @@ pub(super) async fn force_end_playing(
         state.round.round_id = None;
         state.ready_countdown_started_at = None;
         state.playing_timeout_deadline = None;
-        state.chart_duration = None;
+        state.reset_chart_duration();
         state.playing_started_at = None;
         state.progress_subscribers.clear();
         lc.send_msg(Message::GameEnd).await;
@@ -1463,6 +1529,7 @@ impl RoomCommandHandler {
                     as_.state.members.users.clear();
                     as_.state.members.monitors.clear();
                     as_.state.progress_subscribers.clear();
+                    as_.state.progress_notice_state.clear();
                 }
                 lc.remove_room(&lc.room().id).await;
                 lc.dispatch_plugin_event(PluginEvent::RoomModify {
@@ -1533,6 +1600,7 @@ impl RoomCommandHandler {
                     as_.state.members.users.retain(|id| *id != *target_id);
                 }
                 as_.state.progress_subscribers.remove(target_id);
+                as_.state.progress_notice_state.remove(target_id);
                 // Host transfer when the kicked user was the host (same
                 // choke-point rule as RemoveUser): hand the host to the next
                 // remaining player, or revert to the system host when no player
@@ -1768,6 +1836,9 @@ impl RoomCommandHandler {
                 let _seq = bump_room_seq(lc, &mut as_.state).await;
                 as_.state.chart = Some(*chart_id);
                 as_.state.chart_name = Some(chart_name.clone());
+                // 换谱：旧谱面时长必须失效，新的探测结果写入前保持 Pending；
+                // 旧谱的在途探测会被 expected_chart_id 拦截。
+                as_.state.reset_chart_duration();
                 lc.send_msg(Message::SelectChart {
                     user: *actor_user_id,
                     name: chart_name.clone(),
@@ -1803,8 +1874,51 @@ impl RoomCommandHandler {
                         return ok(RoomCommandPayload::ChartDurationSet);
                     }
                 }
-                debug!(room = %room_id, duration = ?duration, "chart duration set");
-                as_.state.chart_duration = *duration;
+                let previous = as_.state.chart_duration_state;
+                let ready = match duration {
+                    None => {
+                        as_.state.mark_chart_duration_unavailable();
+                        false
+                    }
+                    Some(seconds) => {
+                        let plausible = if expected_chart_id.is_some() {
+                            // 探测路径：必须通过合理性闸门（拦极小值/异常大值）。
+                            chart_duration_is_plausible(*seconds)
+                        } else {
+                            // 内部调用（如压测注入超大时长）：只要求有限正数。
+                            seconds.is_finite() && *seconds > 0.0
+                        };
+                        if plausible {
+                            as_.state.set_chart_duration_ready(*seconds);
+                            true
+                        } else {
+                            warn!(
+                                room = %room_id,
+                                seconds = %seconds,
+                                probe = expected_chart_id.is_some(),
+                                "rejecting implausible chart duration; using long fallback"
+                            );
+                            as_.state.mark_chart_duration_unavailable();
+                            false
+                        }
+                    }
+                };
+                debug!(
+                    room = %room_id,
+                    duration = ?duration,
+                    state = ?as_.state.chart_duration_state,
+                    "chart duration updated"
+                );
+                let changed = as_.state.chart_duration_state != previous || ready;
+                if changed {
+                    let subscribers: Vec<i32> =
+                        as_.state.progress_subscribers.keys().copied().collect();
+                    let now = now_ms();
+                    for uid in subscribers {
+                        send_progress_notice(lc, as_, uid).await;
+                        as_.state.progress_subscribers.insert(uid, now);
+                    }
+                }
                 ok(RoomCommandPayload::ChartDurationSet)
             }
 
@@ -1815,7 +1929,11 @@ impl RoomCommandHandler {
                 debug!(room = %room_id, user = %user_id, "register progress subscriber");
                 // 复核：仅游玩中的房间注册进度通知；已结算（非 Playing）则忽略。
                 if matches!(as_.state.lifecycle, InternalRoomState::Playing { .. }) {
-                    as_.state.progress_subscribers.insert(*user_id, 0); // 0 → 立即发第一次
+                    let now = now_ms();
+                    // 立即发第一次，并把 last_sent 设为当前时间，避免下一次
+                    // lifecycle tick（1s 周期）因 last=0 再次立即发送。
+                    as_.state.progress_subscribers.insert(*user_id, now);
+                    as_.state.progress_notice_state.remove(user_id);
                     send_progress_notice(lc, as_, *user_id).await;
                 }
                 ok(RoomCommandPayload::ProgressRegistered)
@@ -2432,6 +2550,7 @@ impl RoomCommandHandler {
                         }
                         // 用户离开房间 → 停止进度通知。
                         as_.state.progress_subscribers.remove(user_id);
+                        as_.state.progress_notice_state.remove(user_id);
                         // 离开房间 → 累计在房游玩时长。Monitors never accrue
                         // playtime (DEC-04); the join path also skips
                         // `playtime_room_enter` for them.
@@ -2944,8 +3063,10 @@ mod tests {
                 ready_countdown_started_at: None,
                 playing_timeout_deadline: None,
                 chart_duration: None,
+                chart_duration_state: ChartDurationState::Pending,
                 playing_started_at: None,
                 progress_subscribers: Default::default(),
+                progress_notice_state: Default::default(),
                 room_event_seq: 0,
             },
             0,

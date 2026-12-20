@@ -150,6 +150,20 @@ pub struct RoundInfo {
     pub round_uuid: Option<uuid::Uuid>,
 }
 
+/// 谱面时长解析状态（运行时状态，不持久化）。
+///
+/// 选谱后为 `Pending`；探测结果通过合理性校验后为 `Ready`；探测失败或
+/// 结果不合理时为 `Unavailable`（对局超时使用长兜底值，进度显示明确提示）。
+/// 旧谱的探测结果由 `expected_chart_id` 拦截，换谱时状态重置为 `Pending`，
+/// 因此不会沿用上一张谱面的时长。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum ChartDurationState {
+    #[default]
+    Pending,
+    Ready,
+    Unavailable,
+}
+
 /// Actor 持有的完整房间状态。
 /// 所有房间数据在此处，而非共享的 Room 对象中。
 #[derive(Debug, Clone)]
@@ -168,8 +182,11 @@ pub struct RoomState {
     pub ready_countdown_started_at: Option<i64>,
     /// 对局超时截止时间（毫秒时间戳）。None 表示未启用超时或已超时。
     pub playing_timeout_deadline: Option<i64>,
-    /// 当前谱面时长（秒）。选谱时异步解析写入，结算时清空（谱面时长可能更新，不长期缓存——每次选谱解析，每轮结算后释放）。
+    /// 当前谱面时长（秒）。仅 `chart_duration_state == Ready` 时为 `Some`；
+    /// 选谱时重置并异步解析写入，结算时清空（谱面时长可能更新，不长期缓存）。
     pub chart_duration: Option<f64>,
+    /// 当前谱面时长解析状态（运行时，不持久化）；见 [`ChartDurationState`]。
+    pub chart_duration_state: ChartDurationState,
     /// 本轮游玩开始时间（毫秒时间戳）。进入 Playing 时设置，结算/超时清除。
     /// 进度通知按谱面时长 + 该时间计算进度百分比与剩余分钟（deadline 会被
     /// 首个玩家完成时延长，不能反推开始时间）。
@@ -177,6 +194,9 @@ pub struct RoomState {
     /// 进度通知订阅者：user_id → 上次通知时间（毫秒）。加入游玩中房间时
     /// 注册，轮次结束或用户离开时移除；mailbox 周期维护每 30 秒推送一次。
     pub progress_subscribers: HashMap<i32, i64>,
+    /// 已向订阅者提示过的非 Ready 时长状态（按用户记录），用于
+    /// `Pending`/`Unavailable` 只提示一次；进入 `Ready` 时移除该用户。
+    pub progress_notice_state: HashMap<i32, ChartDurationState>,
     /// Room Actor 权威状态事件序号。每次权威状态变更递增；
     /// `BindAndSnapshot` 返回快照时刻的该序号作为 `snapshot_seq`。发往 Session
     /// Gate 的状态事件携带它，认证激活时 `room_seq <= snapshot_seq` 才可剔除。
@@ -186,6 +206,27 @@ pub struct RoomState {
 }
 
 impl RoomState {
+    /// 选谱/结算/切回选曲时重置谱面时长：旧谱时长不得沿用，新的探测结果
+    /// 写入前状态为 `Pending`。
+    pub fn reset_chart_duration(&mut self) {
+        self.chart_duration = None;
+        self.chart_duration_state = ChartDurationState::Pending;
+        self.progress_notice_state.clear();
+    }
+
+    /// 记录探测成功且通过合理性校验的谱面时长。
+    pub fn set_chart_duration_ready(&mut self, seconds: f64) {
+        self.chart_duration = Some(seconds);
+        self.chart_duration_state = ChartDurationState::Ready;
+        self.progress_notice_state.clear();
+    }
+
+    /// 探测失败或结果不合理：不保存时长（超时走长兜底），并标记为不可用。
+    pub fn mark_chart_duration_unavailable(&mut self) {
+        self.chart_duration = None;
+        self.chart_duration_state = ChartDurationState::Unavailable;
+    }
+
     /// 构建 RoomSnapshot（供外部只读路径使用）。
     pub fn to_snapshot(
         &self,
@@ -337,8 +378,10 @@ impl RoomActor {
                 ready_countdown_started_at: None,
                 playing_timeout_deadline: None,
                 chart_duration: None,
+                chart_duration_state: ChartDurationState::Pending,
                 playing_started_at: None,
                 progress_subscribers: HashMap::new(),
+                progress_notice_state: HashMap::new(),
                 room_event_seq: 0,
             },
             room.created_at,
