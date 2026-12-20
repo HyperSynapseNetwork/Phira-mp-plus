@@ -3,8 +3,9 @@
 //! The client never talks to server state in process: it connects to the
 //! OpenUDS local control endpoint (Unix domain socket or Windows named pipe;
 //! a second RPC channel does not exist), authenticates in direct same-user or
-//! token mode, queries status/rooms/users/logs and runs administrative console
-//! commands through `cli.execute`.
+//! token mode, queries status/rooms/users/logs plus the daemon's capability
+//! and command catalogs, and runs administrative console commands through
+//! `cli.execute`.
 
 use clap::{Parser, Subcommand};
 use std::path::PathBuf;
@@ -47,7 +48,7 @@ enum ClientCommand {
     /// Attach to the daemon (interactive TUI on a terminal; line mode with
     /// --plain or when stdout is not a terminal).
     Attach,
-    /// Print the host capability catalog of this client build.
+    /// Query the daemon for its host capability catalog.
     Capabilities {
         /// Emit the machine-readable JSON catalog instead of the text form.
         #[arg(long)]
@@ -93,16 +94,15 @@ async fn main() -> anyhow::Result<()> {
 mod client_cli {
     use super::*;
     use phira_mp_plus_server::ui_client::tui::{self, TuiOptions};
-    use phira_mp_plus_server::ui_client::{resolve_socket_path, OpenUdsClient, ATTACH_EVENTS};
+    use phira_mp_plus_server::ui_client::{
+        render_capability_text, resolve_socket_path, sort_capability_catalog, OpenUdsClient,
+        ATTACH_EVENTS,
+    };
     use serde_json::Value;
     use tokio::io::{AsyncBufReadExt, BufReader};
     use tokio::sync::mpsc;
 
     pub async fn run(args: Args) -> anyhow::Result<()> {
-        if let Some(ClientCommand::Capabilities { json }) = &args.command {
-            print_capabilities(*json);
-            return Ok(());
-        }
         let path = resolve_socket_path(args.socket.clone());
         let mut client = OpenUdsClient::connect(&path, args.token.as_deref()).await?;
         let command = args.command.clone().unwrap_or(ClientCommand::Attach);
@@ -112,7 +112,9 @@ mod client_cli {
         }
         match command {
             ClientCommand::Attach => attach(&mut client, &args).await?,
-            ClientCommand::Capabilities { .. } => {}
+            ClientCommand::Capabilities { json } => {
+                print_capabilities(&mut client, json).await?;
+            }
             ClientCommand::Status => print_status(&mut client).await?,
             ClientCommand::Exec { command } => {
                 let text = command.join(" ");
@@ -129,16 +131,18 @@ mod client_cli {
         Ok(())
     }
 
-    fn print_capabilities(json: bool) {
-        use phira_mp_plus_server::capabilities;
+    async fn print_capabilities(client: &mut OpenUdsClient, json: bool) -> anyhow::Result<()> {
+        let mut catalog = client.capabilities().await?;
+        sort_capability_catalog(&mut catalog);
         if json {
-            match serde_json::to_string_pretty(&capabilities::catalog_json()) {
+            match serde_json::to_string_pretty(&catalog) {
                 Ok(text) => println!("{text}"),
                 Err(error) => eprintln!("capabilities: cannot render JSON: {error}"),
             }
         } else {
-            print!("{}", capabilities::catalog_text());
+            print!("{}", render_capability_text(&catalog));
         }
+        Ok(())
     }
 
     async fn print_status(client: &mut OpenUdsClient) -> anyhow::Result<()> {

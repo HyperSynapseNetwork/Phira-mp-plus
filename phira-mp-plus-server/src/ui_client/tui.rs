@@ -28,21 +28,6 @@ use std::io::{self, Stdout};
 use std::time::Duration;
 use unicode_width::UnicodeWidthChar;
 
-/// Commands offered by the `Ctrl-P` palette (all are real console commands).
-pub const PALETTE_COMMANDS: &[&str] = &[
-    "help",
-    "rooms",
-    "users",
-    "plugin list",
-    "banlist",
-    "check-config",
-    "config reload",
-    "wal inspect",
-    "dead-letter list",
-    "update check",
-    "version",
-];
-
 /// How many daemon log lines are replayed when attaching.
 const HISTORY_LIMIT: usize = 200;
 /// Upper bound for the in-memory log view.
@@ -140,6 +125,7 @@ pub struct TuiState {
     lines: VecDeque<LogLine>,
     scroll_back: usize,
     input: String,
+    commands: Vec<String>,
     palette_open: bool,
     palette_index: usize,
     ctrl_b: bool,
@@ -160,12 +146,20 @@ impl TuiState {
             lines: VecDeque::new(),
             scroll_back: 0,
             input: String::new(),
+            commands: Vec::new(),
             palette_open: false,
             palette_index: 0,
             ctrl_b: false,
             connected: false,
             status: String::new(),
         }
+    }
+
+    /// Install the daemon console command catalog used by the palette and
+    /// `Tab` completion.
+    fn set_commands(&mut self, commands: Vec<String>) {
+        self.commands = commands;
+        self.palette_index = 0;
     }
 
     fn set_attached(&mut self) {
@@ -370,17 +364,21 @@ impl TuiState {
             return TuiAction::None;
         }
         if self.palette_open {
+            let len = self.commands.len();
             match code {
                 KeyCode::Up => {
-                    let len = PALETTE_COMMANDS.len();
-                    self.palette_index = (self.palette_index + len - 1) % len;
+                    if len > 0 {
+                        self.palette_index = (self.palette_index + len - 1) % len;
+                    }
                 }
                 KeyCode::Down => {
-                    self.palette_index = (self.palette_index + 1) % PALETTE_COMMANDS.len();
+                    if len > 0 {
+                        self.palette_index = (self.palette_index + 1) % len;
+                    }
                 }
                 KeyCode::Enter => {
-                    if let Some(command) = PALETTE_COMMANDS.get(self.palette_index) {
-                        self.input = (*command).to_string();
+                    if let Some(command) = self.commands.get(self.palette_index) {
+                        self.input = command.clone();
                     }
                     self.palette_open = false;
                     self.status = "selected command; press Enter to run".to_string();
@@ -437,7 +435,7 @@ impl TuiState {
                 self.input.pop();
             }
             KeyCode::Tab => {
-                if let Some(completed) = complete_command(&self.input) {
+                if let Some(completed) = complete_command(&self.input, &self.commands) {
                     self.input = completed;
                 }
             }
@@ -649,7 +647,7 @@ impl TuiState {
 
     fn render_palette(&self, frame: &mut Frame, area: Rect, borders: Borders) {
         let width = 44u16.min(area.width.saturating_sub(4)).max(20);
-        let height = (PALETTE_COMMANDS.len() as u16 + 2).min(area.height.saturating_sub(2));
+        let height = (self.commands.len() as u16 + 2).min(area.height.saturating_sub(2));
         let x = area.x + area.width.saturating_sub(width) / 2;
         let y = area.y + area.height.saturating_sub(height) / 2;
         let popup = Rect::new(x, y, width, height);
@@ -664,26 +662,19 @@ impl TuiState {
         let inner_area = inner(popup);
         let rows = inner_area.height as usize;
         let start = self.palette_index.saturating_sub(rows.saturating_sub(1));
-        let lines: Vec<Line> = PALETTE_COMMANDS
-            .iter()
-            .enumerate()
-            .skip(start)
-            .take(rows)
-            .map(|(index, command)| {
-                let style = if index == self.palette_index {
-                    self.palette_style()
-                } else {
-                    Style::default()
-                };
-                Line::from(Span::styled(
-                    format!(
-                        " {}",
-                        truncate_display(command, inner_area.width.saturating_sub(2) as usize)
-                    ),
-                    style,
-                ))
-            })
-            .collect();
+        let mut lines: Vec<Line> = Vec::new();
+        for (index, command) in self.commands.iter().enumerate().skip(start).take(rows) {
+            let style = if index == self.palette_index {
+                self.palette_style()
+            } else {
+                Style::default()
+            };
+            let text = format!(
+                " {}",
+                truncate_display(command, inner_area.width.saturating_sub(2) as usize)
+            );
+            lines.push(Line::from(Span::styled(text, style)));
+        }
         frame.render_widget(Paragraph::new(Text::from(lines)), inner_area);
     }
 }
@@ -709,19 +700,17 @@ fn compact_json(value: &Value) -> String {
     serde_json::to_string(value).unwrap_or_else(|_| value.to_string())
 }
 
-fn complete_command(input: &str) -> Option<String> {
+fn complete_command(input: &str, commands: &[String]) -> Option<String> {
     let prefix = input.trim();
     if prefix.is_empty() {
         return None;
     }
-    let mut matches = PALETTE_COMMANDS
-        .iter()
-        .filter(|command| command.starts_with(prefix));
+    let mut matches = commands.iter().filter(|command| command.starts_with(prefix));
     let first = matches.next()?;
-    if *first == prefix || matches.next().is_some() {
+    if first.as_str() == prefix || matches.next().is_some() {
         return None;
     }
-    Some((*first).to_string())
+    Some(first.clone())
 }
 
 fn inner(area: Rect) -> Rect {
@@ -835,7 +824,22 @@ async fn load_snapshot(client: &mut OpenUdsClient, state: &mut TuiState) -> anyh
     state.apply_users(&users);
     let history = client.logs_history(HISTORY_LIMIT).await?;
     state.apply_history(&history);
+    let catalog = client.commands().await?;
+    let Some(commands) = command_names(&catalog) else {
+        anyhow::bail!("commands RPC returned no command catalog");
+    };
+    state.set_commands(commands);
     Ok(())
+}
+
+/// Extract command names from the daemon `commands` RPC response.
+fn command_names(value: &Value) -> Option<Vec<String>> {
+    let items = value.get("commands")?.as_array()?;
+    let mut names = Vec::with_capacity(items.len());
+    for item in items {
+        names.push(item.get("name")?.as_str()?.to_string());
+    }
+    Some(names)
 }
 
 async fn refresh_snapshot(client: &mut OpenUdsClient, state: &mut TuiState) {
@@ -1053,6 +1057,11 @@ mod tests {
     #[test]
     fn write_mode_palette_completion_and_submit() {
         let mut state = TuiState::new(true, true, false);
+        state.set_commands(vec![
+            "help".to_string(),
+            "rooms".to_string(),
+            "check-config".to_string(),
+        ]);
         state.set_attached();
         assert!(state.header_text().contains("[write]"));
 
@@ -1063,30 +1072,163 @@ mod tests {
         state.handle_key(key(KeyCode::Down, KeyModifiers::NONE));
         state.handle_key(key(KeyCode::Enter, KeyModifiers::NONE));
         assert!(!state.palette_open);
-        assert_eq!(state.input, PALETTE_COMMANDS[1]);
+        assert_eq!(state.input, "rooms");
 
-        // Tab completes a unique prefix.
+        // Tab completes a unique prefix from the daemon command catalog.
         state.input.clear();
-        for ch in "roo".chars() {
+        for ch in "che".chars() {
             state.handle_key(key(KeyCode::Char(ch), KeyModifiers::NONE));
         }
         state.handle_key(key(KeyCode::Tab, KeyModifiers::NONE));
-        assert_eq!(state.input, "rooms");
+        assert_eq!(state.input, "check-config");
 
         // Enter submits and clears the prompt; output returns to the log view.
         let action = state.handle_key(key(KeyCode::Enter, KeyModifiers::NONE));
-        assert_eq!(action, TuiAction::Submit("rooms".to_string()));
+        assert_eq!(action, TuiAction::Submit("check-config".to_string()));
         assert!(state.input.is_empty());
-        state.submit_started("rooms");
-        state.apply_command_result("rooms", Ok(vec!["room 1 playing".to_string()]));
+        state.submit_started("check-config");
+        state.apply_command_result("check-config", Ok(vec!["config ok".to_string()]));
         let texts: Vec<String> = state
             .log_rows(10, 80)
             .into_iter()
             .map(|(text, _)| text)
             .collect();
-        assert!(texts.iter().any(|line| line == "> rooms"));
-        assert!(texts.iter().any(|line| line == "room 1 playing"));
+        assert!(texts.iter().any(|line| line == "> check-config"));
+        assert!(texts.iter().any(|line| line == "config ok"));
         assert!(state.status.contains("finished"));
+    }
+
+    #[test]
+    fn palette_lists_daemon_commands_and_wraps_selection() {
+        let catalog = json!({"commands": [{"name": "alpha"}, {"name": "beta"}]});
+        let commands = command_names(&catalog).expect("command catalog");
+        let mut state = TuiState::new(true, false, false);
+        state.set_commands(commands);
+        state.set_attached();
+        let names: Vec<&str> = state.commands.iter().map(String::as_str).collect();
+        assert_eq!(names, vec!["alpha", "beta"]);
+        assert_eq!(state.handle_key(ctrl('p')), TuiAction::None);
+        assert!(state.palette_open);
+        state.handle_key(key(KeyCode::Up, KeyModifiers::NONE));
+        assert_eq!(state.palette_index, 1);
+        state.handle_key(key(KeyCode::Down, KeyModifiers::NONE));
+        assert_eq!(state.palette_index, 0);
+        state.handle_key(key(KeyCode::Enter, KeyModifiers::NONE));
+        assert_eq!(state.input, "alpha");
+        assert!(!state.palette_open);
+    }
+
+    #[test]
+    fn empty_command_catalog_keeps_palette_navigation_safe() {
+        let mut state = TuiState::new(true, false, false);
+        state.set_attached();
+        assert_eq!(state.handle_key(ctrl('p')), TuiAction::None);
+        assert!(state.palette_open);
+        state.handle_key(key(KeyCode::Up, KeyModifiers::NONE));
+        state.handle_key(key(KeyCode::Down, KeyModifiers::NONE));
+        state.handle_key(key(KeyCode::Enter, KeyModifiers::NONE));
+        assert!(state.input.is_empty());
+        assert!(!state.palette_open);
+        assert_eq!(complete_command("roo", &state.commands), None);
+    }
+
+    #[test]
+    fn malformed_command_catalog_is_rejected() {
+        assert!(command_names(&json!({})).is_none());
+        assert!(command_names(&json!({"commands": [{"group": "core"}]})).is_none());
+        assert_eq!(
+            command_names(&json!({"commands": [{"name": "help"}]})),
+            Some(vec!["help".to_string()])
+        );
+    }
+
+    #[tokio::test]
+    async fn load_snapshot_requires_the_daemon_command_catalog() {
+        use crate::openuds::protocol;
+        use crate::openuds::socket;
+        use std::path::PathBuf;
+        use tokio::io::AsyncWrite;
+
+        async fn write_json(stream: &mut (impl AsyncWrite + Unpin), value: &Value) {
+            protocol::write_frame_async(stream, value)
+                .await
+                .expect("write frame");
+        }
+
+        let id = uuid::Uuid::new_v4();
+        let (endpoint, cleanup): (PathBuf, Option<PathBuf>) = {
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let dir = std::env::temp_dir().join(format!("pmp-tui-commands-{id}"));
+                std::fs::create_dir_all(&dir).expect("create test dir");
+                std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700))
+                    .expect("chmod test dir");
+                (dir.join("pmp.sock"), Some(dir))
+            }
+            #[cfg(windows)]
+            {
+                let endpoint = PathBuf::from(format!(
+                    r"\\.\pipe\pmp-tui-commands-{}-{id}",
+                    std::process::id()
+                ));
+                (endpoint, None)
+            }
+        };
+        let listener = socket::bind(&endpoint).expect("bind stub");
+        let server = tokio::spawn(async move {
+            let connection = listener.accept().await.expect("accept");
+            let mut stream = connection.stream;
+            while let Ok(frame) = protocol::read_frame_async(&mut stream).await {
+                let Some(kind) = frame.get("type").and_then(Value::as_str) else {
+                    continue;
+                };
+                match kind {
+                    "authenticate" => {
+                        write_json(
+                            &mut stream,
+                            &json!({"type": "authenticated", "session_id": "test"}),
+                        )
+                        .await;
+                    }
+                    "command" => {
+                        let req_id = frame.get("id").and_then(Value::as_str);
+                        let command = frame.get("command").and_then(Value::as_str).unwrap_or("");
+                        let reply = if command == "commands" {
+                            crate::openuds::session::Session::error_response(
+                                req_id,
+                                "COMMAND_ERROR",
+                                "commands unavailable",
+                            )
+                        } else {
+                            let data = match command {
+                                "server.status" => json!({"version": "1.0.0", "running": true}),
+                                "room.list" => json!({"rooms": []}),
+                                "users.list" => json!({"users": []}),
+                                "logs.history" => json!({"entries": []}),
+                                _ => json!({}),
+                            };
+                            crate::openuds::session::Session::success_response(req_id, data)
+                        };
+                        write_json(&mut stream, &reply).await;
+                    }
+                    _ => {}
+                }
+            }
+        });
+
+        let mut client = OpenUdsClient::connect(&endpoint, None).await.expect("connect");
+        let mut state = TuiState::new(true, true, false);
+        let error = load_snapshot(&mut client, &mut state)
+            .await
+            .expect_err("commands RPC failure must fail attach");
+        assert!(error.to_string().contains("commands unavailable"), "unexpected error: {error}");
+        assert!(state.commands.is_empty());
+        drop(client);
+        server.abort();
+        if let Some(dir) = cleanup {
+            let _ = std::fs::remove_dir_all(dir);
+        }
     }
 
     #[test]
