@@ -151,12 +151,7 @@ async fn inspect_dead_letter_path(
     dead_letter_path: &Path,
     artifacts: &mut Vec<LegacyArtifact>,
 ) -> Result<(), String> {
-    inspect_non_empty_file(
-        dead_letter_path,
-        "legacy dead-letter journal",
-        artifacts,
-    )
-    .await?;
+    inspect_non_empty_file(dead_letter_path, "legacy dead-letter journal", artifacts).await?;
     let directory = match dead_letter_path.parent() {
         Some(parent) if !parent.as_os_str().is_empty() => parent,
         _ => Path::new("."),
@@ -183,12 +178,8 @@ async fn inspect_dead_letter_path(
     })? {
         let name = entry.file_name().to_string_lossy().to_string();
         if name.starts_with(orphan_prefix.as_str()) {
-            inspect_non_empty_file(
-                &entry.path(),
-                "legacy dead-letter replay file",
-                artifacts,
-            )
-            .await?;
+            inspect_non_empty_file(&entry.path(), "legacy dead-letter replay file", artifacts)
+                .await?;
         }
     }
     Ok(())
@@ -241,8 +232,9 @@ async fn inspect_marker(
             if clean != Some(true) {
                 artifacts.push(LegacyArtifact {
                     path: marker_path.to_path_buf(),
-                    reason: "legacy WAL instance marker is not clean (unclean shutdown or missing WAL)"
-                        .to_string(),
+                    reason:
+                        "legacy WAL instance marker is not clean (unclean shutdown or missing WAL)"
+                            .to_string(),
                 });
             }
         }
@@ -401,10 +393,12 @@ mod tests {
             br#"{"version":1,"clean":true,"max_sequence":42}"#,
         )
         .await;
-        assert!(detect_legacy_artifacts(&dir.path, &LegacyConfiguredPaths::default())
-            .await
-            .expect("clean marker")
-            .is_empty());
+        assert!(
+            detect_legacy_artifacts(&dir.path, &LegacyConfiguredPaths::default())
+                .await
+                .expect("clean marker")
+                .is_empty()
+        );
 
         write_file(
             &dir.path,

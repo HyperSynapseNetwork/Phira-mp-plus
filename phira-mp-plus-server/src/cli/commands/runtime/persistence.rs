@@ -69,8 +69,14 @@ impl CliHandler {
                 ));
             }
         }
-        self.out(format!("  {} 权威事件在 PostgreSQL 事务提交成功后才向调用方确认；失败返回错误并使就绪探针降级", c::dim("▸")));
-        self.out(format!("  {} 非权威审计/统计事件 best-effort 写入；队列满或写入失败时丢弃并计入 dropped", c::dim("▸")));
+        self.out(format!(
+            "  {} 权威事件在 PostgreSQL 事务提交成功后才向调用方确认；失败返回错误并使就绪探针降级",
+            c::dim("▸")
+        ));
+        self.out(format!(
+            "  {} 非权威审计/统计事件 best-effort 写入；队列满或写入失败时丢弃并计入 dropped",
+            c::dim("▸")
+        ));
         self.out(format!(
             "  {} Touch/Judge 用户数据统一通过 HighFrequencyWriter 批量写入 PostgreSQL",
             c::dim("▸")

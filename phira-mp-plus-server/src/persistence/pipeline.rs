@@ -90,9 +90,7 @@ async fn write_once(
     server_event_id: Option<&str>,
 ) -> bool {
     match event {
-        PersistenceEvent::ServerEvent {
-            kind, payload, ..
-        } => {
+        PersistenceEvent::ServerEvent { kind, payload, .. } => {
             let payload = with_persistence_meta((**payload).clone(), server_event_id);
             db.record_room_event(
                 kind,
@@ -113,8 +111,7 @@ async fn write_once(
                 .and_then(Value::as_str)
                 .unwrap_or(room_id)
                 .to_owned();
-            db.record_room_snapshot(room_id, &room_uuid, payload)
-                .await
+            db.record_room_snapshot(room_id, &room_uuid, payload).await
         }
         PersistenceEvent::BenchmarkReport { report } => {
             let record = crate::persistence::BenchmarkReportPersistenceRecord::from_report(

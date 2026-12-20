@@ -943,7 +943,11 @@ fn backup_restore_fails_closed_when_pg_restore_fails() {
 #[test]
 fn backup_create_does_not_bundle_legacy_wal_or_dead_letter() {
     let fixture = Fixture::new("legacy-wal-ignored");
-    fs::write(fixture.data.join("persistence-worker.wal.jsonl"), b"wal-data").unwrap();
+    fs::write(
+        fixture.data.join("persistence-worker.wal.jsonl"),
+        b"wal-data",
+    )
+    .unwrap();
     fs::write(
         fixture.data.join("persistence-dead-letter.jsonl"),
         b"dead-letter-data",
@@ -970,7 +974,9 @@ fn backup_create_does_not_bundle_legacy_wal_or_dead_letter() {
     );
     let backup_dir = fixture.backup_dir();
     assert!(backup_dir.join("data/extensions.json").is_file());
-    assert!(!backup_dir.join("data/persistence-worker.wal.jsonl").exists());
+    assert!(!backup_dir
+        .join("data/persistence-worker.wal.jsonl")
+        .exists());
     assert!(!backup_dir
         .join("data/persistence-dead-letter.jsonl")
         .exists());

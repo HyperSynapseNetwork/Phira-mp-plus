@@ -539,9 +539,7 @@ fn extensions_artifact(options: &Options, config: &backup::ConfigPaths) -> backu
         // The selected data directory must exist (catch a typo), but its
         // standard files may legitimately be absent on a fresh installation.
         let data_dir = PathBuf::from(data_dir);
-        return backup::ArtifactPath::default_layout(
-            data_dir.join(backup::EXTENSIONS_FILE_NAME),
-        );
+        return backup::ArtifactPath::default_layout(data_dir.join(backup::EXTENSIONS_FILE_NAME));
     }
     config_artifact(
         config.extensions_path.as_deref(),

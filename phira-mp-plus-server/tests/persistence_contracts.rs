@@ -858,8 +858,7 @@ async fn legacy_wal_and_dead_letter_artifacts_fail_closed_without_replay() {
     assert!(message.contains("--ignore-legacy-wal"), "{message}");
     assert!(message.contains("pending=0"), "{message}");
     assert!(
-        dir.join(LEGACY_WAL_FILE_NAME).exists()
-            && dir.join(LEGACY_DEAD_LETTER_FILE_NAME).exists(),
+        dir.join(LEGACY_WAL_FILE_NAME).exists() && dir.join(LEGACY_DEAD_LETTER_FILE_NAME).exists(),
         "detection must leave operator files untouched"
     );
     let _ = tokio::fs::remove_dir_all(&dir).await;
@@ -901,11 +900,12 @@ async fn worker_commits_authenticated_user_and_offline_before_ack() {
         .expect("authenticated-user commit is acknowledged only after commit");
 
     let phira_mp_plus_server::db::DbManager::Pg(pool) = &manager;
-    let login_count: i64 = sqlx::query_scalar("SELECT login_count FROM mp_users WHERE user_id = $1")
-        .bind(user_id)
-        .fetch_one(pool)
-        .await
-        .expect("user row must be visible immediately after ack");
+    let login_count: i64 =
+        sqlx::query_scalar("SELECT login_count FROM mp_users WHERE user_id = $1")
+            .bind(user_id)
+            .fetch_one(pool)
+            .await
+            .expect("user row must be visible immediately after ack");
     assert_eq!(login_count, 1);
     let visits: i64 =
         sqlx::query_scalar("SELECT count(*) FROM mp_user_visits WHERE session_id = $1")
@@ -927,11 +927,12 @@ async fn worker_commits_authenticated_user_and_offline_before_ack() {
         .enqueue(auth)
         .await
         .expect("duplicate auth retry must be acknowledged without double-counting");
-    let login_count: i64 = sqlx::query_scalar("SELECT login_count FROM mp_users WHERE user_id = $1")
-        .bind(user_id)
-        .fetch_one(pool)
-        .await
-        .expect("read login_count after retry");
+    let login_count: i64 =
+        sqlx::query_scalar("SELECT login_count FROM mp_users WHERE user_id = $1")
+            .bind(user_id)
+            .fetch_one(pool)
+            .await
+            .expect("read login_count after retry");
     assert_eq!(login_count, 1, "retry must not increment login_count again");
     let visits: i64 =
         sqlx::query_scalar("SELECT count(*) FROM mp_user_visits WHERE session_id = $1")
@@ -952,14 +953,16 @@ async fn worker_commits_authenticated_user_and_offline_before_ack() {
         .enqueue(offline)
         .await
         .expect("offline commit is acknowledged only after commit");
-    let (session_start, total_secs): (Option<i64>, i64) = sqlx::query_as(
-        "SELECT session_start, total_secs FROM playtime WHERE user_id = $1",
-    )
-    .bind(user_id)
-    .fetch_one(pool)
-    .await
-    .expect("read playtime after offline ack");
-    assert_eq!(session_start, None, "offline ack must mean session is closed");
+    let (session_start, total_secs): (Option<i64>, i64) =
+        sqlx::query_as("SELECT session_start, total_secs FROM playtime WHERE user_id = $1")
+            .bind(user_id)
+            .fetch_one(pool)
+            .await
+            .expect("read playtime after offline ack");
+    assert_eq!(
+        session_start, None,
+        "offline ack must mean session is closed"
+    );
     assert_eq!(total_secs, 1, "offline accrues elapsed seconds before ack");
     assert!(!worker.health().degraded);
 
@@ -1178,7 +1181,10 @@ async fn failed_authoritative_write_rolls_back_degrades_and_recovers() {
     assert_eq!(completion_events, 0);
 
     let health = worker.health();
-    assert!(health.degraded, "authoritative failure must degrade readiness");
+    assert!(
+        health.degraded,
+        "authoritative failure must degrade readiness"
+    );
     let stats = worker.stats().await;
     assert_eq!(stats.authoritative_persist_failures, 1);
     assert!(stats.dropped >= 1);
@@ -1261,7 +1267,10 @@ async fn best_effort_write_failure_is_dropped_without_degrading_readiness() {
         .get("production_event")
         .copied()
         .unwrap_or(0);
-    assert!(failures >= 1, "dispatch failure must be observable: {stats:?}");
+    assert!(
+        failures >= 1,
+        "dispatch failure must be observable: {stats:?}"
+    );
     assert!(
         stats
             .last_error

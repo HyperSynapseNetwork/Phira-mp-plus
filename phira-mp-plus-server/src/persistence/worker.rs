@@ -147,13 +147,8 @@ async fn run_worker_loop(
                         elapsed_ms,
                         error,
                     } => {
-                        record_db_dispatch_failure(
-                            stats,
-                            pipeline,
-                            elapsed_ms,
-                            error.clone(),
-                        )
-                        .await;
+                        record_db_dispatch_failure(stats, pipeline, elapsed_ms, error.clone())
+                            .await;
                         record_processed(stats, kind.clone(), summary.clone()).await;
                         if authoritative {
                             degraded.store(true, Ordering::Release);
@@ -170,13 +165,8 @@ async fn run_worker_loop(
                                 "authoritative persistence write failed; producer receives an error"
                             );
                         } else {
-                            record_best_effort_failure(
-                                stats,
-                                kind.clone(),
-                                summary,
-                                error.clone(),
-                            )
-                            .await;
+                            record_best_effort_failure(stats, kind.clone(), summary, error.clone())
+                                .await;
                             warn!(
                                 kind = %kind,
                                 %error,
@@ -337,10 +327,10 @@ impl PersistenceWorker {
         }
         // Best-effort admission: never block the producer on queue capacity.
         self.pending.fetch_add(1, Ordering::AcqRel);
-        match self.tx.try_send(WorkerMessage::Event {
-            event,
-            reply: None,
-        }) {
+        match self
+            .tx
+            .try_send(WorkerMessage::Event { event, reply: None })
+        {
             Ok(()) => {
                 drop(send_guard);
                 record_queued(&self.stats, kind, summary).await;
@@ -423,11 +413,8 @@ impl PersistenceWorker {
             if self.closed.swap(true, Ordering::AcqRel) {
                 return Ok(());
             }
-            match tokio::time::timeout(
-                remaining(),
-                self.tx.send(WorkerMessage::Shutdown { reply }),
-            )
-            .await
+            match tokio::time::timeout(remaining(), self.tx.send(WorkerMessage::Shutdown { reply }))
+                .await
             {
                 Ok(Ok(())) => {}
                 Ok(Err(_)) => {

@@ -261,8 +261,10 @@ mod tests {
 
     #[test]
     fn audit_and_statistics_events_are_best_effort() {
-        assert!(!PersistenceEvent::server_event("room_joined", serde_json::json!({}))
-            .is_authoritative());
+        assert!(
+            !PersistenceEvent::server_event("room_joined", serde_json::json!({}))
+                .is_authoritative()
+        );
         assert!(!PersistenceEvent::UserRoomHistory {
             user_id: 42,
             room_id: "room-a".to_string(),
