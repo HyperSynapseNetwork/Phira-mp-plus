@@ -11,11 +11,13 @@ Three different exit-code sets exist — make sure you are reading the right one
 | Code | Meaning | When |
 |------|---------|------|
 | `0` | Success | Normal shutdown |
-| `1` | Runtime error | Startup failure, PostgreSQL init failure, invalid config, incomplete persistence |
-| `2` | Usage error | Invalid CLI arguments |
+| `1` | Runtime error | Startup failure, PostgreSQL init failure, invalid config (including `pmpd --check-config` validation failure), incomplete persistence |
+| `2` | Usage error | Invalid CLI arguments (including `--check-config` + `--init-config` together, or `--embedded`/`--force` without `--init-config`) |
 | `10` | Restart requested | Auto-update applied; the process exits after graceful shutdown and must be restarted by the operator or a self-managed supervisor |
 | `130` | Forced interrupt | Second SIGINT during shutdown |
 | `101` | Panic | Unrecoverable internal error |
+
+Config entry points: `pmpd --check-config` exits `0` (valid) / `1` (invalid or missing config); `pmpd --init-config [PATH]` exits `0` (template printed/written) / `1` (write, validation or overwrite refusal failure); `--check-config` combined with `--init-config` exits `2`.
 
 ### Installers
 

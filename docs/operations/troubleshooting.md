@@ -24,8 +24,15 @@
 #### 服务器无法启动
 
 ```bash
-# 检查配置（`pmp exec check-config` 或 attach 后在控制台执行）
-# 无服务器时直接检查 server_config.yml
+# 离线校验配置（不启动服务/不连 DB/不写文件）：0=合法，1=非法；打印脱敏摘要与警告
+pmpd --check-config --config server_config.yml
+
+# 无配置文件或需要重建模板（已存在需加 --force；内嵌 PG 加 --embedded）
+pmpd --init-config server_config.yml
+pmpd --init-config server_config.yml --embedded --force
+
+# 服务已运行时查看生效摘要（控制台命令）
+pmp exec check-config
 
 # 检查端口占用
 ss -tlnp | grep 12346
@@ -33,6 +40,9 @@ ss -tlnp | grep 12346
 # 查看日志
 journalctl -u pmpd -n 100 --no-pager
 ```
+
+- 首次启动且 `--config` 指向的文件不存在：进程会生成模板并打印下一步，然后以非零退出；按提示编辑 `database_url`（或 `--init-config ... --embedded` 启用内嵌 PG）并 `--check-config` 通过后再启动。
+- `--check-config` 警告优先核对：`max_rooms` 未设上限、`admin_phira_ids` 为空、`database_url` 仍为占位值、`profile=development` 且 `http_bind_address=0.0.0.0`、`auto_update.enabled` 在容器/systemd/只读目录被拒、`table_retention` 引用未知表/列，以及未知 YAML 键（被忽略，常见于拼写错误）。完整字段与范围见[配置参考](../reference/config.md)。
 
 #### 玩家无法连接
 
