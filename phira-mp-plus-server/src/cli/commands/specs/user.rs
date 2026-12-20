@@ -64,7 +64,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "admin-id",
             "users",
             "管理游戏内管理员 Phira ID。",
-            "admin-id list|add|remove",
+            "admin-id list|add|remove|set",
         )
         .advanced()
         .handler(with_args(|h, args| {
