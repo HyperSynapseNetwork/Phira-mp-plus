@@ -93,9 +93,9 @@ pub(crate) fn resolve_monitor_role(
 pub fn decode_admin_room_command(input: &str) -> String {
     // Phira's room-name input box may not allow spaces. For the in-game admin
     // shortcut, the leading `_` is the command prefix and underscores after it
-    // are treated as CLI spaces: `_room_list` => `room list`. A doubled
-    // underscore escapes a literal underscore: `_room_info_my__room` =>
-    // `room info my_room`.
+    // are treated as CLI spaces: `_rooms` => `rooms`, `_room_set_a_lock_true`
+    // => `room set a lock true`. A doubled underscore escapes a literal
+    // underscore: `_room_info_my__room` => `room info my_room`.
     let mut out = String::with_capacity(input.len());
     let mut chars = input.chars().peekable();
     while let Some(ch) = chars.next() {

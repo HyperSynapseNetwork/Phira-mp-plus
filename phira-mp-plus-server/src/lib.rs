@@ -42,7 +42,6 @@ pub mod benchmark;
 pub mod capabilities;
 pub mod cli;
 pub mod cli_status;
-pub mod cli_tui;
 pub mod command_registry;
 pub mod core_service;
 pub mod crypto;

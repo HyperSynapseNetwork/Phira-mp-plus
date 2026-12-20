@@ -58,7 +58,7 @@ enum ClientCommand {
     Status,
     /// Execute an administrative console command on the daemon.
     Exec {
-        /// Command text, for example `room list`.
+        /// Command text, for example `rooms` or `room info my-room`.
         #[arg(required = true, trailing_var_arg = true, allow_hyphen_values = true)]
         command: Vec<String>,
     },
