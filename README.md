@@ -20,8 +20,11 @@
 [![i18n](https://img.shields.io/badge/i18n-fluent-1b6ac9.svg)](https://projectfluent.org/)
 [![GitHub stars](https://img.shields.io/github/stars/HyperSynapseNetwork/Phira-mp-plus?style=social)](https://github.com/HyperSynapseNetwork/Phira-mp-plus/stargazers)
 [![Last commit](https://img.shields.io/github/last-commit/HyperSynapseNetwork/Phira-mp-plus)](https://github.com/HyperSynapseNetwork/Phira-mp-plus/commits/main)
+[![Gitee](https://img.shields.io/badge/Gitee-镜像仓库-c71d23?logo=gitee&logoColor=white)](https://gitee.com/HyperSynapse-Network/Phira-mp-plus)
 
 </div>
+
+> GitHub 主仓库：<https://github.com/HyperSynapseNetwork/Phira-mp-plus> · Gitee 镜像仓库：<https://gitee.com/HyperSynapse-Network/Phira-mp-plus>（分支/tag 自动同步）
 
 > [!TIP]
 > 第一次来？直接看[一键安装](#一键安装)。
@@ -76,7 +79,7 @@ curl -fsSL https://github.com/HyperSynapseNetwork/Phira-mp-plus/releases/latest/
 sudo sh install.sh
 ```
 
-下载通过 HTTPS 完成，并使用 Release 的 `SHA256SUMS` 校验每个二进制；校验失败以 `4` 退出。
+下载通过 HTTPS 完成，并使用 Release 的 `SHA256SUMS` 校验每个二进制；校验失败以 `4` 退出。国内网络可访问 [Gitee 镜像仓库](https://gitee.com/HyperSynapse-Network/Phira-mp-plus)，或用 `PMP_BASE_URL` 指向自建 HTTPS 镜像。
 
 脚本会自动安装缺失的 `curl`、`ca-certificates` 与本机 PostgreSQL，创建 `pmp` 角色和 `phira_mp_plus` 数据库（随机密码写入 `/etc/pmpd/database_url`，`0600`）。使用外部数据库传 `--db-url`/`--db-url-file`，跳过自动依赖传 `--no-deps`。
 
