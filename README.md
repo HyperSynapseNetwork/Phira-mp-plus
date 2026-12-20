@@ -79,7 +79,7 @@ curl -fsSL https://github.com/HyperSynapseNetwork/Phira-mp-plus/releases/latest/
 sudo sh install.sh
 ```
 
-下载通过 HTTPS 完成，并使用 Release 的 `SHA256SUMS` 校验每个二进制；校验失败以 `4` 退出。国内网络可访问 [Gitee 镜像仓库](https://gitee.com/HyperSynapse-Network/Phira-mp-plus)，或用 `PMP_BASE_URL` 指向自建 HTTPS 镜像。
+下载通过 HTTPS 完成，并使用 Release 的 `SHA256SUMS` 校验每个二进制；校验失败以 `4` 退出。国内网络可直接使用 [Gitee 镜像仓库](https://gitee.com/HyperSynapse-Network/Phira-mp-plus)：GitHub 版本查询或下载失败时会自动回退到 Gitee 镜像；也可用 `PMP_BASE_URL=https://gitee.com/HyperSynapse-Network/Phira-mp-plus/releases/download` 显式指定，或用 `PMP_BASE_URL` 指向自建 HTTPS 镜像。
 
 脚本会自动安装缺失的 `curl`、`ca-certificates` 与本机 PostgreSQL，创建 `pmp` 角色和 `phira_mp_plus` 数据库（随机密码写入 `/etc/pmpd/database_url`，`0600`）。使用外部数据库传 `--db-url`/`--db-url-file`，跳过自动依赖传 `--no-deps`。
 
@@ -102,7 +102,7 @@ Invoke-WebRequest https://github.com/HyperSynapseNetwork/Phira-mp-plus/releases/
 
 安装到 `%ProgramFiles%\pmpd\bin`（`pmpd.exe` / `pmp.exe` / `pmp-admin.exe`）与 `%ProgramData%\pmpd`（配置/数据/日志/备份）；注册自动启动的 Windows 服务 `pmpd`（`pmpd.exe --service ...`，默认 LocalSystem），把机器级 `PMP_SOCKET` 指向 `\\.\pipe\pmp-<sid>-<hash>`，并等待 `/health/live` 与 `/health/ready`。`upgrade`/`rollback`/`uninstall`/`doctor`/`version`、`-UserMode`/`-NoService`/`-DryRun`/`-ForceConfig` 等见[部署文档](docs/deployment.md#windows-安装与-windows-服务)。
 
-发布二进制为静态 musl，x86_64 使用通用 baseline（不要求 AVX2）；支持 Linux x86_64/aarch64 与 Windows x86_64（`pmpd`/`pmp`/`pmp-admin`；OpenUDS 在 Windows 走命名管道），不支持 macOS 服务端。下载受限可设 `HTTPS_PROXY`，或用 `PMP_BASE_URL=https://mirror.example/pmp` 指向镜像（必须 https，配合 `--version vX.Y.Z`）。Windows 上 OpenUDS 端点与 Windows 服务模式见[部署文档](docs/deployment.md)与 [API 文档](docs/api.md)。
+发布二进制为静态 musl，x86_64 使用通用 baseline（不要求 AVX2）；支持 Linux x86_64/aarch64 与 Windows x86_64（`pmpd`/`pmp`/`pmp-admin`；OpenUDS 在 Windows 走命名管道），不支持 macOS 服务端。下载受限可设 `HTTPS_PROXY`；默认基址在 GitHub 不可达时会自动回退到 Gitee 镜像，也可用 `PMP_BASE_URL=https://mirror.example/pmp` 指向自建镜像（必须 https，配合 `--version vX.Y.Z`）。Windows 上 OpenUDS 端点与 Windows 服务模式见[部署文档](docs/deployment.md)与 [API 文档](docs/api.md)。
 
 升级、回滚、卸载与完整选项见[部署文档](docs/deployment.md)。
 
