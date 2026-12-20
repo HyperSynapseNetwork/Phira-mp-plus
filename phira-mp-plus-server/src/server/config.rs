@@ -299,8 +299,10 @@ impl Default for ConfigProfile {
 }
 
 /// 欢迎语配置（单文件：server_config.yml 的 `welcome` 段）。
-/// 缺省（不配置）时使用内置国际化，按用户语言渲染。
+/// 缺省（不配置）时使用内置国际化，按用户语言渲染。字段均可省略：
+/// 例如只配置 `messages` 时，`show_time`/`time_format` 回落到默认值。
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
 pub struct WelcomeConfig {
     /// lang → 欢迎语模板列表（含占位符）。未命中该语言回落内置国际化。
     pub messages: std::collections::HashMap<String, Vec<String>>,
@@ -533,6 +535,14 @@ pub struct PlusConfig {
     pub auto_update: AutoUpdateConfig,
 }
 
+/// Template placeholders that are syntactically valid URLs but are not real
+/// database credentials. Matches the `--init-config` placeholder and common
+/// "your_..." examples.
+fn is_placeholder_database_url(url: &str) -> bool {
+    let lower = url.to_ascii_lowercase();
+    lower.contains("change_me") || lower.contains("your_") || lower.contains("your-")
+}
+
 fn default_chat_history_limit() -> usize {
     50
 }
@@ -741,9 +751,6 @@ impl PlusConfig {
                         .into(),
                 ));
             }
-            tracing::warn!(
-                "max_rooms is null (unlimited). Set a finite limit for production safety."
-            );
         }
         if self.max_users_per_room == Some(0) {
             return Err(AppError::ConfigValidation(
@@ -958,6 +965,58 @@ impl PlusConfig {
             ));
         }
         Ok(())
+    }
+
+    /// 配置层提示（不阻断校验/启动）。`--check-config` 与启动日志共用；
+    /// 只包含可操作建议，不包含任何凭据。
+    pub fn configuration_warnings(&self) -> Vec<String> {
+        let mut warnings = Vec::new();
+        if self.profile == ConfigProfile::Development
+            && self.http_port > 0
+            && self.http_bind_address == "0.0.0.0"
+        {
+            warnings.push(
+                "http_bind_address is 0.0.0.0 while profile=development; bind loopback and put a reverse proxy in front, or use the production profile"
+                    .to_string(),
+            );
+        }
+        if self.max_rooms.is_none() {
+            warnings.push(
+                "max_rooms is unlimited; set a finite max_rooms for production safety".to_string(),
+            );
+        }
+        if self.admin_phira_ids.is_empty() {
+            warnings.push(
+                "admin_phira_ids is empty; in-game `_` admin commands are disabled (set admin_phira_ids or use `admin-id`)"
+                    .to_string(),
+            );
+        }
+        if is_placeholder_database_url(&self.database_url) {
+            warnings.push(
+                "database_url still contains a placeholder value; replace it with a real PostgreSQL URL before starting"
+                    .to_string(),
+            );
+        }
+        if let (true, Some(reason)) = (
+            self.auto_update.enabled,
+            crate::auto_update::self_replace_blocked_reason(),
+        ) {
+            warnings.push(format!(
+                "auto_update.enabled is true but self-update is unsupported here ({reason}); update attempts will be refused"
+            ));
+        }
+        for (table, retention) in &self.table_retention {
+            match retention.time_col.as_deref() {
+                Some(time_col) if crate::db::retention_target_is_known(table, time_col) => {}
+                Some(time_col) => warnings.push(format!(
+                    "table_retention.{table} references an unsupported table/time column ({table}.{time_col}) outside the built-in retention allowlist; it will be skipped"
+                )),
+                None => warnings.push(format!(
+                    "table_retention.{table} has no time_col; it will be skipped"
+                )),
+            }
+        }
+        warnings
     }
 
     /// 合并 CLI 参数覆盖。只有显式提供的参数才覆盖 YAML。

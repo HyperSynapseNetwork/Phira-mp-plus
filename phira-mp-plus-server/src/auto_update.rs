@@ -91,7 +91,7 @@ fn sanitize_asset_name(name: &str) -> Option<&str> {
 /// Docker/systemd/read-only deployments cannot safely replace a running
 /// binary in place; `apply` reports this instead of corrupting the container
 /// layer or failing halfway through.
-fn self_replace_blocked_reason() -> Option<&'static str> {
+pub(crate) fn self_replace_blocked_reason() -> Option<&'static str> {
     let container_var = ["container", "CONTAINER"]
         .iter()
         .find_map(|name| std::env::var(name).ok())
