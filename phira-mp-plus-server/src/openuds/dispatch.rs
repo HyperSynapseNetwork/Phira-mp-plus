@@ -379,9 +379,7 @@ pub(crate) async fn cmd_room_info(
         .as_ref()
         .map(|s| s.chart_duration_state.as_str())
         .unwrap_or("pending");
-    let chart_duration_secs = actor_snap
-        .as_ref()
-        .and_then(|s| s.chart_duration_secs);
+    let chart_duration_secs = actor_snap.as_ref().and_then(|s| s.chart_duration_secs);
     let state_str = actor_snap
         .as_ref()
         .map(|s| format!("{:?}", s.stripped))

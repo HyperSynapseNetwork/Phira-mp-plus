@@ -55,8 +55,12 @@ fn select_audio_entry(entries: &[(ZipEntry, String)]) -> Option<(ZipEntry, Strin
         .iter()
         .filter(|(_, name)| !is_preview_audio_name(name))
         .max_by_key(|(entry, _)| entry.uncompressed_size);
-    full.or_else(|| entries.iter().max_by_key(|(entry, _)| entry.uncompressed_size))
-        .map(|(entry, name)| (*entry, name.clone()))
+    full.or_else(|| {
+        entries
+            .iter()
+            .max_by_key(|(entry, _)| entry.uncompressed_size)
+    })
+    .map(|(entry, name)| (*entry, name.clone()))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -594,13 +598,12 @@ fn probe_audio_detailed(audio: &[u8], ext_hint: Option<&str>) -> AudioProbe {
             let resolved = resolve_ogg_audio_duration(scan, lofty);
             probe.duration = resolved;
             if resolved.is_some() {
-                probe.method = if scan
-                    .is_some_and(crate::chart_duration::chart_duration_is_plausible)
-                {
-                    "ogg-scan"
-                } else {
-                    "ogg-lofty-fallback"
-                };
+                probe.method =
+                    if scan.is_some_and(crate::chart_duration::chart_duration_is_plausible) {
+                        "ogg-scan"
+                    } else {
+                        "ogg-lofty-fallback"
+                    };
             }
             if let Some(info) = info {
                 tracing::debug!(
@@ -634,6 +637,7 @@ fn probe_audio_detailed(audio: &[u8], ext_hint: Option<&str>) -> AudioProbe {
 
 /// 用 lofty/手动扫描解析音频时长（MP3/OGG/Opus/FLAC/WAV；M4A 经 lofty），
 /// 返回秒；不暴露诊断信息，供既有测试/调用方使用。
+#[cfg(test)]
 fn probe_audio_duration(audio: &[u8]) -> Option<f64> {
     probe_audio_detailed(audio, None).duration
 }
@@ -1880,7 +1884,10 @@ mod tests {
         if complete {
             lacing.push(remaining as u8);
         } else {
-            assert_eq!(remaining, 0, "incomplete page body must be a multiple of 255");
+            assert_eq!(
+                remaining, 0,
+                "incomplete page body must be a multiple of 255"
+            );
         }
         let mut page = Vec::with_capacity(27 + lacing.len() + body.len());
         page.extend_from_slice(b"OggS");
@@ -2051,14 +2058,7 @@ mod tests {
     fn ogg_scan_skips_invalid_last_chain_and_uses_previous_valid_chain() {
         let mut ogg = synth_vorbis_chain(1, 44100, 264_600, 1);
         // Trailing stream with only a header page (pages < 2) must not win.
-        ogg.extend_from_slice(&synth_ogg_page(
-            9,
-            0,
-            0x02,
-            0,
-            &vorbis_header(48000),
-            true,
-        ));
+        ogg.extend_from_slice(&synth_ogg_page(9, 0, 0x02, 0, &vorbis_header(48000), true));
         let info = ogg_scan(&ogg).expect("fallback to previous valid chain");
         assert_eq!(info.sample_rate, 44_100);
         assert_eq!(info.chains, 1);
@@ -2103,10 +2103,7 @@ mod tests {
         assert_eq!(resolve_ogg_audio_duration(Some(0.05), Some(0.1)), None);
         assert_eq!(resolve_ogg_audio_duration(Some(99_999.0), None), None);
         // Scan failed, lofty plausible: fall back to lofty.
-        assert_eq!(
-            resolve_ogg_audio_duration(None, Some(276.4)),
-            Some(276.4)
-        );
+        assert_eq!(resolve_ogg_audio_duration(None, Some(276.4)), Some(276.4));
         // Scan tiny, lofty missing: reject.
         assert_eq!(resolve_ogg_audio_duration(Some(0.05), None), None);
     }

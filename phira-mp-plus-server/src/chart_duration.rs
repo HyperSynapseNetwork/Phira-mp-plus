@@ -13,5 +13,6 @@ pub const MAX_PLAUSIBLE_CHART_DURATION_SECS: f64 = 3600.0;
 /// Whether a probed chart duration is safe to use.
 pub fn chart_duration_is_plausible(seconds: f64) -> bool {
     seconds.is_finite()
-        && (MIN_PLAUSIBLE_CHART_DURATION_SECS..=MAX_PLAUSIBLE_CHART_DURATION_SECS).contains(&seconds)
+        && (MIN_PLAUSIBLE_CHART_DURATION_SECS..=MAX_PLAUSIBLE_CHART_DURATION_SECS)
+            .contains(&seconds)
 }

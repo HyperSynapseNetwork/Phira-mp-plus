@@ -11,8 +11,8 @@
 use phira_mp_common::{Message, ServerCommand};
 use phira_mp_plus_server::room::InternalRoomState;
 use phira_mp_plus_server::room_actor::actor::ChartDurationState;
-use phira_mp_plus_server::room_actor::RoomSnapshot;
 use phira_mp_plus_server::room_actor::test_harness::{RoomHarness, TestRoomCommand};
+use phira_mp_plus_server::room_actor::RoomSnapshot;
 
 const CHART_ID: i32 = 7;
 const NEXT_CHART_ID: i32 = 8;
@@ -217,20 +217,29 @@ async fn progress_reports_pending_once_then_resumes_when_ready() {
     let base = now_ms();
     let after_register = chat_contents(&harness);
     assert_eq!(
-        count_containing(&after_register, "[Progress] Chart duration is still loading"),
+        count_containing(
+            &after_register,
+            "[Progress] Chart duration is still loading",
+        ),
         1,
         "registering during Pending must send one pending notice"
     );
 
     harness.tick_progress(base + 1_000).await;
     assert_eq!(
-        count_containing(&chat_contents(&harness), "[Progress] Chart duration is still loading"),
+        count_containing(
+            &chat_contents(&harness),
+            "[Progress] Chart duration is still loading",
+        ),
         1,
         "a tick 1s after registration must not duplicate the pending notice"
     );
     harness.tick_progress(base + 31_000).await;
     assert_eq!(
-        count_containing(&chat_contents(&harness), "[Progress] Chart duration is still loading"),
+        count_containing(
+            &chat_contents(&harness),
+            "[Progress] Chart duration is still loading",
+        ),
         1,
         "pending must be reported at most once"
     );
@@ -259,14 +268,20 @@ async fn progress_reports_unavailable_once_then_resumes_when_ready() {
         .await;
     let base = now_ms();
     assert_eq!(
-        count_containing(&chat_contents(&harness), "[Progress] Chart duration is still loading"),
+        count_containing(
+            &chat_contents(&harness),
+            "[Progress] Chart duration is still loading",
+        ),
         1
     );
 
     // Probe failure transitions Pending -> Unavailable: notify once.
     set_duration(&mut harness, None, Some(CHART_ID)).await;
     assert_eq!(
-        count_containing(&chat_contents(&harness), "[Progress] Chart duration unavailable"),
+        count_containing(
+            &chat_contents(&harness),
+            "[Progress] Chart duration unavailable",
+        ),
         1,
         "a failed probe must notify the waiting subscriber once"
     );
@@ -277,7 +292,10 @@ async fn progress_reports_unavailable_once_then_resumes_when_ready() {
     );
     harness.tick_progress(base + 31_000).await;
     assert_eq!(
-        count_containing(&chat_contents(&harness), "[Progress] Chart duration unavailable"),
+        count_containing(
+            &chat_contents(&harness),
+            "[Progress] Chart duration unavailable",
+        ),
         1,
         "unavailable must not repeat on every 30s tick"
     );
@@ -290,7 +308,10 @@ async fn progress_reports_unavailable_once_then_resumes_when_ready() {
         "a later Ready state must resume progress updates"
     );
     harness.tick_progress(base + 62_000).await;
-    assert_eq!(count_containing(&chat_contents(&harness), "[Progress] ["), 2);
+    assert_eq!(
+        count_containing(&chat_contents(&harness), "[Progress] ["),
+        2
+    );
 }
 
 #[tokio::test]
