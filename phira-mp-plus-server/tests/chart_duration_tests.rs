@@ -252,7 +252,7 @@ async fn progress_reports_pending_once_then_resumes_when_ready() {
 
 #[tokio::test]
 async fn progress_reports_unavailable_once_then_resumes_when_ready() {
-    let mut harness = playing_room("t-progress-unavailable").await;
+    let mut harness = playing_room("t-progress-unavail").await;
     harness
         .execute(TestRoomCommand::RegisterProgress { user_id: 2 })
         .await;
