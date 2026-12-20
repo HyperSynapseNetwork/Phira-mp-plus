@@ -55,29 +55,7 @@ jobs:
       - name: Check (release)
         run: cargo check --locked --workspace --release
       - name: Tests
-        shell: bash
-        run: |
-          set -o pipefail
-          cargo test --locked --workspace --all-features 2>&1 | tee "$RUNNER_TEMP/tests.log"
-      - name: Publish test failure details
-        if: failure()
-        shell: bash
-        run: |
-          python3 - <<'PY'
-          import os, pathlib, re
-          log_path = pathlib.Path(os.environ.get('RUNNER_TEMP', '/tmp')) / 'tests.log'
-          text = log_path.read_text(errors='replace') if log_path.exists() else ''
-          lines = text.splitlines()
-          picked = []
-          for i, line in enumerate(lines):
-              if re.search(r'^\s*test .* \.\.\. FAILED$', line) or 'panicked at' in line or line.startswith('failures:') or 'test result:' in line or 'error: test failed' in line:
-                  picked.append(line)
-                  if 'panicked at' in line:
-                      picked.extend(lines[i + 1:i + 14])
-          msg = '\n'.join(picked[-260:]) or 'no failure lines captured'
-          msg = msg.replace('%', '%25').replace('\r', '').replace('\n', '%0A')
-          print('::error title=TestFailureDetails::' + msg[:60000])
-          PY
+        run: cargo test --locked --workspace --all-features
       - name: Headless benchmark smoke
         shell: bash
         run: |
@@ -190,32 +168,10 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          cargo test --locked -p phira-mp-plus-server --lib --all-features --target x86_64-pc-windows-msvc -- openuds 2>&1 | tee "$RUNNER_TEMP/win-openuds.log"
-          cargo test --locked -p phira-mp-plus-server --lib --all-features --target x86_64-pc-windows-msvc -- ui_client 2>&1 | tee "$RUNNER_TEMP/win-ui.log"
-          cargo test --locked -p phira-mp-plus-server --lib --all-features --target x86_64-pc-windows-msvc -- persistence 2>&1 | tee "$RUNNER_TEMP/win-persistence.log"
-          cargo test --locked -p phira-mp-plus-server --test pmp_client_cli --all-features --target x86_64-pc-windows-msvc 2>&1 | tee "$RUNNER_TEMP/win-cli.log"
-      - name: Publish Windows test failure details
-        if: failure()
-        shell: bash
-        run: |
-          python3 - <<'PY'
-          import glob, os, pathlib, re
-          chunks = []
-          temp = os.environ.get('RUNNER_TEMP', '/tmp')
-          for path in sorted(glob.glob(os.path.join(temp, 'win-*.log'))):
-              lines = pathlib.Path(path).read_text(errors='replace').splitlines()
-              picked = []
-              for i, line in enumerate(lines):
-                  if re.search(r'^\s*test .* \.\.\. FAILED$', line) or 'panicked at' in line or line.startswith('failures:') or 'test result:' in line or 'error: test failed' in line:
-                      picked.append(line)
-                      if 'panicked at' in line:
-                          picked.extend(lines[i + 1:i + 14])
-              if picked:
-                  chunks.append('=== ' + path + ' ===\n' + '\n'.join(picked[-160:]))
-          msg = '\n'.join(chunks) or 'no failure lines captured'
-          msg = msg.replace('%', '%25').replace('\r', '').replace('\n', '%0A')
-          print('::error title=WindowsTestFailureDetails::' + msg[:60000])
-          PY
+          cargo test --locked -p phira-mp-plus-server --lib --all-features --target x86_64-pc-windows-msvc -- openuds
+          cargo test --locked -p phira-mp-plus-server --lib --all-features --target x86_64-pc-windows-msvc -- ui_client
+          cargo test --locked -p phira-mp-plus-server --lib --all-features --target x86_64-pc-windows-msvc -- persistence
+          cargo test --locked -p phira-mp-plus-server --test pmp_client_cli --all-features --target x86_64-pc-windows-msvc
 
   # Real PostgreSQL tests: JSONB batch shape, retention, migration
   # upgrades. The regular check job skips the PG-gated tests because it has no

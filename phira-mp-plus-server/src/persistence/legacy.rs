@@ -437,7 +437,7 @@ mod tests {
         std::fs::write(
             &config_path,
             format!(
-                "port: 12346\nruntime:\n  persistence_wal_path: \"{}\"\n  persistence_dead_letter_path: \"{}\"\n",
+                "port: 12346\nruntime:\n  persistence_wal_path: '{}'\n  persistence_dead_letter_path: '{}'\n",
                 custom_wal.display(),
                 custom_dlq.display(),
             ),
