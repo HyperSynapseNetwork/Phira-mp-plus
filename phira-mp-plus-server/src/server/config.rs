@@ -1385,10 +1385,7 @@ mod tests {
         assert!(defaults.welcome.random_messages.is_empty());
 
         let partial: PlusConfig = serde_yaml::from_str(
-            "welcome:
-  messages:
-    zh-CN: [\"hi\"]
-",
+            "welcome:\n  messages:\n    zh-CN: [\"hi\"]\n",
         )
         .expect("partial welcome section");
         assert!(partial.welcome.humanize);
@@ -1400,11 +1397,7 @@ mod tests {
         assert!(!off.welcome.humanize);
 
         let custom: PlusConfig = serde_yaml::from_str(
-            "welcome:
-  random_messages:
-    zh-CN: [\"a\", \"b\"]
-    en-US: [\"x\"]
-",
+            "welcome:\n  random_messages:\n    zh-CN: [\"a\", \"b\"]\n    en-US: [\"x\"]\n",
         )
         .expect("random_messages section");
         assert!(custom.welcome.humanize);
