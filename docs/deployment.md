@@ -86,6 +86,7 @@ sudo -u postgres createdb phira_mp_plus
 ```
 
 > 外部模式下 `database_url` **必填**（留空会启动失败）：PMP 需要 PostgreSQL 连接。
+> 仓库根 `server_config.yml` 的 `database_url` 是占位符样例（`CHANGE_ME`）；复制用于部署时请先替换为真实连接串（或设置 `PM_DATABASE_URL` 覆盖），否则 `--check-config` 会给出占位符警告、启动会在连接数据库时失败。
 > 数据库需先创建（`createdb`），PMP 启动后自动 sqlx 迁移建表。
 > 以非 postgres 用户运行时，`localhost` 走密码认证，需先设置 postgres 密码（`ALTER USER`）。
 > 不想手工准备 PostgreSQL 时，可改用下方 `embedded_postgres` 内嵌子进程模式。
