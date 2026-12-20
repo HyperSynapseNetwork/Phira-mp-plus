@@ -659,7 +659,9 @@ mod tests {
                 "ungated method '{method}' must not have an exact rule"
             );
             assert!(
-                !PREFIX_API_METHODS.iter().any(|(prefix, _)| method.starts_with(*prefix)),
+                !PREFIX_API_METHODS
+                    .iter()
+                    .any(|(prefix, _)| method.starts_with(*prefix)),
                 "ungated method '{method}' must not be covered by a prefix rule"
             );
         }
