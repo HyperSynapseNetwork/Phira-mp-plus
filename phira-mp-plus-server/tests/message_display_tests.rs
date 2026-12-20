@@ -5,16 +5,16 @@
 //! System host changes keep an explanatory chat because `NewHost { user: -1 }`
 //! has no real user name to render.
 
-use phira_mp_common::Message;
+use phira_mp_common::{Message, ServerCommand};
 use phira_mp_plus_server::room_actor::test_harness::{RoomHarness, TestRoomCommand};
 
 fn chat_contents(harness: &RoomHarness) -> Vec<String> {
     harness
         .lifecycle()
-        .sent_messages()
+        .member_commands()
         .into_iter()
-        .filter_map(|message| match message {
-            Message::Chat { user: 0, content } => Some(content),
+        .filter_map(|command| match command {
+            ServerCommand::Message(Message::Chat { user: 0, content }) => Some(content),
             _ => None,
         })
         .collect()
