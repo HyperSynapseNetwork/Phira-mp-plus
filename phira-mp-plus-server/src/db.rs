@@ -666,6 +666,14 @@ fn retention_spec(table: &str) -> Option<&'static RetentionTableSpec> {
     RETENTION_TABLES.iter().find(|spec| spec.table == table)
 }
 
+/// Whether a `table_retention` entry targets a known allowlisted table and one
+/// of its declared time columns. Used by config diagnostics (`--check-config`)
+/// so typos/removed tables surface as warnings instead of being skipped at
+/// runtime.
+pub(crate) fn retention_target_is_known(table: &str, time_col: &str) -> bool {
+    retention_spec(table).is_some_and(|spec| spec.time_columns.contains(&time_col))
+}
+
 fn key_expression(column: &RetentionKeyColumn) -> String {
     match column.kind {
         // Cast integer keys to BIGINT so the boundary row can always be read
