@@ -53,7 +53,7 @@ async fn real_host_transfer_uses_new_host_without_duplicate_chat() {
 }
 
 #[tokio::test]
-async fn system_host_transfer_keeps_one_explanatory_chat() {
+async fn system_host_transfer_keeps_new_host_without_protocol_chat() {
     let mut harness = RoomHarness::new("t-syshost-msg", &[(1, "p1")], &[]);
     harness.set_host(Some(1));
 
@@ -69,11 +69,43 @@ async fn system_host_transfer_keeps_one_explanatory_chat() {
         has_new_host(&harness, -1),
         "system-host NewHost(-1) must still be broadcast"
     );
+    // The explanatory `host-set-to-system` line is a Room system chat delivered
+    // to real `User` connections (the harness's mock members do not populate
+    // `Room::users`), so it is covered by the source contract below rather than
+    // by the harness outbox.
     let chats = chat_contents(&harness);
+    assert!(
+        chats.is_empty(),
+        "system host change must not add a protocol-level Chat duplicate: {chats:?}"
+    );
+}
+
+/// The duplicate suppression is about *room system chats* (`Room::send_system_msg`),
+/// which the harness cannot observe because it does not attach real `User`
+/// connections to `Room::users`. Pin the handler source contract instead: real
+/// host changes and admin starts rely on the official `NewHost` / `GameStart`
+/// events, while system-host changes keep exactly one explanatory chat.
+#[test]
+fn handler_does_not_emit_duplicate_host_or_admin_start_chats() {
+    let source = include_str!("../src/room_actor/handler.rs");
+    for key in ["host-transferred-to", "user-became-host", "admin-started-game"] {
+        assert!(
+            !source.contains(key),
+            "handler must not send the duplicate system chat `{key}`"
+        );
+    }
     assert_eq!(
-        chats,
-        vec!["Host has been set to system".to_string()],
-        "system host change keeps exactly one explanatory chat"
+        source.matches("host-set-to-system").count(),
+        1,
+        "system-host change keeps exactly one explanatory chat"
+    );
+    assert!(
+        source.contains("Message::NewHost"),
+        "official NewHost broadcast must remain"
+    );
+    assert!(
+        source.contains("Message::GameStart { user: 0 }"),
+        "official admin-start GameStart broadcast must remain"
     );
 }
 
