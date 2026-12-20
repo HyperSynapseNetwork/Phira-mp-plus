@@ -16,15 +16,18 @@
 ### 插件作者
 
 1. [插件开发指南](plugin-dev.md)：从创建工程、WIT ABI、能力声明、HTTP/SSE 扩展到构建、部署与 manifest v2。
-2. [对外 API](api.md)：插件 WIT 接口与导出、Capability 映射表、HTTP/SSE/WS 与 OpenUDS。
-3. [功能总览](features.md)：插件事件、能力与宿主 API 概览。
-4. 可编译示例与 fixture：`phira-mp-plus-server/tests/test-plugin/`。
+2. [对外 API 总览](api.md)：插件 WIT 接口概览（16 个接口）与 Capability 映射表、HTTP/SSE/WS 与 OpenUDS 的入口。
+3. [插件 API 参考](reference/plugin-api.md)：WIT 逐接口的方法、参数、返回值与所需 Capability。
+4. [功能总览](features.md)：插件事件、能力与宿主 API 概览。
+5. 可编译示例与 fixture：`phira-mp-plus-server/tests/test-plugin/`。
 
 ### 集成方 / 外部工具
 
-1. [对外 API](api.md)：HTTP/SSE/WebSocket、插件路由与 SSE、OpenUDS 本地控制 API（Unix 域套接字 / Windows 命名管道）。
-2. [CLI 手册](cli.md)：`pmp` 客户端子命令与 `cli.execute`。
-3. [版本策略](versioning.md)：六轴版本、wire/DB/WIT 兼容规则与弃用记录。
+1. [对外 API 总览](api.md)：HTTP/SSE/WS、插件 API、Capability 映射表与 OpenUDS 的入口。
+2. [HTTP / SSE / WebSocket API 参考](reference/http-api.md)：SSE/WS、插件 SSE 与动态路由、健康探针与可观测端点、插件状态查询补充。
+3. [OpenUDS 本地控制 API 参考](reference/openuds.md)：本地控制 API（Unix 域套接字 / Windows 命名管道）的传输、认证、命令表、错误码、事件与订阅模型。
+4. [CLI 手册](cli.md)：`pmp` 客户端子命令与 `cli.execute`。
+5. [版本策略](versioning.md)：六轴版本、wire/DB/WIT 兼容规则与弃用记录。
 
 ### 贡献者
 
@@ -33,7 +36,8 @@
 3. [架构](development/architecture.md)：系统边界、代码地图、Actor/持久化/插件与关键不变量；持久化模型见[持久化与数据一致性](development/persistence.md)，数据表见[数据存储总览](development/data-model.md)。
 4. [测试指南](development/testing.md)：20 个集成测试 target、PostgreSQL/内嵌 PG 测试、CI job 与单跑方式。
 5. [文档贡献指南](development/docs-contributing.md)：文档归属、自动校验、写作/格式、按改动类型的检查清单、迁移与术语约定（改文档前先读）。
-6. [错误码与 CLI 参考（英文）](development/error-codes.en.md) 与 [CHANGELOG](../CHANGELOG.md)。
+6. 对外 API 参考页：[HTTP / SSE / WebSocket](reference/http-api.md)、[插件 API](reference/plugin-api.md)、[OpenUDS](reference/openuds.md)。
+7. [错误码与 CLI 参考（英文）](development/error-codes.en.md) 与 [CHANGELOG](../CHANGELOG.md)。
 
 ### 安全与审计
 
@@ -63,7 +67,10 @@
 | [reference/config.md](reference/config.md) | 全量配置参考：最小/完整示例、配置项表、compatibility/welcome/runtime/idle 等 | 改配置、查默认值/范围 |
 | [reference/protocol.md](reference/protocol.md) | wire 协议命令/消息/状态枚举 | 看协议语义 |
 | [operations/troubleshooting.md](operations/troubleshooting.md) | 容量参考、排障指南、事故处理 | 出问题、扩容 |
-| [api.md](api.md) | HTTP/SSE/WS、插件 WIT API、Capability 映射表、OpenUDS | 写插件、做外部集成 |
+| [api.md](api.md) | 总览（HTTP/插件 API/能力表/OpenUDS 入口） | 写插件、做外部集成；查总览 |
+| [reference/http-api.md](reference/http-api.md) | HTTP/SSE/WS、健康探针与可观测端点、插件 SSE 与动态路由、插件状态查询补充 | 集成 HTTP/SSE/WS |
+| [reference/plugin-api.md](reference/plugin-api.md) | 插件 WIT 逐接口参考（方法、参数、返回值与所需 Capability） | 写插件、查 WIT 方法与能力 |
+| [reference/openuds.md](reference/openuds.md) | OpenUDS 本地控制 API：传输、认证、命令表、错误码、跨层命名对照、事件、订阅模型、实现与配置 | 做外部工具/本地控制面集成 |
 | [cli.md](cli.md) | `pmpd`/`pmp`、管理控制台命令、benchmark、update | 用 CLI/TUI 管理服务器 |
 | [plugin-dev.md](plugin-dev.md) | 插件开发教程、能力、manifest v2、示例 | 开发/发布插件 |
 | [versioning.md](versioning.md) | 六轴版本、发布与兼容/弃用记录 | 升级、判断兼容性 |
@@ -86,7 +93,7 @@
   - `python3 scripts/check-docs.py`：Markdown 相对链接、`docs/`/`src/`/`scripts/` 路径、`cargo test --test` target、`install.sh` 选项、`pmpd [OPTIONS]` 块、WIT 接口/宿主函数计数、能力表三处一致性、`cli.md` 命令标题、README 性能块与禁用词。
   - `phira-mp-plus-server/tests/docs_contracts.rs`：README、`docs/`、`server_config.yml`、`config-schema.json` 的契约断言（含负对照）；由 CI `check` job 的 `cargo test --locked --workspace --all-features` 执行。
   - `python3 scripts/check-versioning.py --check`、`tests/wit_abi_contracts.rs`：版本轴与 WIT/ABI 一致性。
-- **不要手改生成内容**：`README.md` 的 `<!-- BENCHMARK:START -->` / `<!-- BENCHMARK:END -->` 之间由 `scripts/update-readme-benchmark.py` 生成，仅通过该脚本更新；`docs/api.md` 的接口概览与 Capability 映射表需与 WIT、能力单一源保持一致（`scripts/check-docs.py` 会校验）。
+- **不要手改生成内容**：`README.md` 的 `<!-- BENCHMARK:START -->` / `<!-- BENCHMARK:END -->` 之间由 `scripts/update-readme-benchmark.py` 生成，仅通过该脚本更新；`docs/api.md` 的接口概览与 Capability 映射表、`docs/reference/plugin-api.md` 的逐接口参考需与 WIT、能力单一源保持一致（`scripts/check-docs.py` 会校验接口概览与能力表）。
 - **链接与路径**：使用相对路径；文档中写到的 `docs/...`、`src/...`（相对 `phira-mp-plus-server/`）、`scripts/...` 路径必须真实存在；移动/重命名文档时同步更新所有入链与 `scripts/check-docs.py`/`tests/docs_contracts.rs` 中的路径。
 - **命名与格式**：WIT 函数/接口用 kebab-case（如 `generate-uuid`、`phira-room-mgmt`），配置键/环境变量/表名用反引号原样书写；中文首次出现的术语可括注英文或代码标识；命令示例优先用 `pmp exec "<命令>"` 或 `pmpd [OPTIONS]` 代码块（`check-docs` 会解析后者）。
 - **PR 文案**：面向用户与维护者，写清“改了什么、影响哪些读者、如何验证（如 `python3 scripts/check-docs.py`）”，不要写内部流程编号或审计编号；涉及契约/配置模板的改动同时说明保留/迁移了哪些字段。

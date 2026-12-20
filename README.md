@@ -50,8 +50,8 @@
 |------|------|
 | 安装、升级、回滚、备份恢复、排障 | [部署与运维](docs/deployment.md) · [配置参考](docs/reference/config.md) · [排障](docs/operations/troubleshooting.md) · [配置 Schema](docs/operations/config-schema.json) |
 | 了解功能与相对官方 phira-mp 的差异 | [功能总览](docs/features.md) |
-| 写插件 / 查插件 API 与能力 | [插件开发指南](docs/plugin-dev.md) · [对外 API 与能力表](docs/api.md) |
-| 集成 HTTP/SSE/WS、OpenUDS 或外部工具 | [对外 API](docs/api.md) · [CLI 手册](docs/cli.md) |
+| 写插件 / 查插件 API 与能力 | [插件开发指南](docs/plugin-dev.md) · [对外 API 与能力表](docs/api.md) · [逐接口参考](docs/reference/plugin-api.md) |
+| 集成 HTTP/SSE/WS、OpenUDS 或外部工具 | [对外 API](docs/api.md) · [HTTP/SSE/WS](docs/reference/http-api.md) · [OpenUDS](docs/reference/openuds.md) · [CLI 手册](docs/cli.md) |
 | 读懂实现、参与开发 | [架构](docs/development/architecture.md) · [测试指南](docs/development/testing.md) · [贡献指南](CONTRIBUTING.md) · [文档贡献](docs/development/docs-contributing.md) · [AGENTS.md](AGENTS.md) |
 | 版本、安全、隐私与变更 | [版本策略](docs/versioning.md) · [SECURITY](SECURITY.md) · [隐私政策](docs/privacy-policy.md) · [更新日志](CHANGELOG.md) |
 

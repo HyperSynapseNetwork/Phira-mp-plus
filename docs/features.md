@@ -106,7 +106,7 @@
   - `phira-user-mgmt`：`kick-user`、`ban-user`、`unban-user`、`get-ban-list`、`is-banned`
   - `phira-messaging`：`send-to-user`、`send-to-room`、`send-to-all`
   - `phira-persistence`：`query-events`、`query-room-snapshots`、`query-touches`、`query-judges`、`get-playtime`、`top-playtime`
-  - `phira-admin`、`phira-config`、`phira-crypto`（对称节点 MAC，见 `docs/api.md`）、`phira-timer`、`phira-tcp`（连接/监听/收发）、`phira-room-state`、`phira-handler`、`phira-runtime`
+  - `phira-admin`、`phira-config`、`phira-crypto`（对称节点 MAC，见[插件 API 参考](reference/plugin-api.md)）、`phira-timer`、`phira-tcp`（连接/监听/收发）、`phira-room-state`、`phira-handler`、`phira-runtime`
 - **通用 `api-call`（Rust 绑定 `api_call`）/ `ServerStateQuery`**：约 60+ 方法名（http.register_route、sse.register_stream、rooms.history、rooms.chat_history 等）
 - **能力清单**：（16 个可声明能力）单一源为 `phira-mp-plus-server/src/capabilities/mod.rs`；能力声明解析顺序：wasm 内嵌 `pmp-manifest` custom section → 同级 manifest v2（`<stem>.manifest.json`）内联 `capabilities` → 旧 `.capabilities.json` sidecar → 默认授予；未知能力拒绝加载
 - **插件更新与审批**：`plugin update --file <wasm> --sha256 <hex>` 本地安装并校验；新增敏感能力进入待审批（旧版继续服务），`plugin approve` / `plugin reject`；保留最近 3 个备份版本，`plugin rollback` / `plugin versions`；能力审批与回滚命令已登记进命令注册表

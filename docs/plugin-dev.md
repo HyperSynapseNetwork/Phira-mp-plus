@@ -1,6 +1,6 @@
 # Phira-mp+ 插件开发指南
 
-> API 参考和 Capability 映射表见 [对外 API 文档](api.md)（手写概览，以 `wit/phira-plugin.wit` 为准）。
+> API 参考和 Capability 映射表见 [对外 API 文档](api.md)（手写概览，以 `wit/phira-plugin.wit` 为准）；逐接口参考见 [插件 API 参考](reference/plugin-api.md)。
 
 ## 快速开始
 
