@@ -6,11 +6,12 @@
 
 ### 服主 / 运维
 
-1. [部署与运维](deployment.md)：一键安装与生命周期、Windows 安装与服务、手动/容器部署、配置说明、备份恢复、升级回滚、容量规划与排障。
-2. [CLI 手册](cli.md)：`pmpd`/`pmp` 用法、管理控制台命令、`pmp-admin` 备份恢复、基准测试与自动更新。
-3. [功能总览](features.md)：PMP 相对官方 phira-mp 的新增行为（房间/游玩、认证、插件、持久化、OpenUDS、自动更新等）。
-4. [配置 Schema](operations/config-schema.json)：`server_config.yml` 的机器可读字段、类型与默认值。
-5. [隐私政策](privacy-policy.md) / [SECURITY](../SECURITY.md)：数据收集、保留期限与安全报告流程。
+1. [部署与运维](deployment.md)：一键安装与生命周期、Windows 安装与服务、手动/容器部署、运行/升级/备份恢复；配置见[配置参考](reference/config.md)，排障与事故见[排障与事故处理](operations/troubleshooting.md)。
+2. [配置参考](reference/config.md)：全量配置项/默认值/示例、`compatibility`/`welcome`/`runtime`/`idle` 等分组与加载规则。
+3. [CLI 手册](cli.md)：`pmpd`/`pmp` 用法、管理控制台命令、`pmp-admin` 备份恢复、基准测试与自动更新。
+4. [功能总览](features.md)：PMP 相对官方 phira-mp 的新增行为（房间/游玩、认证、插件、持久化、OpenUDS、自动更新等）。
+5. [配置 Schema](operations/config-schema.json)：`server_config.yml` 的机器可读字段、类型与默认值。
+6. [隐私政策](privacy-policy.md) / [SECURITY](../SECURITY.md)：数据收集、保留期限与安全报告流程。
 
 ### 插件作者
 
@@ -32,12 +33,11 @@
 
 1. [CONTRIBUTING](../CONTRIBUTING.md)：反馈、PR 流程、本地门禁与发布说明。
 2. [AGENTS.md](../AGENTS.md)：仓库结构、入口与状态 owner、构建/测试命令、关键不变量。
-3. [架构](development/architecture.md)：系统边界、代码地图、Actor/持久化/插件与关键不变量。
+3. [架构](development/architecture.md)：系统边界、代码地图、Actor/持久化/插件与关键不变量；持久化模型见[持久化与数据一致性](development/persistence.md)，数据表见[数据存储总览](development/data-model.md)。
 4. [测试指南](development/testing.md)：20 个集成测试 target、PostgreSQL/内嵌 PG 测试、CI job 与单跑方式。
 5. [文档贡献指南](development/docs-contributing.md)：文档归属、自动校验、写作/格式、按改动类型的检查清单、迁移与术语约定（改文档前先读）。
 6. 对外 API 参考页：[HTTP / SSE / WebSocket](reference/http-api.md)、[插件 API](reference/plugin-api.md)、[OpenUDS](reference/openuds.md)。
 7. [错误码与 CLI 参考（英文）](development/error-codes.en.md) 与 [CHANGELOG](../CHANGELOG.md)。
-6. [错误码与 CLI 参考（英文）](development/error-codes.en.md) 与 [CHANGELOG](../CHANGELOG.md)。
 
 ### 安全与审计
 
@@ -62,8 +62,11 @@
 
 | 文件 | 内容 | 何时看 |
 |---|---|---|
-| [features.md](features.md) | PMP 相对官方 phira-mp 的功能/行为总览、数据存储总览 | 想知道“PMP 多了什么” |
-| [deployment.md](deployment.md) | 安装/升级/回滚/备份恢复/配置/健康检查/排障/事故处理 | 部署、改配置、排障 |
+| [features.md](features.md) | PMP 相对官方 phira-mp 的功能/行为总览（协议/数据模型见对应参考页） | 想知道“PMP 多了什么” |
+| [deployment.md](deployment.md) | 安装/升级/回滚/备份恢复/内嵌 PG/自动更新/运行行为 | 部署、升级、备份 |
+| [reference/config.md](reference/config.md) | 全量配置参考：最小/完整示例、配置项表、compatibility/welcome/runtime/idle 等 | 改配置、查默认值/范围 |
+| [reference/protocol.md](reference/protocol.md) | wire 协议命令/消息/状态枚举 | 看协议语义 |
+| [operations/troubleshooting.md](operations/troubleshooting.md) | 容量参考、排障指南、事故处理 | 出问题、扩容 |
 | [api.md](api.md) | 总览（HTTP/插件 API/能力表/OpenUDS 入口） | 写插件、做外部集成；查总览 |
 | [reference/http-api.md](reference/http-api.md) | HTTP/SSE/WS、健康探针与可观测端点、插件 SSE 与动态路由、插件状态查询补充 | 集成 HTTP/SSE/WS |
 | [reference/plugin-api.md](reference/plugin-api.md) | 插件 WIT 逐接口参考（方法、参数、返回值与所需 Capability） | 写插件、查 WIT 方法与能力 |
@@ -73,6 +76,8 @@
 | [versioning.md](versioning.md) | 六轴版本、发布与兼容/弃用记录 | 升级、判断兼容性 |
 | [privacy-policy.md](privacy-policy.md) | 数据收集、存储、保留、共享与安全 | 部署合规、数据问题 |
 | [development/architecture.md](development/architecture.md) | 系统边界、代码地图、核心组件、不变量 | 读懂实现、准备改代码 |
+| [development/persistence.md](development/persistence.md) | 持久化模型：事务权威、写入顺序/确认语义、Touch/Judge 批写、HighFrequency 内部语义 | 改持久化/排障深入 |
+| [development/data-model.md](development/data-model.md) | 房间/用户内存数据、22 张 PostgreSQL 表、保留与隐私边界 | 看数据模型/表清单 |
 | [development/testing.md](development/testing.md) | 测试目标、PG/内嵌 PG 测试、CI job | 加测试、复现 CI |
 | [development/docs-contributing.md](development/docs-contributing.md) | 文档归属/自动校验/写作/迁移/术语约定 | 改文档前 |
 | [development/error-codes.en.md](development/error-codes.en.md) | 退出码、CLI 参考与错误消息格式（英文） | 自动化/外部工具 |
@@ -83,7 +88,7 @@
 
 > 以下为摘要；完整规范（按改动类型的检查清单、迁移/拆分步骤、术语速查）见[文档贡献指南](development/docs-contributing.md)。
 
-- **一事实一归属**：配置字段与默认值以 [`docs/operations/config-schema.json`](operations/config-schema.json) 和 `phira-mp-plus-server/src/server/config.rs` 为准，运维说明集中写 [`docs/deployment.md`](deployment.md)；WIT 接口/函数以 `wit/phira-plugin.wit` 为准，能力以 `phira-mp-plus-server/src/capabilities/mod.rs` 为单一源；CLI 命令以 `phira-mp-plus-server/src/cli/commands/specs/` 为准并集中写 [`docs/cli.md`](cli.md)；测试入口集中写 [`docs/development/testing.md`](development/testing.md)。其它文档只保留摘要并链接到归属页，避免多处手写漂移。
+- **一事实一归属**：配置字段与默认值以 [`docs/operations/config-schema.json`](operations/config-schema.json) 和 `phira-mp-plus-server/src/server/config.rs` 为准，参考说明集中写 [`docs/reference/config.md`](reference/config.md)（部署/运维步骤写 [`docs/deployment.md`](deployment.md)）；WIT 接口/函数以 `wit/phira-plugin.wit` 为准，能力以 `phira-mp-plus-server/src/capabilities/mod.rs` 为单一源；CLI 命令以 `phira-mp-plus-server/src/cli/commands/specs/` 为准并集中写 [`docs/cli.md`](cli.md)；测试入口集中写 [`docs/development/testing.md`](development/testing.md)。其它文档只保留摘要并链接到归属页，避免多处手写漂移。
 - **自动校验**（改文档后至少运行第一项；涉及文档契约时以 CI `check` job 为准）：
   - `python3 scripts/check-docs.py`：Markdown 相对链接、`docs/`/`src/`/`scripts/` 路径、`cargo test --test` target、`install.sh` 选项、`pmpd [OPTIONS]` 块、WIT 接口/宿主函数计数、能力表三处一致性、`cli.md` 命令标题、README 性能块与禁用词。
   - `phira-mp-plus-server/tests/docs_contracts.rs`：README、`docs/`、`server_config.yml`、`config-schema.json` 的契约断言（含负对照）；由 CI `check` job 的 `cargo test --locked --workspace --all-features` 执行。

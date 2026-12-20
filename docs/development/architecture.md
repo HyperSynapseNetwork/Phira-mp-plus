@@ -92,6 +92,8 @@ Client → Session Actor → Room Actor Mailbox → Room State
 
 ### 数据持久化
 
+> 写入顺序/确认语义与 HighFrequency 内部细节见 [persistence.md](persistence.md)；数据表与内存数据边界见 [data-model.md](data-model.md)；配置键见 [reference/config.md](../reference/config.md)。
+
 ```
 Event → PersistenceWorker（有界 FIFO 队列）
           ├─ 权威事件（用户/轮次/房间快照）→ PostgreSQL 单事务提交 → 提交成功后 ACK 调用方

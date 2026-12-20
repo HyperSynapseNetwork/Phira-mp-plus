@@ -5,38 +5,9 @@
 
 ---
 
-## 一、协议命令（`phira-mp-common/src/command.rs`）
+## 一、协议命令
 
-### 1.1 ClientCommand（客户端 → 服务器）
-- **Ping**：心跳，服务器回 `Pong`
-- **Authenticate { token: Varchar<32> }**：Phira 认证 token 登录（`/me` 校验 + PostgreSQL 持久化 + 认证屏障）
-- **Chat { message: Varchar<200> }**：房间聊天，200 字符上限
-- **Touches { frames }**：高频触控帧（fire-and-forget，不回复），坐标 f16 压缩
-- **Judges { judges }**：判定事件流（Perfect/Good/Bad/Miss/HoldPerfect/HoldGood）
-- **CreateRoom { id: RoomId }**：建房（20 字符，字母数字 + `-` `_`）
-- **JoinRoom { id, monitor }**：加入房间；`monitor=true` 需专属 monitor 认证
-- **LeaveRoom / LockRoom / CycleRoom**：离开 / 锁定 / 循环（后两者仅房主）
-- **SelectChart { id }**：选谱（仅房主，需 SelectChart 状态）
-- **RequestStart**：房主请求开赛（进入 WaitForReady）
-- **Ready / CancelReady**：准备 / 取消准备
-- **Played { id }**：提交游玩成绩（服务器按 record id 从 Phira API 拉取真实成绩并校验 player）
-- **Abort**：对局弃权
-- **ConsoleAuthenticate**：控制台客户端认证（权限受限）
-- **RoomMonitorAuthenticate { key }**：房间 monitor 认证（派生密钥）
-- **QueryRoomInfo**：查询全服房间列表（monitor/console 专用）
-- **GameMonitorAuthenticate**：游戏 monitor 认证（负 user id 标识，可旁观看）
-
-### 1.2 ServerCommand（服务器 → 客户端）
-- `Pong`、`Authenticate`、`Chat`、`Touches`、`Judges`、`Message`、`ChangeState`、`ChangeHost`
-- `CreateRoom/JoinRoom/OnJoinRoom/LeaveRoom/LockRoom/CycleRoom/SelectChart/RequestStart/Ready/CancelReady/Played/Abort`
-- `RoomResponse`（房间 monitor 快照）、`RoomEvent`、`UserVisit`（通知 monitor 新用户上线）
-
-### 1.3 Message（房间广播语义事件）
-- `Chat`、`CreateRoom`、`JoinRoom`、`LeaveRoom`、`NewHost`、`SelectChart`、`GameStart`、`Ready`、`CancelReady`、`CancelGame`、`StartPlaying`、`Played`、`GameEnd`、`Abort`、`LockRoom`、`CycleRoom`
-
-### 1.4 RoomState / RoomEvent
-- `RoomState`：SelectingChart / WaitingForReady / Playing
-- `RoomEvent`：CreateRoom / UpdateRoom / JoinRoom / LeaveRoom / **PlayerScore / StartRound**（对应 SSE 事件名）
+`phira-mp-common` 的 ClientCommand / ServerCommand / Message / RoomState / RoomEvent 枚举与语义见 [reference/protocol.md](reference/protocol.md)（源码：`phira-mp/phira-mp-common/src/command.rs`）。
 
 ---
 
@@ -135,7 +106,7 @@
   - `phira-user-mgmt`：`kick-user`、`ban-user`、`unban-user`、`get-ban-list`、`is-banned`
   - `phira-messaging`：`send-to-user`、`send-to-room`、`send-to-all`
   - `phira-persistence`：`query-events`、`query-room-snapshots`、`query-touches`、`query-judges`、`get-playtime`、`top-playtime`
-  - `phira-admin`、`phira-config`、`phira-crypto`（对称节点 MAC，见 `docs/api.md`）、`phira-timer`、`phira-tcp`（连接/监听/收发）、`phira-room-state`、`phira-handler`、`phira-runtime`
+  - `phira-admin`、`phira-config`、`phira-crypto`（对称节点 MAC，见[插件 API 参考](reference/plugin-api.md)）、`phira-timer`、`phira-tcp`（连接/监听/收发）、`phira-room-state`、`phira-handler`、`phira-runtime`
 - **通用 `api-call`（Rust 绑定 `api_call`）/ `ServerStateQuery`**：约 60+ 方法名（http.register_route、sse.register_stream、rooms.history、rooms.chat_history 等）
 - **能力清单**：（16 个可声明能力）单一源为 `phira-mp-plus-server/src/capabilities/mod.rs`；能力声明解析顺序：wasm 内嵌 `pmp-manifest` custom section → 同级 manifest v2（`<stem>.manifest.json`）内联 `capabilities` → 旧 `.capabilities.json` sidecar → 默认授予；未知能力拒绝加载
 - **插件更新与审批**：`plugin update --file <wasm> --sha256 <hex>` 本地安装并校验；新增敏感能力进入待审批（旧版继续服务），`plugin approve` / `plugin reject`；保留最近 3 个备份版本，`plugin rollback` / `plugin versions`；能力审批与回滚命令已登记进命令注册表
@@ -146,16 +117,10 @@
 
 ## 八、持久化（`persistence/`）
 
-- **PostgreSQL 22 张表**：playtime、mp_users、mp_room_snapshots、mp_events、mp_user_room_history、mp_rounds、mp_round_player_data（合并触控/判定，UUID 主键 + 嵌套批）、mp_round_results、mp_runtime_telemetry_*、mp_runtime_persistence_meta、mp_runtime_retention_policies、mp_runtime_benchmark_reports、mp_settings、user_ip_history、mp_user_visits、mp_server_instances、mp_user_bans、mp_ip_bans、mp_room_bans、mp_room_whitelist、_pmp_schema_version
-- **PostgreSQL 事务权威**：权威事件（`UserAuthenticated`、`UserOffline`、`UserDisconnect`、`RoundCompleted`、`RoomSnapshot`）在单个 PostgreSQL 事务内提交成功后才 ACK 调用方；失败返回错误并使就绪探针降级，不写本地文件。非权威事件（`ServerEvent`、`UserRoomHistory`、`BenchmarkReport`）best-effort 写入，队列满或写入失败时丢弃并计入 `dropped`
-- **内嵌 PostgreSQL 子进程（可选）**：`embedded_postgres.enabled: true` 时由 `pmpd` 使用系统 `initdb`/`pg_ctl`/`createdb` 管理仅监听 `127.0.0.1` 的本地集群（Unix 数据目录 `0700`、trust + `sslmode=disable`、非 root 运行、首次自动 initdb/createdb、停机 `pg_ctl stop -m fast`）；与外部 `database_url`/`PM_DATABASE_URL` 互斥，二进制缺失/权限不足/启动失败均 fail-closed。不新增 Rust 依赖
-- **持久化 worker**：有界 FIFO 队列（2048，`persistence_queue_capacity`）；权威事件 3 次内联重试（100/300ms 退避），非权威事件单次尝试；`Flush`/`Shutdown` 作为同队列控制消息，按序等待先前事件处理完成；无本地 WAL/DLQ
-- **Touch/Judge 高频批写**：`HighFrequencyWriter` 以 256 条/500ms 批量写入 `mp_round_player_data` 与 `mp_runtime_telemetry_*`（重要用户数据，保留且不停写）；停机 flush 并核对 accepted/committed/dropped/pending
-- **遗留 WAL/DLQ**：不再写入或重放。启动恢复检测到未清空的旧 `data/persistence-worker.wal.jsonl` / `data/persistence-dead-letter.jsonl`、遗留 replay 文件或非 clean marker 时 fail-closed 拒绝启动，除非显式传入 `--ignore-legacy-wal`（文件保留、不重放）
-- **轮次持久化**：RoundStore 事务；RoundCompleted 原子事务（幂等）
-- **保留策略**：`table_retention`（每表 `days`/`max_rows`）
-- **启动恢复（fail-closed）**：Schema 校验 → 遗留 WAL/DLQ 工件检查 → 未完成轮次 abort → 持久房间恢复 → playtime 清理
-- **后台任务**：playtime 刷新 60s、login 对账 1h、保留清理 1h、实例心跳 30s、认证缓存持久化 60s
+- **PostgreSQL 事务权威**：权威事件（认证/离线/断连/轮次结算/房间快照）在单个 PostgreSQL 事务提交成功后才 ACK 调用方；失败返回错误并使就绪探针降级；非权威审计/统计事件 best-effort，队列满/失败时丢弃并计数。无本地 WAL/DLQ（遗留工件 fail-closed，除非 `--ignore-legacy-wal`）。
+- **Touch/Judge 用户数据**：`HighFrequencyWriter` 批量写入 `mp_round_player_data` 与 `mp_runtime_telemetry_*`（保留、不停写；停机 flush 并核对 accepted/committed/dropped/pending）。
+- **保留与恢复**：`table_retention` 按表白名单清理；启动恢复依次做 Schema 校验、遗留工件检查、未完成轮次 abort、持久房间恢复、playtime 清理。
+- 写入顺序/确认语义、内嵌 PostgreSQL、启动恢复步骤与 22 张表清单见[持久化与数据一致性](development/persistence.md)与[数据存储总览](development/data-model.md)；内嵌 PG 与升级步骤见[部署与运维](deployment.md)。
 
 ---
 
@@ -169,21 +134,9 @@
 
 ---
 
-## 十、配置项（`server/config.rs`）
+## 十、配置项
 
-- **profile**：`development`（默认）/ `staging` / `production`；`production` 额外校验：禁止 `http_bind_address=0.0.0.0` 且要求有限 `max_rooms`（见 `docs/deployment.md` 配置表；`server_config.yml` 模板含注释示例）
-- **网络**：port(12346)、http_port(12347)、trusted_forwarded_http_port、proxy_allow_cidr、连接限流
-- **容量**：max_rooms（默认不限制）、max_users_per_room（默认不限制）、max_sessions(4096)、max_pending_auth(256)、play_history_cache_size(100，每房内存保留最近游玩轮次上限)
-- **游玩**：ready_countdown_secs(60)、playing_timeout_offset_secs(60)、room_creation_enabled、chat_enabled
-- **Phira 上游**：phira_api_endpoint、HTTP 重试/退避/熔断
-- **WASM**：wasm_runtime（见插件节）
-- **数据库**：`database_url`（外部 PostgreSQL，必填）或 `embedded_postgres`（内嵌 PG 子进程；`enabled/data_dir/port/user/database/binaries_dir?/timeout_secs`，与 `database_url` 互斥）
-- **运行时**：persistence_queue_capacity、persistent_rooms_required
-- **保留**：`table_retention`（每表策略：`{max_rows?, days?, time_col?}`，仅限内置 PMP 表白名单；max_rows 超限清 80%、days 超期删；按时间/主键游标分批清理）。默认（DEC-08）事件流与运行遥测保留 30 天，核心数据永久保留；显式配置按表覆盖
-- **断线**：heartbeat_timeout(30s)、auth_timeout(15s)、dangle_grace(10s)、playing_reconnect_grace(15s)
-- **官方客户端兼容**：`compatibility`（最低响应延迟、命令/认证 deadline、认证屏障、ProtocolHack 补偿延迟；见 `docs/deployment.md`「官方客户端兼容」）
-- **其他**：monitors、admin_phira_ids、plugins_dir、`cli_enabled`（已弃用，仅保留旧配置兼容）、openuds、graceful_shutdown_timeout、log_retention_days、welcome、idle（会话超时组，历史命名）
-- **覆盖顺序**：YAML < 环境变量（`PM_DATABASE_URL`/`PM_DATABASE_URL_FILE`）< CLI 参数
+全部字段、默认值、示例与分组说明见[配置参考](reference/config.md)（机器可读定义：[operations/config-schema.json](operations/config-schema.json)；模板：根 `server_config.yml`）。覆盖顺序：YAML < 环境变量（`PM_DATABASE_URL`/`PM_DATABASE_URL_FILE`）< CLI 参数。
 
 ---
 
@@ -219,95 +172,13 @@
 
 ## 十四、自动更新
 
-- **自动更新**（默认关闭）：`update auto on|off` 开关；启动时与按 `check_interval_secs` 间隔检查 GitHub Release，发现新版本且无在线玩家满 `min_idle_minutes` 后，以 `.part` + HTTP Range 断点续传、有限重试下载，严格匹配 Release `SHA256SUMS` 校验后才原子替换可执行文件（替换后不会自行拉起新进程）
-- **命令**：`update check`（检查新版）/ `update apply`（立即更新，检查在线与空闲）/ `update force`（跳过检查强制更新）/ `update schedule`（预约更新）/ `update cancel`（取消预约）/ `update auto [on|off]`（开关）
-- **预约更新**：`update schedule` 与自动更新统一走 `pending_update` 预约流程（幂等，不重复预约），后台执行器在下线满 `min_idle_minutes` 后执行；重启成功后一次性提示「更新完成：已更新到 vX」
-- **替换后退出，不自行重启**：替换二进制后置 `restart_requested`，统一优雅停机管线 drain 会话与持久化写入后以退出码 10 退出。进程**不再 spawn 新进程**：自管进程必须由操作者或自管 supervisor（自行处理非零退出并拉起）重启；否则服务会停在退出 10。
-- **部署形态限制（fail-closed）**：容器（`/.dockerenv` 或 `container` 变量）、systemd 托管（`INVOCATION_ID`/`JOURNAL_STREAM`）以及可执行文件或其目录只读时，`update apply`/`update force`/预约执行器直接返回“不支持自替换”，不改动二进制。默认 `install.sh` 系统安装即 systemd 形态，请通过镜像重建或包管理器升级；重新启动的新进程绑定端口有 3 秒重试窗口
-- **产物**：Linux 统一发布静态 musl（`linux-musl` / `linux-arm64-musl`，原生 arm runner 构建，无 glibc 依赖，兼容任意 Linux 版本），不再发布 glibc 构建
-- **谱面时长**：解析与对局超时计算见「二、房间 / 游玩语义」的选谱与对局超时条目（不重复展开）
-- **低兼容终端提示**：首次选 y 写 `data/low-compat-ack` 持久化，之后不再提示；自动更新重启进程自动跳过
+自动更新默认关闭；`update check/apply/force/schedule/cancel/auto` 命令与 systemd/容器限制见[CLI 手册](cli.md)与[部署与运维](deployment.md)的「自动更新（`auto_update`）」一节。替换后进程以退出码 10 退出、不自行拉起；容器/systemd/只读目录 fail-closed 拒绝自替换。
 
 ---
 
-## 十五、数据存储总览（房间 / 用户 / 持久化）
+## 十五、数据存储总览
 
-### 房间数据（内存状态，非持久化）
-
-房间是 **Actor 模型**：权威状态在 `RoomActorState`（每房间独占），外部只读走快照缓存。
-
-| 数据 | 说明 |
-|---|---|
-| `id` / `uuid` | 房间名（玩家可见）/ 唯一标识 |
-| `creator_id` | 建房者（房主回退标识） |
-| `lifecycle` | `SelectChart` / `WaitForReady{started, admin_started}` / `Playing{results, aborted}` |
-| `control` | host_id、locked、cycle、hidden、persistent_empty、system_host、phira_api_endpoint、max_users、generation |
-| `members` | users（玩家）+ monitors（观战），弱引用 |
-| `chart` / `chart_name` | 当前谱面 ID 与名称 |
-| `round` | `round_id`（当前轮标识；`round_uuid` 为兼容/DB 别名） |
-| 计时 | `ready_countdown_started_at`、`playing_timeout_deadline`、`chart_duration`（秒）、`playing_started_at` |
-| `progress_subscribers` | 进度通知订阅者（user_id → 上次通知时间） |
-| `live` / `degraded` | 活跃标志 / 降级（Join 补偿失败阻塞） |
-| `play_history` | 历史游玩记录（**不持久化**，房间解散即清除） |
-| `room_event_seq` | 权威状态事件序号（快照 cutover 用） |
-
-### 用户数据（内存 + 持久化）
-
-| 数据 | 内存/持久化 | 说明 |
-|---|---|---|
-| `id`（Phira ID）| 内存 | 唯一标识 |
-| `name` | 内存 + 持久化（`mp_users`、事件）| 用户名 |
-| `language` | 内存 + 持久化 | 语言（l10n） |
-| `auth_token` | **仅内存** | Phira token，不下盘；认证缓存只存其 SHA256 hash |
-| `binding`（session generation）| 内存 | 会话代际（重连/代际失效判定） |
-| `room` | 内存 | 当前所在房间（弱引用） |
-| `monitor` | 内存 | 观战者标志 |
-| `dangle_mark` / `admin_cli_pending` / `join_pending_game` | 内存 | 断开宽限 / CLI 续行 / 进行中加入确认 |
-| 游玩时长 | 持久化（`playtime`）| 房间内时间（进房计时、离开/断开累加） |
-| 在线/访问记录 | 持久化（`mp_users`、`mp_user_visits`）| |
-| 房间历史 | 持久化（`mp_user_room_history`）| |
-| IP 历史 | 持久化（`user_ip_history`，明文）| 供 `ban_ip` / 审核 |
-| 轮次结果 | 持久化（`mp_round_results`）| 按轮次 |
-| 认证缓存 | 持久化（`data/extensions.json` auth_cache）| token SHA256 → {user_id, name, language, cached_at}，LRU 上限 |
-
-### 持久化数据（非配置类）
-
-**`data/` 文件：**
-
-| 文件 | 内容 | 说明 |
-|---|---|---|
-| `data/extensions.json` | 扩展数据存储 | user_data、room_data（含黑/白名单）、auth_cache |
-| `data/update/` | 更新下载的二进制 + `updated-version` 标记 | 更新完成后清理 |
-| `data/plugins/` | WASM 插件文件 | 运行时加载 |
-| `data/admin-phira-ids.json` | 管理员 Phira ID | 运维管理（配置类） |
-| `welcome`（server_config.yml） | 欢迎语每语言配置 | 运维配置 |
-| `data/low-compat-ack` | 低兼容终端确认 | 一次性确认标记 |
-
-**PostgreSQL 表：**
-
-| 表 | 内容 |
-|---|---|
-| `mp_users` | 用户记录（认证、在线/离线） |
-| `playtime` | 游玩时长（total_secs，房间内时间） |
-| `mp_user_visits` | 用户访问记录 |
-| `mp_user_room_history` | 用户房间历史 |
-| `user_ip_history` | 用户 IP 历史（明文） |
-| `mp_rounds` | 轮次记录 |
-| `mp_round_results` | 轮次玩家结果 |
-| `mp_round_player_data` | 轮次玩家数据：聚合 touches/judges + 嵌套原始批（touch_batches/judge_batches），data_uuid 主键 |
-| `mp_room_snapshots` | 持久房间快照 |
-| `mp_events` | 领域事件日志（`room.join` / `round.open` / `round.close` / `round.completed` / `room.snapshot` / `chat.message` 等，带全局序列，PPB 事件溯源数据源） |
-| `mp_server_instances` | 服务器实例跟踪（心跳） |
-| `mp_settings` | 设置 |
-| `mp_user_bans` | 用户封禁权威表 |
-| `mp_ip_bans` | IP 封禁权威表 |
-| `mp_room_bans` | 房间黑名单权威表 |
-| `mp_room_whitelist` | 房间白名单权威表 |
-| `mp_runtime_telemetry_batches` | **高频运行时遥测批量**：Touch/Judge 遥测项由 HighFrequencyWriter 批量（256 条/500ms）COPY 入库（pipeline=`runtime.telemetry_batcher`），可观测性/审计用；**不影响** `mp_round_player_data` 的回放数据 |
-| `mp_runtime_telemetry_items` | 同上遥测的逐条明细 |
-| `mp_runtime_benchmark_reports` | benchmark 报告 |
-| `mp_runtime_retention_policies` | 保留策略元数据 |
-| `mp_runtime_persistence_meta` | 持久化运行元数据 |
+房间/用户内存数据、22 张 PostgreSQL 表与保留/隐私边界见[数据存储总览](development/data-model.md)。
 
 ---
 
