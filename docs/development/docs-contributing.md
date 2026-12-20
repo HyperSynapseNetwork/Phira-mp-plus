@@ -9,7 +9,7 @@
 | 项目门面与最短上手 | [README](../../README.md) | 只保留“是什么 + 最短安装/启动路径 + 文档入口 + 性能参考”；细节下沉到 `docs/` |
 | 功能与行为总览 | [features.md](../features.md) | PMP 相对官方 phira-mp 的新增能力、数据存储总览 |
 | 部署、配置、运维 | [deployment.md](../deployment.md)（+ [config-schema.json](../operations/config-schema.json)） | 安装/升级/备份/恢复/配置项/健康检查/排障；配置字段的机器可读定义在 schema |
-| 对外接口 | [api.md](../api.md) | HTTP/SSE/WS、插件 WIT API、Capability 映射表、OpenUDS |
+| 对外接口 | [api.md](../api.md)（总览与能力表）+ [reference/http-api.md](../reference/http-api.md)、[reference/plugin-api.md](../reference/plugin-api.md)、[reference/openuds.md](../reference/openuds.md) | API 总览（HTTP/插件 API/能力表/OpenUDS 入口）；HTTP/SSE/WS、插件 WIT 逐接口参考与 OpenUDS 细节在 `reference/` 三页；能力表仍在 `api.md` |
 | 插件开发 | [plugin-dev.md](../plugin-dev.md) | 插件作者教程、能力声明、manifest v2、示例 |
 | CLI / 客户端 | [cli.md](../cli.md) | `pmpd`/`pmp` 选项、管理控制台命令、benchmark、update |
 | 版本与兼容 | [versioning.md](../versioning.md) | 六轴版本、兼容/弃用记录 |
@@ -21,7 +21,7 @@
 **一事实一归属**：
 
 - 配置字段、默认值、范围：以 `phira-mp-plus-server/src/server/config.rs` 与 [`docs/operations/config-schema.json`](../operations/config-schema.json) 为准；运维说明集中写 `deployment.md`，其它文档只写摘要并链接。
-- WIT 接口/函数/记录：以 `wit/phira-plugin.wit` 为准；能力以 `phira-mp-plus-server/src/capabilities/mod.rs` 为单一源；`api.md`、`plugin-dev.md`、`features.md` 的计数/清单必须与其一致（见 §3）。
+- WIT 接口/函数/记录：以 `wit/phira-plugin.wit` 为准；能力以 `phira-mp-plus-server/src/capabilities/mod.rs` 为单一源；`api.md`（接口概览与能力表）、`plugin-dev.md`、`features.md` 的计数/清单与 `reference/plugin-api.md` 的逐接口参考必须与其一致（见 §3）；能力表仍在 `api.md`。
 - CLI 命令/参数：以 `phira-mp-plus-server/src/cli/commands/specs/` 为准；`cli.md` 是唯一命令参考，`error-codes.en.md` 只保留退出码/错误格式并链接过去。
 - 测试 target：以 `phira-mp-plus-server/tests/*.rs` 为准；`testing.md` 是唯一维护点，`AGENTS.md` 只保留指针与最常用命令。
 - README 性能参考块：由 `scripts/update-readme-benchmark.py` 从 benchmark 结果生成，不要手改。
@@ -66,7 +66,8 @@ Rust 侧契约由 CI `check` job 的 `cargo test --locked --workspace --all-feat
 |---|---|
 | 配置键 / 默认值 / 范围 | `server/config.rs`（类型/默认/校验）、`docs/operations/config-schema.json`、`server_config.yml`、`docs/deployment.md` 配置表/示例、`docs/features.md` 配置摘要（若涉及）、`server/config.rs` 单测、`docs_contracts` 相关断言 |
 | CLI 命令 / 选项 | `src/cli/commands/specs/*.rs`（注册/usage/audience）、实现、`docs/cli.md`（`### \`usage\`` 标题须与注册表匹配）、`tests/command_surface_contracts.rs`（数量上限/帮助文本）、必要时的 `error-codes.en.md`（仅退出码/格式） |
-| WIT / 插件能力 | `wit/phira-plugin.wit`、`src/capabilities/mod.rs`、`docs/api.md`（接口概览/能力表/WIT 参考）、`docs/plugin-dev.md`（能力允许值/默认授予/WIT 概览）、`docs/features.md`（能力计数/插件概览）、`tests/wit_abi_contracts.rs`；涉及兼容性时更新 `versioning.json`/`docs/versioning.md`/`CHANGELOG.md` |
+| 对外接口（HTTP/SSE/WS、OpenUDS） | 总览与能力表：`docs/api.md`（hub）；HTTP/SSE/WS 细节：`docs/reference/http-api.md`；插件 WIT 逐接口：`docs/reference/plugin-api.md`；OpenUDS：`docs/reference/openuds.md`；入口索引：`docs/README.md`；涉及契约时确认 `scripts/check-docs.py` 与 `tests/docs_contracts.rs` 仍通过 |
+| WIT / 插件能力 | `wit/phira-plugin.wit`、`src/capabilities/mod.rs`、`docs/api.md`（接口概览/能力表；能力表仍在 api.md）、`docs/reference/plugin-api.md`（WIT 逐接口参考）、`docs/plugin-dev.md`（能力允许值/默认授予/WIT 概览）、`docs/features.md`（能力计数/插件概览）、`tests/wit_abi_contracts.rs`；涉及兼容性时更新 `versioning.json`/`docs/versioning.md`/`CHANGELOG.md` |
 | 测试 target | `phira-mp-plus-server/tests/<target>.rs`、`docs/development/testing.md`（目标表与模块→测试映射）、`AGENTS.md` 的测试指针、必要时 `.github/workflows/build.yml` |
 | 安装器选项 / 默认配置 | `install.sh`/`install.ps1`、`docs/deployment.md`（安装段与配置示例）、`README.md` 最短安装、`sh install.sh --self-test` / `install.ps1 -SelfTest`、`deploy-config` job |
 | 版本 / 兼容 / 弃用 | `versioning.json`、`docs/versioning.md`、`CHANGELOG.md`、`scripts/check-versioning.py --check`；弃用项写清“旧名/替代/弃用版本/计划移除版本” |
