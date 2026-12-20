@@ -997,14 +997,13 @@ impl PlusConfig {
                     .to_string(),
             );
         }
-        match (
+        if let (true, Some(reason)) = (
             self.auto_update.enabled,
             crate::auto_update::self_replace_blocked_reason(),
         ) {
-            (true, Some(reason)) => warnings.push(format!(
+            warnings.push(format!(
                 "auto_update.enabled is true but self-update is unsupported here ({reason}); update attempts will be refused"
-            )),
-            _ => {}
+            ));
         }
         for (table, retention) in &self.table_retention {
             match retention.time_col.as_deref() {
