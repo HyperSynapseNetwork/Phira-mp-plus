@@ -705,7 +705,9 @@ fn complete_command(input: &str, commands: &[String]) -> Option<String> {
     if prefix.is_empty() {
         return None;
     }
-    let mut matches = commands.iter().filter(|command| command.starts_with(prefix));
+    let mut matches = commands
+        .iter()
+        .filter(|command| command.starts_with(prefix));
     let first = matches.next()?;
     if first.as_str() == prefix || matches.next().is_some() {
         return None;
@@ -1217,12 +1219,17 @@ mod tests {
             }
         });
 
-        let mut client = OpenUdsClient::connect(&endpoint, None).await.expect("connect");
+        let mut client = OpenUdsClient::connect(&endpoint, None)
+            .await
+            .expect("connect");
         let mut state = TuiState::new(true, true, false);
         let error = load_snapshot(&mut client, &mut state)
             .await
             .expect_err("commands RPC failure must fail attach");
-        assert!(error.to_string().contains("commands unavailable"), "unexpected error: {error}");
+        assert!(
+            error.to_string().contains("commands unavailable"),
+            "unexpected error: {error}"
+        );
         assert!(state.commands.is_empty());
         drop(client);
         server.abort();

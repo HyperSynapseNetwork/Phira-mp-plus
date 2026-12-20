@@ -83,12 +83,19 @@ pub fn render_capability_text(catalog: &Value) -> String {
         }
         let name = entry.get("name").and_then(Value::as_str).unwrap_or("");
         out.push_str(name);
-        if entry.get("sensitive").and_then(Value::as_bool).unwrap_or(false) {
+        if entry
+            .get("sensitive")
+            .and_then(Value::as_bool)
+            .unwrap_or(false)
+        {
             out.push_str(" [sensitive]");
         }
         out.push('\n');
         out.push_str("  ");
-        let description = entry.get("description").and_then(Value::as_str).unwrap_or("");
+        let description = entry
+            .get("description")
+            .and_then(Value::as_str)
+            .unwrap_or("");
         out.push_str(description);
         out.push('\n');
         out.push_str("  wit: ");
@@ -118,7 +125,10 @@ mod tests {
     #[test]
     fn capability_text_rendering_matches_the_canonical_catalog() {
         let catalog = crate::capabilities::catalog_json();
-        assert_eq!(render_capability_text(&catalog), crate::capabilities::catalog_text());
+        assert_eq!(
+            render_capability_text(&catalog),
+            crate::capabilities::catalog_text()
+        );
     }
 
     #[test]

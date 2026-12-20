@@ -180,7 +180,11 @@ fn commands_catalog_matches_the_runtime_registry() {
         .filter_map(|command| command["name"].as_str())
         .collect();
     assert_eq!(names, expected);
-    assert!(names.len() >= 50, "unexpected command count: {}", names.len());
+    assert!(
+        names.len() >= 50,
+        "unexpected command count: {}",
+        names.len()
+    );
     for command in commands {
         assert!(command["group"].is_string());
         assert!(command["description"].is_string());
