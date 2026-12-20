@@ -69,6 +69,39 @@ fn init_config_stdout_is_a_valid_template() {
         !template.contains("cli_enabled: true\n"),
         "deprecated cli_enabled must not be active in a fresh template"
     );
+    assert!(
+        template.contains("#   humanize: true"),
+        "template must document the default-on humanize switch"
+    );
+    assert!(
+        template.contains("#   random_messages:"),
+        "template must document random_messages"
+    );
+}
+
+#[test]
+fn check_config_reports_welcome_humanize_override() {
+    let dir = temp_dir("humanize");
+    write_config(
+        &dir,
+        "server_config.yml",
+        "port: 12346\nhttp_port: 12347\ndatabase_url: \"postgres://user:pass@db.example:5432/pmp\"\nwelcome:\n  humanize: false\n",
+    );
+    let output = run_pmpd(&dir, &["--check-config", "--config", "server_config.yml"]);
+    let stdout = text(&output.stdout);
+    assert!(
+        output.status.success(),
+        "config should validate, stdout: {stdout}\nstderr: {}",
+        text(&output.stderr)
+    );
+    assert!(
+        stdout.contains("welcome.humanize = false  [yaml]"),
+        "humanize override must appear in the effective summary: {stdout}"
+    );
+    assert!(
+        !stdout.contains("supersecret"),
+        "database password must stay redacted: {stdout}"
+    );
 }
 
 #[test]

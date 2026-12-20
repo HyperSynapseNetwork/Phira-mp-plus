@@ -269,12 +269,21 @@ table_retention:
 
 # 欢迎语（单文件配置）。缺省 = 内置国际化默认（随版本更新，按用户语言渲染）。
 # messages 为 lang → 模板列表；可用占位符如 [user_name]、[player-count]、[active_rooms]。
+# 人文化（humanize，默认 true）：未配置 messages 时，内置默认欢迎语自动加
+# [greeting]（按本地时段）与末尾 [random]（随机一句）；自定义 messages 不自动加句，
+# 但可显式使用 [greeting]/[random]；humanize=false 恢复旧输出（按字面保留新占位符）。
+# random_messages 可自定义 [random] 候选；缺省使用内置三语（zh-CN/en-US/zh-TW）。
+# 占位符清单见 `welcome-config`。
 # welcome:
 #   messages:
 #     zh-CN: ["欢迎 [user_name] 来到本服！当前在线 [player-count] 人。", "活跃房间：[active_rooms]"]
 #     en-US: ["Welcome [user_name]! [player-count] online.", "Active rooms: [active_rooms]"]
 #   show_time: true
 #   time_format: "%Y-%m-%d %H:%M"
+#   humanize: true
+#   random_messages:
+#     zh-CN: ["今天也要开心地打歌哦～"]
+#     en-US: ["Have a lovely chart today~"]
 
 # 游戏内管理员 Phira ID。管理员在创建房间弹窗输入 _<CLI命令> 时不会创建房间，
 # 而是执行服务端 CLI 命令，并把输出通过聊天消息发回该客户端。

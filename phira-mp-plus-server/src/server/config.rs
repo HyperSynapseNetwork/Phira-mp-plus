@@ -310,6 +310,17 @@ pub struct WelcomeConfig {
     pub show_time: bool,
     /// 时间格式（strftime）。
     pub time_format: String,
+    /// 人文化开关（默认开）：未配置 `messages` 时，内置默认欢迎语自动前置
+    /// `[greeting]`（按本地时段）并在末尾追加 `[random]`（每次连接随机一条）；
+    /// 自定义 `messages` 不受自动装饰影响，但可在模板里显式使用 `[greeting]`
+    /// 与 `[random]`。`false` 完全恢复旧输出：不自动加句，`[greeting]`/
+    /// `[random]` 按普通字面文本处理（`[server_name]`/`[time]` 修复保留）。
+    #[serde(default = "default_true")]
+    pub humanize: bool,
+    /// lang → 随机欢迎句候选列表；仅在 `humanize=true` 且模板（或内置默认）
+    /// 使用 `[random]` 时生效。未命中/为空时回落内置三语随机句。
+    #[serde(default)]
+    pub random_messages: std::collections::HashMap<String, Vec<String>>,
 }
 
 impl Default for WelcomeConfig {
@@ -318,6 +329,8 @@ impl Default for WelcomeConfig {
             messages: std::collections::HashMap::new(),
             show_time: true,
             time_format: "%Y-%m-%d %H:%M".to_string(),
+            humanize: true,
+            random_messages: std::collections::HashMap::new(),
         }
     }
 }
@@ -1363,6 +1376,40 @@ mod tests {
         .expect("unknown/stale fields must be ignored, not rejected");
         // 未知字段被忽略；已知字段（chat_enabled）走默认值 true。
         assert!(config.chat_enabled);
+    }
+
+    #[test]
+    fn welcome_humanize_and_random_messages_defaults() {
+        let defaults = PlusConfig::default();
+        assert!(defaults.welcome.humanize, "humanize defaults to on");
+        assert!(defaults.welcome.random_messages.is_empty());
+
+        let partial: PlusConfig = serde_yaml::from_str(
+            "welcome:
+  messages:
+    zh-CN: [\"hi\"]
+",
+        )
+        .expect("partial welcome section");
+        assert!(partial.welcome.humanize);
+        assert!(partial.welcome.show_time);
+        assert_eq!(partial.welcome.messages["zh-CN"], vec!["hi"]);
+        assert!(partial.welcome.random_messages.is_empty());
+
+        let off: PlusConfig = serde_yaml::from_str("welcome:\n  humanize: false\n").unwrap();
+        assert!(!off.welcome.humanize);
+
+        let custom: PlusConfig = serde_yaml::from_str(
+            "welcome:
+  random_messages:
+    zh-CN: [\"a\", \"b\"]
+    en-US: [\"x\"]
+",
+        )
+        .expect("random_messages section");
+        assert!(custom.welcome.humanize);
+        assert_eq!(custom.welcome.random_messages["zh-CN"], vec!["a", "b"]);
+        assert_eq!(custom.welcome.random_messages["en-US"], vec!["x"]);
     }
 
     #[test]
