@@ -49,7 +49,7 @@
 - **加入后**：广播 OnJoinRoom + JoinRoom → JoinRoom(Ok)（完整快照+live）→ 回放聊天历史 → ChangeHost 补偿
 - **离开**：房主离开随机转移；广播 LeaveRoom
 - **锁定/循环**：仅房主，全员广播
-- **选谱**：仅房主；从 Phira API 拉谱面元数据（谱面名/谱师/曲师/难度/评分/更新日期，失败回退 `#id`）；HTTP Range 下载 zip 内音频文件，lofty 探针解析谱面时长（MP3/FLAC/WAV；OGG 暂不解析，直接返回失败避免 CDN 错位误导）——**谱面时时可能更新，不长期缓存**：每次选谱解析、写入房间级 `chart_duration`，结算后释放，下轮重新解析；该时长用于**对局超时**计算（见下），未解析到时回退 10000s（≈2.8h，避免误导）；**选谱后广播谱面信息**（`谱师:... 曲师:... 难度:AT Lv.15 评分:0.918 谱面更新:...`）
+- **选谱**：仅房主；从 Phira API 拉谱面元数据（谱面名/谱师/曲师/难度/评分/更新日期，失败回退 `#id`）；HTTP Range 下载 zip 内音频文件，lofty 探针解析谱面时长（MP3/FLAC/WAV；OGG 暂不解析，直接返回失败避免 CDN 错位误导）——**谱面随时可能更新，不长期缓存**：每次选谱解析、写入 `RoomActorState` 的 `chart_duration`（房间级运行状态，非持久化配置），结算后释放，下轮重新解析；该时长用于**对局超时**计算（见下），未解析到时回退 10000s（≈2.8h，避免误导）；**选谱后广播谱面信息**（`谱师:... 曲师:... 难度:AT Lv.15 评分:0.918 谱面更新:...`）
 - **开赛**：`RequestStart`（房主）、管理员强开、`CancelStart`；全员 Ready / 强开 → Playing
 - **准备倒计时**（默认 60s）：超时自动开赛，未 Ready 标记 aborted
 - **对局超时**（默认 `playing_timeout_offset_secs`=60）：基础 deadline = **谱面时长 + offset**（时长来自选谱缓存，未命中回退 10000s，避免提前强制放弃）；开赛后首个完成者将 deadline **顺延一个 offset**（给其余玩家追赶）；无论是否有人完成，到达 deadline 即 `force_end_playing`：**所有未完成且未 abort 的玩家标记 aborted → 结算**——即无人完成时到点全体 aborted 结算；该 deadline 由正常开赛（`set_playing_deadline`）与倒计时强开（`force_start_playing`）两条路径各自计算一次（双冗余）
@@ -127,16 +127,16 @@
 ## 七、插件 / WASM
 
 - **PluginEvent（11 种）**：UserConnect/UserDisconnect/RoomCreate/RoomJoin/RoomLeave/RoomModify/GameStart/GameEnd/PlayerTouches/PlayerJudges/RoundComplete（可靠投递有界队列）
-- **WIT 世界 `phira-plugin-v3`**：导出 init/get-info/cleanup/on-event/on-api
+- **WIT 世界 `phira-plugin-v3`**：导出 `init`/`get-info`/`cleanup`/`on-event`/`on-api`（WIT 标识符统一 kebab-case）
 - **宿主 API（按能力门控）**：
-  - `phira-host`：log、generate_uuid、api_call、send_chat、http_request（SSRF 防护）
-  - `phira-query`：get_user/get_room/list_rooms/在线用户等
-  - `phira-room-mgmt`：建空房/踢人/转移房主/锁/隐藏/关房
-  - `phira-user-mgmt`：踢用户/封禁/解封
-  - `phira-messaging`：send-to-user/room/all
-  - `phira-persistence`：query-events/snapshots/touches/judges/playtime
-  - `phira-admin`、`phira-config`、`phira-crypto`、`phira-timer`、`phira-tcp`（连接/监听/收发）、`phira-room-state`、`phira-handler`、`phira-runtime`
-- **通用 api_call / ServerStateQuery**：约 60+ 方法名（http.register_route、sse.register_stream、rooms.history、rooms.chat_history 等）
+  - `phira-host`：`log`、`generate-uuid`、`current-time-ms`、`api-call`、`send-chat`、`http-request`（SSRF 防护）
+  - `phira-query`：`get-user`、`get-user-extra`、`set-user-extra`、`get-room`、`get-room-extra`、`list-rooms`、`list-online-users`、`is-user-online`
+  - `phira-room-mgmt`：`create-empty-room`、`kick-from-room`、`transfer-host`、`set-host`、`set-room-lock`、`set-room-hidden`、`set-room-tournament`、`set-room-live`、`close-room`、`set-room-phira-api-endpoint`
+  - `phira-user-mgmt`：`kick-user`、`ban-user`、`unban-user`、`get-ban-list`、`is-banned`
+  - `phira-messaging`：`send-to-user`、`send-to-room`、`send-to-all`
+  - `phira-persistence`：`query-events`、`query-room-snapshots`、`query-touches`、`query-judges`、`get-playtime`、`top-playtime`
+  - `phira-admin`、`phira-config`、`phira-crypto`（对称节点 MAC，见 `docs/api.md`）、`phira-timer`、`phira-tcp`（连接/监听/收发）、`phira-room-state`、`phira-handler`、`phira-runtime`
+- **通用 `api-call`（Rust 绑定 `api_call`）/ `ServerStateQuery`**：约 60+ 方法名（http.register_route、sse.register_stream、rooms.history、rooms.chat_history 等）
 - **能力清单**：（16 个可声明能力）单一源为 `phira-mp-plus-server/src/capabilities/mod.rs`；能力声明解析顺序：wasm 内嵌 `pmp-manifest` custom section → 同级 manifest v2（`<stem>.manifest.json`）内联 `capabilities` → 旧 `.capabilities.json` sidecar → 默认授予；未知能力拒绝加载
 - **插件更新与审批**：`plugin update --file <wasm> --sha256 <hex>` 本地安装并校验；新增敏感能力进入待审批（旧版继续服务），`plugin approve` / `plugin reject`；保留最近 3 个备份版本，`plugin rollback` / `plugin versions`；能力审批与回滚命令已登记进命令注册表
 - **WasmRuntimeConfig**：内存 64MB、fuel、栈 2MB、HTTP 超时、并发 8、队列 2048、调用超时 2s、init 超时 10s
@@ -171,7 +171,7 @@
 
 ## 十、配置项（`server/config.rs`）
 
-- **profile**：Development/Staging/Production（Production 更严校验）
+- **profile**：`development`（默认）/ `staging` / `production`；`production` 额外校验：禁止 `http_bind_address=0.0.0.0` 且要求有限 `max_rooms`（见 `docs/deployment.md` 配置表；`server_config.yml` 模板含注释示例）
 - **网络**：port(12346)、http_port(12347)、trusted_forwarded_http_port、proxy_allow_cidr、连接限流
 - **容量**：max_rooms（默认不限制）、max_users_per_room（默认不限制）、max_sessions(4096)、max_pending_auth(256)、play_history_cache_size(100，每房内存保留最近游玩轮次上限)
 - **游玩**：ready_countdown_secs(60)、playing_timeout_offset_secs(60)、room_creation_enabled、chat_enabled
@@ -181,8 +181,9 @@
 - **运行时**：persistence_queue_capacity、persistent_rooms_required
 - **保留**：`table_retention`（每表策略：`{max_rows?, days?, time_col?}`，仅限内置 PMP 表白名单；max_rows 超限清 80%、days 超期删；按时间/主键游标分批清理）。默认（DEC-08）事件流与运行遥测保留 30 天，核心数据永久保留；显式配置按表覆盖
 - **断线**：heartbeat_timeout(30s)、auth_timeout(15s)、dangle_grace(10s)、playing_reconnect_grace(15s)
-- **其他**：monitors、admin_phira_ids、plugins_dir、cli_enabled、openuds、graceful_shutdown_timeout
-- **覆盖顺序**：YAML < 环境变量（PM_DATABASE_URL）< CLI 参数
+- **官方客户端兼容**：`compatibility`（最低响应延迟、命令/认证 deadline、认证屏障、ProtocolHack 补偿延迟；见 `docs/deployment.md`「官方客户端兼容」）
+- **其他**：monitors、admin_phira_ids、plugins_dir、`cli_enabled`（已弃用，仅保留旧配置兼容）、openuds、graceful_shutdown_timeout、log_retention_days、welcome、idle（会话超时组，历史命名）
+- **覆盖顺序**：YAML < 环境变量（`PM_DATABASE_URL`/`PM_DATABASE_URL_FILE`）< CLI 参数
 
 ---
 
@@ -224,7 +225,7 @@
 - **替换后退出，不自行重启**：替换二进制后置 `restart_requested`，统一优雅停机管线 drain 会话与持久化写入后以退出码 10 退出。进程**不再 spawn 新进程**：自管进程必须由操作者或自管 supervisor（自行处理非零退出并拉起）重启；否则服务会停在退出 10。
 - **部署形态限制（fail-closed）**：容器（`/.dockerenv` 或 `container` 变量）、systemd 托管（`INVOCATION_ID`/`JOURNAL_STREAM`）以及可执行文件或其目录只读时，`update apply`/`update force`/预约执行器直接返回“不支持自替换”，不改动二进制。默认 `install.sh` 系统安装即 systemd 形态，请通过镜像重建或包管理器升级；重新启动的新进程绑定端口有 3 秒重试窗口
 - **产物**：Linux 统一发布静态 musl（`linux-musl` / `linux-arm64-musl`，原生 arm runner 构建，无 glibc 依赖，兼容任意 Linux 版本），不再发布 glibc 构建
-- **谱面时长**：选谱时用 HTTP Range 只下 zip 内的音频文件，lofty 探针解析 MP3/FLAC/WAV 真实时长（OGG/Opus 跳过，避免 CDN 错位），用于对局超时计算
+- **谱面时长**：解析与对局超时计算见「二、房间 / 游玩语义」的选谱与对局超时条目（不重复展开）
 - **低兼容终端提示**：首次选 y 写 `data/low-compat-ack` 持久化，之后不再提示；自动更新重启进程自动跳过
 
 ---
@@ -243,7 +244,7 @@
 | `control` | host_id、locked、cycle、hidden、persistent_empty、system_host、phira_api_endpoint、max_users、generation |
 | `members` | users（玩家）+ monitors（观战），弱引用 |
 | `chart` / `chart_name` | 当前谱面 ID 与名称 |
-| `round` | round_id / round_uuid（当前轮） |
+| `round` | `round_id`（当前轮标识；`round_uuid` 为兼容/DB 别名） |
 | 计时 | `ready_countdown_started_at`、`playing_timeout_deadline`、`chart_duration`（秒）、`playing_started_at` |
 | `progress_subscribers` | 进度通知订阅者（user_id → 上次通知时间） |
 | `live` / `degraded` | 活跃标志 / 降级（Join 补偿失败阻塞） |
@@ -295,7 +296,7 @@
 | `mp_round_results` | 轮次玩家结果 |
 | `mp_round_player_data` | 轮次玩家数据：聚合 touches/judges + 嵌套原始批（touch_batches/judge_batches），data_uuid 主键 |
 | `mp_room_snapshots` | 持久房间快照 |
-| `mp_events` | 领域事件日志（room.join / round.completed / chat.message 等，带全局序列，PPB 事件溯源数据源） |
+| `mp_events` | 领域事件日志（`room.join` / `round.open` / `round.close` / `round.completed` / `room.snapshot` / `chat.message` 等，带全局序列，PPB 事件溯源数据源） |
 | `mp_server_instances` | 服务器实例跟踪（心跳） |
 | `mp_settings` | 设置 |
 | `mp_user_bans` | 用户封禁权威表 |

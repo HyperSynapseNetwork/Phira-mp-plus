@@ -41,16 +41,18 @@ WebSocket 实时事件流。与 SSE 相同的事件内容，通过二进制 WebS
 
 WASM 插件可在运行时通过 `http.register_route` 动态注册路由。路径缺少前导 `/` 时自动补全；可选的 `method` 字段把路由限定为单个 HTTP 方法（如 `"GET"`、`"POST"`），省略时匹配所有方法。同一路径可按方法注册多个处理器，方法限定路由优先于未限定路由；重复注册同一 `(路径, 方法)` 会替换旧处理器。插件重载后无需重启 HTTP 服务。插件被卸载时，其注册的所有 HTTP 路由会一并注销，之后的请求返回 404。插件注册的路由通过 `/{*path}` 通配符派发。
 
-### 健康探针
+### 健康探针与可观测端点
 
-- **`GET /health/live`**：存活探针
-- **`GET /health/ready`**：就绪探针（supervisor degraded → 503）
+- **`GET /health/live`**：存活探针；不访问 PostgreSQL 或持久化 worker，进程存活即返回 200。
+- **`GET /health/ready`**：就绪探针；以下任一条件不满足返回 503：supervisor degraded、正在优雅停机、持久化 worker 降级或已关闭、PostgreSQL 探针失败（探针结果缓存 1s）。就绪返回 `{"status":"ready"}`，否则返回 `{"status":"not ready","issues":[...]}`。
+- **`GET /api/version`**：六轴版本信息（JSON，对应 `versioning.json`），无需鉴权。
+- **`GET /metrics`**：Prometheus 文本格式（`pmp_users_online`、`pmp_rooms_active`、`pmp_sessions_active`、`pmp_shutting_down`）；**仅当 `http_bind_address` 为 loopback（`127.0.0.1` / `::1` / `localhost`）时可用**，绑定对外地址（如 `0.0.0.0`）时返回 404，避免内部指标被意外公开。
 
 ---
 
 ## 插件状态查询补充
 
-`api_call` 提供以下认证统计方法（需要 `state.read`）：
+通过 `api-call`（Rust 绑定名 `api_call`）可调用以下认证统计方法（需要 `state.read`）：
 
 | 方法 | 返回 |
 |---|---|
@@ -738,11 +740,13 @@ Poll for config changes since a version counter.
 ---
 ### phira-crypto
 
-Non-realtime timer for plugin-internal scheduling. Cryptographic operations (host-side key management).
+Cryptographic operations (host-side node key management for plugin-to-plugin/node authentication).
+
+> **注意**：`sign`/`verify` 是**对称节点 MAC**（HMAC-SHA256，`NodeKey`），**不是非对称公钥签名**。节点密钥由 `HSN_SECRET_KEY` 派生，永不离开宿主进程；`get-node-public-key` 返回的是 MAC 密钥的 SHA-256 指纹（用于标识“哪个节点签的”），持有指纹不能伪造或验证标签。需要验签的调用方必须持有同一对称密钥（见 `src/crypto.rs` 的模块注释）。
 
 #### `sign`
 
-The private key never leaves the host process.
+Produce the node's HMAC-SHA256 tag for the payload. The node MAC key never leaves the host process.
 
 **参数**:
 - `payload`: `list<u8>`
@@ -753,7 +757,7 @@ The private key never leaves the host process.
 
 #### `verify`
 
-Verify a signature against a public key.
+Verify an HMAC-SHA256 tag against a **symmetric key** (not a fingerprint). Only a holder of the same MAC key can verify; use `verify_node_mac` semantics for tags produced by this node.
 
 **参数**:
 - `pubkey`: `list<u8>`
@@ -777,7 +781,7 @@ SHA-256 hash of arbitrary data.
 
 #### `get-node-public-key`
 
-Get the server's node public key (for peer verification).
+Get the server's node key fingerprint (SHA-256 fingerprint of the node MAC key; used to identify which node produced a tag, not as a verification key).
 
 **参数**:
 （无）
@@ -1220,7 +1224,7 @@ Windows 客户端（`pmp`）与服务端（`pmpd`）使用同一解析规则。�
 
 ### 命令（外部工具 → PMP）
 
-以下为常用命令；完整集合以 `src/openuds/dispatch.rs` 为准。只读命令（`capabilities`、`commands`、`room.list`、`server.status` 等）经 `core_service` 只读注册表（`READONLY_METHODS`）分发；修改状态的命令直接走分发器。
+以下按功能列出当前 OpenUDS 方法；只读命令（`capabilities`、`commands`、`room.list`、`server.status` 等）经 `core_service` 只读注册表（`core_service/openuds.rs` 的 `READONLY_METHODS`）分发，修改状态的命令直接走 `openuds/dispatch.rs`；完整/最新集合以源码为准。
 
 #### 房间管理
 
@@ -1239,6 +1243,19 @@ Windows 客户端（`pmp`）与服务端（`pmpd`）使用同一解析规则。�
 | `room.set_chart` | `{room_id, chart_id, chart_name?}` | 程序化选谱（chart_name 缺省时从 Phira API 拉取） |
 | `room.kick` | `{room_id, user_id, reason?}` | 踢人 |
 | `room.force_move` | `{room_id, user_id, monitor?}` | 强制移入 |
+| `room.set_hidden` | `{room_id, hidden}` | 隐藏/公开房间（隐藏只影响公开展示，不等于权限隔离） |
+| `room.set_persistent` | `{room_id, persistent}` | 持久空房间开关（最后一名玩家离开后保留房间） |
+| `room.set_degraded` | `{room_id, degraded}` | 设置/清除房间持久化降级标志 |
+| `room.set_api_endpoint` | `{room_id, endpoint?}` | 设置房间级 Phira API 端点；`endpoint` 缺省/空清除覆盖 |
+| `room.ban` | `{room_id, user_id, reason?}` | 房间黑名单封禁（立即把用户移出房间） |
+| `room.unban` | `{room_id, user_id}` | 房间黑名单解封 |
+| `room.banlist` | `{room_id}` | 房间黑名单列表 |
+| `room.whitelist` | `{room_id}` | 房间白名单列表 |
+| `room.whitelist_add` | `{room_id, user_id}` | 房间白名单添加用户 |
+| `room.whitelist_remove` | `{room_id, user_id}` | 房间白名单移除用户 |
+| `room.rounds` | `{room_id}` | 房间轮次列表（`round_id`/`chart_id`/`chart_name`） |
+| `room.round` | `{room_id, round_id}` | 按轮次 UUID 查单轮详情（含结算结果列表） |
+| `room.uuid` | `{room_id}` | 房间 UUID（`room_id` 为房间名） |
 | `room.info` | `{room_id}` | 房间详情 |
 | `room.list` | `{filters?}` | 房间列表；每项含 `room_id/uuid/host_id/chart_id/chart_name/state/max_users/player_count` 及控制状态 |
 | `room.history` | `{room_id}` | 房间游玩历史（rounds + 完整记录，上限 `play_history_cache_size`） |
@@ -1339,9 +1356,36 @@ Windows 客户端（`pmp`）与服务端（`pmpd`）使用同一解析规则。�
     "type": "response",
     "id": "req-uuid",
     "ok": false,
-    "error": { "code": "ROOM_NOT_FOUND", "message": "..." }
+    "error": { "code": "COMMAND_ERROR", "message": "..." }
 }
 ```
+
+当前 `error.code` 取值（`UPPER_SNAKE_ASCII`；未来细化只做加法）：
+
+| 错误码 | 含义 |
+|---|---|
+| `UNKNOWN_COMMAND` | 未知/未注册的方法名 |
+| `COMMAND_ERROR` | 命令执行失败（参数缺失/非法、目标不存在、内部错误等） |
+| `MISSING_COMMAND` | 请求帧缺少 `command` 字段 |
+| `UNKNOWN_TYPE` | 未知帧类型 |
+| `RESPONSE_TOO_LARGE` | 响应超过单帧上限（16 MiB） |
+
+### 跨层命名对照（OpenUDS ↔ state-query / `api-call` ↔ WIT）
+
+同名/近名动作在不同层可能使用不同方法名（均保留兼容）；外部工具请按所在层调用，**不要跨层套用**：
+
+| 动作 | OpenUDS | state-query / `api-call` | WIT 宿主函数 |
+|---|---|---|---|
+| 房间列表 | `room.list` | `rooms.list` | — |
+| 房间游玩历史 | `room.history` | `rooms.history` | — |
+| 房间聊天历史 | `room.chat_history` | `rooms.chat_history` | — |
+| 触控/判定持久化查询 | `persist.touches` / `persist.judges` | `player.touches` / `player.judges` | `query-touches` / `query-judges` |
+| 事件查询 | — | `persist.events` | `query-events` |
+| 游玩时长排行 | — | `playtime.leaderboard` / `persist.top_playtime` | `top-playtime` |
+| 管理员列表 | `admin.id_list` | `admin.list` | `list-admin-ids` |
+| 封禁列表 | `player.banlist` | `ban.list` | `get-ban-list` |
+
+说明：state-query 与 `api-call` 方法名由 `core_service/state_query.rs` / `server/query.rs` 定义，WIT host 与 `api-call` 共用其实现；完整列表以源码为准。OpenUDS 的 `room.*` 与 state-query 的 `rooms.*` 是两套独立入口（参数/返回字段以各自实现为准）。
 
 ### 事件（PMP → 外部工具）
 
@@ -1361,6 +1405,8 @@ Windows 客户端（`pmp`）与服务端（`pmpd`）使用同一解析规则。�
 
 `subscribe_stream` 的高频数据不是事件帧，而是 `{"type":"stream","stream":"touches"|"judges"|"logs",...}`；touches/judges 帧另带 `sequence`、`room`、`round`、`timestamp`。
 
+> 事件名与内部 EventBus 名不完全相同（如 OpenUDS `round.started` 对应内部 `game.started`、`user.online` 对应 `user.connected`）；外部工具请以本节与 `src/openuds/events.rs` 为准。
+
 ### 订阅模型
 
 外部工具 可以精确控制想收的事件类型，避免不必要的数据传输：
@@ -1372,7 +1418,7 @@ Windows 客户端（`pmp`）与服务端（`pmpd`）使用同一解析规则。�
 { "type": "subscribed", "active": ["room.*", "round.*"] }
 ```
 
-通配符: `room.*` = 全部房间事件, `round.scored` = 仅单类型
+通配符：`room.*` = 全部房间事件；`round.started` / `round.completed` 等 = 仅该单类型事件。
 
 ### 实现
 
