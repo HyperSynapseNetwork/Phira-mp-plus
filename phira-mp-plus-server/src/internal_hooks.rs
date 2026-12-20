@@ -274,18 +274,11 @@ fn format_welcome_time(format: &str) -> String {
     use chrono::format::{Item, StrftimeItems};
     use std::fmt::Write as _;
     const FALLBACK_FORMAT: &str = "%Y-%m-%d %H:%M";
-    let items: Vec<Item<'_>> = StrftimeItems::new(format).collect();
-    if items.iter().any(|item| matches!(item, Item::Error)) {
+    if StrftimeItems::new(format).any(|item| matches!(item, Item::Error)) {
         return chrono::Local::now().format(FALLBACK_FORMAT).to_string();
     }
     let mut out = String::new();
-    if write!(
-        out,
-        "{}",
-        chrono::Local::now().format_with_items(items.iter())
-    )
-    .is_err()
-    {
+    if write!(out, "{}", chrono::Local::now().format(format)).is_err() {
         return chrono::Local::now().format(FALLBACK_FORMAT).to_string();
     }
     out
