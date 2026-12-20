@@ -932,13 +932,15 @@ mod tests {
     #[test]
     fn random_candidates_and_seed_selection() {
         let builtin = vec!["a".to_string(), "b".to_string(), "c".to_string()];
+        let custom = ["custom".to_string()];
         assert_eq!(
-            random_candidates(Some(&["custom".to_string()]), builtin.clone()),
+            random_candidates(Some(&custom), builtin.clone()),
             vec!["custom".to_string()]
         );
         assert_eq!(random_candidates(None, builtin.clone()), builtin);
+        let empty: &[String] = &[];
         assert_eq!(
-            random_candidates(Some(&[]), vec!["fallback".to_string()]),
+            random_candidates(Some(empty), vec!["fallback".to_string()]),
             vec!["fallback".to_string()]
         );
         let candidates = vec!["a".to_string(), "b".to_string(), "c".to_string()];
