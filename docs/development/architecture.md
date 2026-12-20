@@ -3,13 +3,47 @@
 ## 系统边界
 
 ```
-PMP (游戏运行时) → PostgreSQL
-                                       ↑
-                                   WASM 插件
+TCP 客户端 ──► pmpd（游戏协议 / 房间 Actor / HTTP·SSE·WS / 插件宿主 / OpenUDS）
+                  │                                   │
+                  ▼                                   ▼
+          PostgreSQL（唯一持久化权威）      pmp 客户端 / 外部工具（经 OpenUDS）
 ```
 
+- **pmpd**（Phira-mp+ 服务端守护进程）：TCP 游戏协议、房间状态机、WASM 插件执行、PostgreSQL 持久化、HTTP/SSE/WS 与 OpenUDS 本地控制面。
+- **pmp**（独立客户端）：TUI/行式 CLI，只经 OpenUDS 连接 `pmpd`，不进入 daemon 进程。
+- **PostgreSQL**：唯一持久化权威（外部实例或由 `pmpd` 管理的 `embedded_postgres` 子进程）；崩溃一致性由数据库事务保证。
 
-- **PMP** (Phira-mp+): TCP 游戏协议、房间状态机、WASM 插件执行、事件持久化
+## 仓库结构与构建产物
+
+| 路径 | 作用 / 产物 |
+|---|---|
+| `phira-mp-plus-server/` | 主服务 crate；产物 `pmpd`（服务端守护进程）、`pmp`（客户端 TUI/CLI）、`pmp-admin`（备份/恢复）；默认 features 为 `postgres` + `wit-bindgen`（`plugin-system` 由 `wit-bindgen` 启用） |
+| `phira-mp-plus-server-api/` | 服务端与插件共享的 API 类型（如 `PluginEvent`） |
+| `phira-plugin-sdk/` | 插件侧 `wit_bindgen!` 宏与导出辅助 |
+| `phira-mp/phira-mp-common/`、`phira-mp/phira-mp-macros/` | wire 协议、`BinaryData` 编解码、`PROTOCOL_VERSION`、`Stream`；`#[derive(BinaryData)]` proc macro |
+| `wit/phira-plugin.wit` | 插件 ABI：package `phira:plugin@0.3.0`、world `phira-plugin-v3`、16 接口 / 72 宿主函数 |
+| `server_config.yml`、`install.sh`、`install.ps1`、`deploy/`、`docker-compose.yml`、`Dockerfile` | 默认配置模板、Linux/Windows 安装器、systemd unit 与容器部署 |
+| `scripts/` | 文档/版本校验（`check-docs.py`、`check-versioning.py`、`sync-workspace-version.py`）、`docgen.sh`、benchmark 更新脚本 |
+| `docs/`、`AGENTS.md`、`tests/` | 文档、代码导航、集成/契约测试（`tests/test-plugin/` 为 WASM fixture crate） |
+
+版本轴（`versioning.json`、`docs/versioning.md`）：`server`、`plugin_sdk`、`server_api`、`wit_abi`、`wire_protocol`、`db_schema` 六轴各自独立；`docs/development/` 下的开发文档面向贡献者，用户/运维文档见 `docs/README.md`。
+
+## 技术栈
+
+| 技术 | 用途 |
+|---|---|
+| Rust（2021 edition） | 主开发语言；workspace 见 `Cargo.toml` |
+| Tokio | 异步运行时 |
+| Axum + tower-http | HTTP/SSE/WebSocket 与插件路由 |
+| PostgreSQL + SQLx | 持久化（迁移由 `sqlx::migrate!` 执行） |
+| wasmtime（component model） | WASM 插件运行时（`plugin-system`/`wit-bindgen` feature） |
+| ratatui + crossterm | `pmp` 客户端 TUI |
+| Clap | `pmpd`/`pmp`/`pmp-admin` 参数解析 |
+| fluent | 本地化（en-US / zh-CN / zh-TW，三语键集一致） |
+| tracing + tracing-appender | 结构化日志与滚动 |
+| reqwest | 出站 HTTP（Phira API、插件 HTTP 请求） |
+| serde / serde_json / serde_yaml | 配置与 JSON 编解码 |
+| tikv-jemallocator（Linux） | 替代默认分配器（`MALLOC_CONF` 可覆盖） |
 
 ## 代码地图
 
@@ -77,6 +111,14 @@ PMP → wasmtime (component model)
 ```
 
 插件通过 WIT ABI v3 定义 host API，每插件独立 capability 声明。
+
+## 典型调用链
+
+- **认证**：TCP `Authenticate` → `session.rs`/`session_auth.rs`（Phira `/me` 校验与 token 缓存）→ 认证响应 flush → 进入 Active；`UserAuthenticated` 在 Active 之后异步提交 PostgreSQL（失败记录并降级，下一次认证补齐），不阻塞握手。
+- **房间命令**：`session_room.rs` → `RoomCommandGateway` / per-room mailbox → `room_actor/handler.rs` 修改 `RoomActorState` → 刷新快照 → 广播；权威房间状态只经 mailbox 变更。
+- **只读查询**：`pmp` 客户端、HTTP、WIT host 或 CLI → `core_service`（`state_query`/`openuds` 只读注册表）或 `server/query.rs` 同步查询引擎 → 快照/数据库只读视图。
+- **持久化**：`PersistenceWorker` 有界 FIFO → `persistence/pipeline.rs` → `DbManager`：权威事件（认证/离线/断连/轮次结算/房间快照）提交成功后才 ACK，非权威事件 best-effort 并计数；Touch/Judge 经 `HighFrequencyWriter` 批量写入 `mp_round_player_data` 与 `mp_runtime_telemetry_*`；轮次开闭经 `RoundStore` → `persistence/rounds.rs`。
+- **启动/停机**：`main.rs` 按需先启动内嵌 PostgreSQL → 初始化日志与配置 → `PlusServer::new` → 启动受监督任务；收到 SIGTERM/Ctrl+C 后在 `graceful_shutdown_timeout_secs` 共享 deadline 内依次处理会话、插件、扩展持久化、高频写入与 `PersistenceWorker`，最后停止内嵌 PostgreSQL。
 
 ## 关键不变量
 
