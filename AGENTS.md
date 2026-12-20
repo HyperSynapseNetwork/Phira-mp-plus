@@ -12,15 +12,17 @@ Phira 多人游戏服务端，Rust workspace；见 `README.md`、`Cargo.toml`。
 |---|---|
 | `phira-mp-plus-server/` | 主服务 crate；`[features]` 含 `postgres`、`plugin-system`、`wit-bindgen` |
 | `src/main.rs`、`src/bin/pmp.rs`、`src/bin/pmp-admin.rs` | 服务端入口（`pmpd`）；`pmp` 客户端（TUI/CLI，经 OpenUDS）入口；`pmp-admin` backup/restore 入口 |
-| `src/server/` | `state.rs`（`PlusServerState`/`ServerHandles`）、`config.rs`、`accept.rs`、`init.rs`、`rooms.rs`、`query.rs`、`events.rs`、`snapshot.rs`、`recovery.rs` |
+| `src/server/` | `state.rs`（`PlusServerState`/`ServerHandles`）、`config.rs`、`accept.rs`、`init.rs`、`rooms.rs`、`query.rs`、`events.rs`、`snapshot.rs`、`recovery.rs`、`disconnect.rs`、`reload.rs`、`proxy_protocol.rs` |
 | `src/session*.rs` | 会话、认证、生命周期、命令分发、权限、房间命令（`session.rs` 等） |
 | `src/room.rs`、`src/room_actor/` | `Room` 广播总线；per-room mailbox、`RoomCommandGateway`、`RoomActorState`、`test_harness.rs` |
-| `src/persistence/` | `worker.rs`、`pipeline.rs`、`legacy.rs`、`high_frequency/`、`queries.rs`、`events.rs`、`rounds.rs`、`users.rs` |
+| `src/persistence/` | `worker.rs`、`pipeline.rs`、`legacy.rs`、`high_frequency/`、`queries.rs`、`events.rs`、`rounds.rs`、`users.rs`（另有 `admin/benchmark/diagnostics/message/schema/stats/telemetry` 等，完整列表见目录） |
 | `src/db.rs`、`migrations/` | PostgreSQL 连接/迁移；迁移文件按时间戳命名 |
 | `src/plugin*.rs`、`src/plugin_manifest/`、`src/plugin_http/`、`src/plugin_tcp/`、`src/openuds/` | 插件注册与 manifest v2（内嵌 `pmp-manifest` custom section、更新/审批/回滚/快照）、HTTP/SSE/WS 与 TCP 扩展、本地控制面（Unix UDS / Windows Named Pipe；只读 `capabilities`/`commands` 目录 RPC） |
 | `src/windows_service.rs`、`src/ui_client/`、`src/capabilities/`、`src/core_service/` | Windows 服务托管；OpenUDS 客户端库与 TUI；插件能力单一源（`capabilities/mod.rs`）；只读查询统一入口 |
 | `src/wasm_host.rs`、`src/wit_host/`、`src/plugin_abi/` | wasmtime 组件加载、WIT host、ABI 版本判断 |
 | `src/cli/`、`src/benchmark/` | 管理控制台命令（经 `pmp exec` / TUI 输入）与 benchmark |
+| `src/official_client_compat/` | 官方客户端兼容层：响应时序/延迟预算、ProtocolHack 补偿消息、`ProtocolTrace` 观测（配置段 `compatibility`） |
+| `src/backup.rs` | `pmp-admin` 的备份/恢复实现（`src/bin/pmp-admin.rs` 以 `#[path]` 单独编译，不进入 `pmpd` 运行时） |
 | `tests/`、`tests/test-plugin/` | 集成/契约测试；WASM fixture crate |
 | `phira-mp/phira-mp-common/`、`phira-mp/phira-mp-macros/` | wire 协议、`BinaryData` 编解码、`PROTOCOL_VERSION`、`Stream`；`#[derive(BinaryData)]` proc macro |
 | `phira-mp-plus-server-api/` | 服务端与插件共享的 `PluginEvent`、API 类型 |
@@ -43,15 +45,20 @@ Crate 依赖：`phira-mp-common` → `phira-mp-macros`；`pmpd` → common、mac
 
 ## 文档索引
 
-`docs/development/architecture.md`、`docs/development/testing.md`、`docs/deployment.md`、`docs/api.md`、`docs/plugin-dev.md`、`docs/versioning.md`、`docs/cli.md`。
+- 入口与地图：`README.md`（文档表）；文档组织/校验/写作约定：`docs/development/docs-contributing.md`。
+- 开发：`docs/development/architecture.md`、`docs/development/testing.md`、`docs/development/error-codes.en.md`。
+- 使用/运维：`docs/deployment.md`、`docs/cli.md`、`docs/features.md`、`docs/api.md`、`docs/plugin-dev.md`。
+- 版本/合规：`docs/versioning.md`、`docs/privacy-policy.md`、`docs/operations/config-schema.json`。
 
 ## 构建与测试命令
 
-`.github/workflows/build.yml` 的 `check` job：
+完整步骤以 `.github/workflows/build.yml` 的 `check` job 为准；核心命令：
 
 ```bash
 python3 scripts/sync-workspace-version.py --check
 python3 scripts/check-versioning.py --check
+python3 scripts/check-docs.py
+python3 scripts/update-readme-benchmark.py --self-test
 rustup target add wasm32-unknown-unknown
 make -C phira-mp-plus-server/tests/test-plugin
 sh install.sh --self-test
@@ -61,6 +68,8 @@ cargo check --locked --workspace --all-targets
 cargo test --locked --workspace --all-features
 cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
 ```
+
+CI `check` job 另执行 `cargo check --locked --workspace --release` 与 headless benchmark smoke；`benchmark.yml`、`windows-installer.yml`、`licenses.yml`、`docker.yml` 等见 `docs/development/testing.md` 的 CI job 表。
 
 `db-tests` job：
 
@@ -81,30 +90,19 @@ cargo test --locked -p phira-mp-plus-server --all-features --test embedded_postg
 
 ## 测试入口
 
-`phira-mp-plus-server/tests/*.rs`（单跑：`cargo test --locked -p phira-mp-plus-server --all-features --test <target>`）：
+20 个集成测试 target（`phira-mp-plus-server/tests/*.rs`）的逐项说明、额外依赖（PG/内嵌 PG/WASM fixture）与单跑命令见 [`docs/development/testing.md`](docs/development/testing.md)；该页是测试入口的唯一维护点，新增/重命名 target 时同步更新它。
 
-| target | 测试内容 |
-|---|---|
-| `admin_command_contracts` | 管理 `_` 命令解码与续行 |
-| `auth_concurrency_contracts` | 认证回滚、锁顺序、注册代次（扫描 `src/session.rs` 等源码的结构化断言） |
-| `backup_admin_tests` | `#![cfg(unix)]`；启动 `pmp-admin`，注入 fake `pg_dump` |
-| `command_surface_contracts` | 命令 audience、数量、帮助文本 |
-| `control_plane_contracts` | OpenUDS 单一控制面/headless 守卫；`pmp` 经 daemon 获取目录、无硬编码命令列表 |
-| `core_service_adapters` | OpenUDS 只读方法经 CoreService 分发与 parity（含 `capabilities`/`commands`） |
-| `docs_contracts` | README/docs/server_config/config-schema 契约 |
-| `embedded_postgres_tests` | 内嵌 PG 子进程启动/复用/迁移/停止（需系统 PostgreSQL 服务端二进制；`PM_REQUIRE_EMBEDDED_PG=1` 时缺失即失败；`PM_EMBEDDED_PG_BIN_DIR` 可指定 bin 目录） |
-| `persistence_contracts` | PG JSONB/迁移/留存、直接 PostgreSQL 权威（commit-then-ack/原子回滚/降级恢复）、遗留 WAL/DLQ fail-closed |
-| `phira_http_contracts` | 扫描 Phira HTTP 客户端源码路径与禁用模式 |
-| `plugin_timeout_tests` | 插件调用超时/取消语义 |
-| `plugin_updater` | manifest v2/内嵌 `pmp-manifest`、敏感能力审批、更新/回滚/3 版保留 |
-| `pmp_client_cli` | `pmp` 进程级契约（行式/只读/命令/`capabilities` 经 OpenUDS） |
-| `reload_contracts` | 配置热重载契约 |
-| `room_state_machine_tests` | 通过 `room_actor/test_harness.rs` 驱动真实 `RoomCommandHandler` |
-| `sse_tests` | `SseHub` 与 `PluginHttpServer` 的 SSE 广播/注册/卸载 |
-| `supervisor_contracts` | Supervisor 任务回收/失败上报契约 |
-| `wasm_api_tests` | `#[cfg(feature = "wit-bindgen")]`；加载 `test-plugin.component.wasm` |
-| `wasm_lifecycle_tests` | 检查 fixture 存在；`abi-wit-v3` |
-| `wit_abi_contracts` | 校验 `wit/phira-plugin.wit`、`plugin_abi` 与文档一致性 |
+最常用：
+
+```bash
+# 全量
+cargo test --locked --workspace --all-features
+# 单跑某个 target（target 列表见 testing.md）
+cargo test --locked -p phira-mp-plus-server --all-features --test <target>
+# 文档/契约
+python3 scripts/check-docs.py
+cargo test --locked -p phira-mp-plus-server --all-features --test docs_contracts
+```
 
 ## WASM fixture
 
@@ -128,10 +126,10 @@ cargo test --locked -p phira-mp-plus-server --all-features --test embedded_postg
 
 - **插件能力**：`src/capabilities/mod.rs` 是唯一声明源（16 项能力、敏感标记、默认授予、WIT 函数与 api-call 方法映射；`wasm_host_helpers::required_capability` 委托该表）。manifest v2 解析顺序：wasm 内嵌 `pmp-manifest` custom section → 同级 `<stem>.manifest.json` → 旧 `<stem>.capabilities.json` sidecar → 默认授予（`plugin_manifest/embedded.rs`、`plugin_manifest/updater.rs`）。
 - **OpenUDS 目录 RPC**：`capabilities`（`capabilities::catalog_json()`）与 `commands`（`CommandRegistry` 命令目录）为只读方法（`core_service::openuds::READONLY_METHODS`）；`pmp capabilities` 与 TUI `Ctrl-P`/`Tab` 补全经 daemon 获取。
-- **wire**：`phira-mp-common/src/lib.rs` 的 `PROTOCOL_VERSION: u8 = 1`；同文件定义 packet 编解码与 `HEARTBEAT_*` 常量。
+- **wire**：`phira-mp/phira-mp-common/src/lib.rs` 的 `PROTOCOL_VERSION: u8 = 1`；同文件定义 packet 编解码与 `HEARTBEAT_*` 常量。
 - **ABI**：`plugin_abi/mod.rs` 只声明 `abi-wit-v3`；`wit/phira-plugin.wit` 的 package/world 为 `phira:plugin` / `phira-plugin-v3`。
 - **持久化权威**：PostgreSQL 是唯一持久化权威，无本地 WAL/DLQ；`persistence/worker.rs` 有界 FIFO 队列按序调用 `DbManager` 事务方法，权威事件提交成功后才 ACK 调用方（失败返回 `PersistenceError` 并置 `PersistenceHealth.degraded`，下一次权威提交成功清除）；非权威事件 best-effort（队列满/失败计入 `dropped`）。启动恢复的 `legacy-artifact-check` 检测旧版遗留 `data/persistence-worker.wal.jsonl`/`data/persistence-dead-letter.jsonl`/非 clean marker 并 fail-closed，除非 `--ignore-legacy-wal`。
 - **迁移**：`docs/versioning.md` 记录 `db_schema` 取 `migrations/` 最新时间戳且只新增前向迁移；`db.rs` 调用 `sqlx::migrate!`。
 - **停机**：`server/config.rs` 的 `graceful_shutdown_timeout_secs` 范围 `1..=20`；`main.rs` 停机流程使用同一 deadline，任一阶段失败返回错误。
-- **健康检查**：`plugin_http.rs` 注册 `/health/live`、`/health/ready`；`readiness_issues` 检查 shutdown、supervisor、`PersistenceHealth`（权威写入降级/worker 已关闭）与 PostgreSQL 探针。
+- **健康检查**：`plugin_http.rs` 注册 `/health/live`、`/health/ready`、`/metrics`（仅 loopback 绑定可见，否则 404）、`/api/version`；`readiness_issues` 检查 shutdown、supervisor、`PersistenceHealth`（权威写入降级/worker 已关闭）与 PostgreSQL 探针。
 - **内嵌 PG**：`embedded_postgres.rs` 的 `EmbeddedPostgres::start/stop`；`EmbeddedPostgresConfig`（`data_dir`/`port`/`user`/`database`/`binaries_dir`/`timeout_secs`）在 `server/config.rs` 的 `PlusConfig.embedded_postgres`；`embedded_postgres.enabled` 与 `database_url`/`PM_DATABASE_URL` 互斥；`main.rs` 在 `PlusServer::new` 前启动，在 supervisor 停止后执行 `pg_ctl stop -m fast`（失败记 `ShutdownStage::EmbeddedPostgresStop`，非零退出）；`pmp-admin`/`backup.rs` 从配置推导同一 loopback URL，不自动拉起/停止集群。

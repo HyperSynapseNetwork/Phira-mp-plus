@@ -1,45 +1,86 @@
 # 测试指南
 
-本文件只列仓库中实际存在的测试目标与命令。CI 权威配置是 `.github/workflows/build.yml`。
+本文件是测试入口的唯一维护点：测试目标、本地命令、PostgreSQL/内嵌 PostgreSQL 测试与 CI job。CI 权威配置是 `.github/workflows/build.yml`（以及 `benchmark.yml`、`windows-installer.yml` 等）。
 
 ## 本地命令
 
 ```bash
+# 快速校验（文档 / 版本 / 安装器 / README 性能块生成器）
+python3 scripts/check-docs.py
+python3 scripts/check-versioning.py --check
+python3 scripts/sync-workspace-version.py --check
+python3 scripts/update-readme-benchmark.py --self-test
+sh install.sh --self-test
+
+# Rust 门禁（与 CI `check` job 对应；本机无法运行 cargo 时以 CI 为准）
 cargo fmt --all -- --check
 cargo check --locked --workspace --all-targets --all-features
 cargo check --locked --workspace --all-targets
 cargo test --locked --workspace --all-features
 cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
-python3 scripts/sync-workspace-version.py --check
-python3 scripts/check-versioning.py --check
-sh install.sh --self-test
 ```
+
+> CI `check` job 还执行 `cargo check --locked --workspace --release` 与 headless benchmark smoke（`pmpd benchmark run ramp ... --output json --headless`）；完整步骤见 `.github/workflows/build.yml`。WASM fixture 构建命令见下文。
 
 `cargo test` 运行各 crate `src/` 内的单元测试和 `phira-mp-plus-server/tests/*.rs` 集成测试。
 
 ## 集成测试目标
 
-单跑某个目标：
+单跑某个 target：
 
 ```bash
 cargo test --locked -p phira-mp-plus-server --all-features --test <target>
+# 只跑某个测试函数：
+cargo test --locked -p phira-mp-plus-server --all-features --test <target> <test_name> -- --nocapture
 ```
 
-| target | 内容 |
+`phira-mp-plus-server/tests/*.rs` 共 20 个 target：
+
+| target | 内容 | 额外依赖 |
+|---|---|---|
+| `admin_command_contracts` | 管理 `_` 命令解码与 `--` 续行 | — |
+| `auth_concurrency_contracts` | 认证回滚、锁顺序、注册代次（含扫描 `src/session.rs` 等源码的结构化断言） | — |
+| `backup_admin_tests` | `#![cfg(unix)]`；启动 `pmp-admin`，注入 fake `pg_dump`/`pg_restore` | — |
+| `command_surface_contracts` | 命令 audience、数量上限、帮助文本；已移除旧命令/能力的守卫 | — |
+| `control_plane_contracts` | OpenUDS 单一控制面/headless 守卫；`pmp` 经 daemon 获取目录、无硬编码命令列表 | — |
+| `core_service_adapters` | OpenUDS 只读方法经 CoreService 分发与 parity（含 `capabilities`/`commands`） | — |
+| `docs_contracts` | README、`docs/`、`server_config.yml`、`config-schema.json` 与代码契约（含负对照） | — |
+| `embedded_postgres_tests` | 内嵌 PostgreSQL 子进程启动/复用/迁移/停止 | 系统 `initdb`/`pg_ctl`/`createdb`（见下文） |
+| `persistence_contracts` | PG JSONB/迁移/留存、直接 PostgreSQL 权威（commit-then-ack/原子回滚/降级恢复）、遗留 WAL/DLQ fail-closed | `PM_TEST_DATABASE_URL`（部分用例）；见下文 |
+| `phira_http_contracts` | 扫描 Phira HTTP 客户端源码路径与禁用模式 | — |
+| `plugin_timeout_tests` | 插件调用超时/取消语义 | — |
+| `plugin_updater` | manifest v2/内嵌 `pmp-manifest`、敏感能力审批、更新/回滚/3 版保留 | — |
+| `pmp_client_cli` | `pmp` 进程级契约（行式/只读/命令/`capabilities` 经 OpenUDS） | — |
+| `reload_contracts` | 配置热重载契约 | — |
+| `room_state_machine_tests` | 通过 `room_actor/test_harness.rs` 驱动真实 `RoomCommandHandler` 与 ready 倒计时 | — |
+| `sse_tests` | `SseHub` 与 `PluginHttpServer` 的 SSE 广播、注册、卸载 | — |
+| `supervisor_contracts` | Supervisor 任务回收/失败上报契约 | — |
+| `wasm_api_tests` | `#[cfg(feature = "wit-bindgen")]`；加载 `test-plugin.component.wasm` | WASM fixture |
+| `wasm_lifecycle_tests` | 检查 fixture 文件存在；验证 `abi-wit-v3` | WASM fixture |
+| `wit_abi_contracts` | 校验 `wit/phira-plugin.wit`、`plugin_abi` 与文档一致性 | — |
+
+说明：
+
+- 部分 target 包含直接读取 `src/` 的**结构守卫**（`auth_concurrency_contracts`、`control_plane_contracts`、`phira_http_contracts`、`reload_contracts`、`supervisor_contracts`）；移动/重命名被断言的函数、路径或文本时需同步更新这些测试。
+- 只依赖 `test_harness` 的用例（`room_state_machine_tests`）不启 PostgreSQL、插件或网络；改动房间状态机时优先在这里补行为测试。
+
+## 模块 → 测试入口（按需维护）
+
+| 改动范围 | 首选测试 / 守卫 |
 |---|---|
-| `admin_command_contracts` | 管理 `_` 命令解码与 `--` 续行 |
-| `auth_concurrency_contracts` | 认证回滚、锁顺序、注册代次；扫描 `src/session.rs` 等源码做结构化断言 |
-| `backup_admin_tests` | `#![cfg(unix)]`；启动 `pmp-admin` 二进制，注入 fake `pg_dump` |
-| `embedded_postgres_tests` | 内嵌 PG 子进程启动/复用/迁移/停止（需系统 PostgreSQL 服务端二进制；`PM_REQUIRE_EMBEDDED_PG=1` 时缺失即失败，`PM_EMBEDDED_PG_BIN_DIR` 可指定 bin 目录）；见下文 |
-| `command_surface_contracts` | 命令 audience、数量限制、帮助文本 |
-| `docs_contracts` | README、`docs/`、`server_config.yml`、config-schema 与代码契约 |
-| `persistence_contracts` | PG JSONB/迁移/留存、直接 PostgreSQL 权威（commit-then-ack/原子回滚/降级恢复）、遗留 WAL/DLQ fail-closed；PG 用例见下文 |
-| `phira_http_contracts` | 扫描 Phira HTTP 客户端源码路径与禁用模式 |
-| `room_state_machine_tests` | 通过 `room_actor/test_harness.rs` 驱动真实 `RoomCommandHandler` |
-| `sse_tests` | `SseHub` 与 `PluginHttpServer` 的 SSE 广播、注册、卸载 |
-| `wasm_api_tests` | `#[cfg(feature = "wit-bindgen")]`；加载 `test-plugin.component.wasm` |
-| `wasm_lifecycle_tests` | 检查 fixture 文件存在；验证 `abi-wit-v3` |
-| `wit_abi_contracts` | 校验 `wit/phira-plugin.wit`、`plugin_abi` 与文档一致性 |
+| `session*.rs`、认证、命令分发 | `auth_concurrency_contracts`、`pmp_client_cli`、`session.rs` 内单元测试、`room_state_machine_tests` |
+| `room_actor/`、房间命令 | `room_state_machine_tests`（`test_harness`）、`admin_command_contracts`、`command_surface_contracts` |
+| `server/config.rs`、`server/reload.rs` | `reload_contracts`、`config.rs` 单测、`docs_contracts` |
+| `persistence/`、`db.rs`、`migrations/` | `persistence_contracts`（`db-tests`）、`embedded_postgres_tests`、`backup_admin_tests` |
+| `plugin*.rs`、`wasm_host.rs`、`wit_host/`、`wit/` | `wasm_api_tests`、`wasm_lifecycle_tests`、`wit_abi_contracts`、`plugin_updater`、`plugin_timeout_tests` |
+| `openuds/`、`core_service/`、`capabilities/` | `control_plane_contracts`、`core_service_adapters`、`pmp_client_cli`、`openuds` 内单元测试 |
+| `cli/commands/`、`cli.rs` | `command_surface_contracts`、`admin_command_contracts`、`pmp_client_cli` |
+| `server/snapshot.rs`、`server/query.rs` | `core_service_adapters`、`phira_http_contracts`、`server/query.rs` 内 parity 单测 |
+| `benchmark/`、README 性能块 | `build.yml` 的 headless benchmark smoke、`scripts/update-readme-benchmark.py --self-test` |
+| `docs/`、README、`server_config.yml`、`config-schema.json` | `docs_contracts` + `scripts/check-docs.py` |
+| `install.sh`/`install.ps1` | `install.sh --self-test`、`install.ps1 -SelfTest`、`deploy-config` job |
+
+该表是导航而非穷举；新增/重命名 target 时同步本表。
 
 ## WASM fixture
 
@@ -86,13 +127,18 @@ cargo test --locked -p phira-mp-plus-server --all-features --test embedded_postg
 
 ## CI job
 
-| job | 内容 |
+| workflow / job | 内容 |
 |---|---|
-| `check` | 版本脚本、`scripts/check-docs.py`（链接/路径/WIT/CLI/能力表 drift）、WASM fixture、`install.sh --self-test`、fmt、check（all-features 与默认 features）、test、clippy |
-| `db-tests` | 真实 PostgreSQL `persistence_contracts` |
-| `embedded-pg-tests` | 安装系统 PostgreSQL 服务端二进制后运行 `embedded_postgres_tests`（内嵌子进程启动/复用/迁移/停止） |
-| `check-windows` | 面向 `x86_64-pc-windows-msvc` 的 `cargo check`，并实际运行 Windows 测试：`openuds`（Named Pipe 端点/SID 管道名/授权/独占绑定/双客户端往返）、`ui_client`（客户端单测）、`persistence`（持久化 worker/遗留检测/消息/统计等单测）、`pmp_client_cli`（进程级契约，stub 绑定平台端点） |
-| `license-check` | `cargo about` 生成并比对 `THIRDPARTY_LICENSES` |
-| `deploy-config` | 校验 `docker-compose.yml`、`.dockerignore`、systemd unit |
-| `build` | 仅在 `main` push 执行发布矩阵构建 |
-| `windows-installer` | `install.ps1` 语法解析 + 离线 `-SelfTest`（Windows PowerShell 5.1 与 PowerShell 7）；`install-e2e` 仅 `workflow_dispatch`（发布后对真实 Windows 资产安装/服务/`pmp status`/`doctor`/卸载） |
+| `build.yml` / `check` | 版本脚本、`scripts/check-docs.py`、README benchmark updater self-test、WASM fixture 构建、`install.sh --self-test`、fmt、check（all-features / 默认 / release）、`cargo test --locked --workspace --all-features`、headless benchmark smoke、clippy |
+| `build.yml` / `db-tests` | 真实 PostgreSQL `persistence_contracts` |
+| `build.yml` / `embedded-pg-tests` | 安装系统 PostgreSQL 服务端二进制后运行 `embedded_postgres_tests`（内嵌子进程启动/复用/迁移/停止） |
+| `build.yml` / `check-windows` | 面向 `x86_64-pc-windows-msvc` 的 `cargo check`，并实际运行 Windows 测试：`openuds`（Named Pipe 端点/SID 管道名/授权/独占绑定/双客户端往返）、`ui_client`（客户端单测）、`persistence`（持久化 worker/遗留检测/消息/统计等单测）、`pmp_client_cli`（进程级契约，stub 绑定平台端点） |
+| `build.yml` / `license-check` | `cargo about` 生成并比对 `THIRDPARTY_LICENSES` |
+| `build.yml` / `deploy-config` | 校验 `docker-compose.yml`、`.dockerignore`、systemd unit |
+| `build.yml` / `build` | 仅在 `main` push 执行发布矩阵构建（正式发布由 `release.yml` 在 tag 上执行） |
+| `benchmark.yml` / `benchmark` | Release 后/手动触发，无头 benchmark 并更新 README 性能参考块 |
+| `windows-installer.yml` / `self-test`、`install-e2e` | `install.ps1` 语法解析 + 离线 `-SelfTest`（PowerShell 5.1/7）；`install-e2e` 仅 `workflow_dispatch`（发布后真机安装/服务/`pmp status`/`doctor`/卸载） |
+| `licenses.yml` / `regenerate` | 定时/手动重新生成许可证清单 |
+| `docker.yml` / `build` | 容器镜像构建 |
+
+若 CI 失败，优先在本机复现对应 target；本机无法运行 cargo 时读取 Actions 原始日志定位（`gh run view --json jobs` + Actions REST 日志），定位到文件:行后再修。

@@ -17,7 +17,7 @@
 ## 贡献代码
 
 1. 从最新 `main` 切分支，一个 PR 只做一件事；不要混入无关格式化或重构。
-2. 修改行为时补测试，并同步受影响的文档（README、`docs/`、`CHANGELOG.md`）。
+2. 修改行为时补测试，并同步受影响的文档（README、`docs/`、`CHANGELOG.md`）；文档归属、自动校验与写作/迁移约定见 [文档贡献指南](docs/development/docs-contributing.md)。
 3. 本地至少运行：
 
    ```bash
