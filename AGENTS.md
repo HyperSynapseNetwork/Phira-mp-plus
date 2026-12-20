@@ -46,8 +46,8 @@ Crate 依赖：`phira-mp-common` → `phira-mp-macros`；`pmpd` → common、mac
 ## 文档索引
 
 - 入口与地图：`README.md`（文档表）；文档组织/校验/写作约定：`docs/development/docs-contributing.md`。
-- 开发：`docs/development/architecture.md`、`docs/development/testing.md`、`docs/development/error-codes.en.md`。
-- 使用/运维：`docs/deployment.md`、`docs/cli.md`、`docs/features.md`、`docs/api.md`、`docs/plugin-dev.md`。
+- 开发：`docs/development/architecture.md`、`docs/development/persistence.md`、`docs/development/data-model.md`、`docs/development/testing.md`、`docs/development/error-codes.en.md`。
+- 使用/运维：`docs/deployment.md`、`docs/reference/config.md`、`docs/reference/protocol.md`、`docs/operations/troubleshooting.md`、`docs/cli.md`、`docs/features.md`、`docs/api.md`、`docs/plugin-dev.md`。
 - 版本/合规：`docs/versioning.md`、`docs/privacy-policy.md`、`docs/operations/config-schema.json`。
 
 ## 构建与测试命令

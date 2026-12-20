@@ -41,6 +41,11 @@ fn required_docs_exist() {
         "api.md",
         "cli.md",
         "plugin-dev.md",
+        "reference/config.md",
+        "reference/protocol.md",
+        "operations/troubleshooting.md",
+        "development/persistence.md",
+        "development/data-model.md",
     ] {
         let path = workspace_root().join("docs").join(doc);
         assert!(
@@ -170,10 +175,15 @@ fn server_config_no_benchmark_token_examples() {
 fn database_pool_settings_are_documented_everywhere() {
     let config = std::fs::read_to_string(workspace_root().join("server_config.yml"))
         .expect("server_config.yml should be readable");
+    let config_reference = read_doc_required("reference/config.md");
     let deployment = read_doc_required("deployment.md");
     let schema =
         std::fs::read_to_string(workspace_root().join("docs/operations/config-schema.json"))
             .expect("config-schema.json readable");
+    assert!(
+        deployment.contains("reference/config.md"),
+        "deployment.md must link to reference/config.md"
+    );
     for key in [
         "db_max_connections",
         "db_acquire_timeout_ms",
@@ -186,8 +196,8 @@ fn database_pool_settings_are_documented_everywhere() {
             "server_config.yml must document {key}"
         );
         assert!(
-            deployment.contains(key),
-            "deployment.md must document {key}"
+            config_reference.contains(key),
+            "reference/config.md must document {key}"
         );
         assert!(
             schema.contains(&format!("\"{key}\"")),

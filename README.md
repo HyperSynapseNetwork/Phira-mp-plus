@@ -48,14 +48,14 @@
 
 | 我想… | 从这里开始 |
 |------|------|
-| 安装、升级、回滚、备份恢复、排障 | [部署与运维](docs/deployment.md) · [CLI 手册](docs/cli.md) · [配置 Schema](docs/operations/config-schema.json) |
+| 安装、升级、回滚、备份恢复、排障 | [部署与运维](docs/deployment.md) · [配置参考](docs/reference/config.md) · [排障](docs/operations/troubleshooting.md) · [配置 Schema](docs/operations/config-schema.json) |
 | 了解功能与相对官方 phira-mp 的差异 | [功能总览](docs/features.md) |
 | 写插件 / 查插件 API 与能力 | [插件开发指南](docs/plugin-dev.md) · [对外 API 与能力表](docs/api.md) |
 | 集成 HTTP/SSE/WS、OpenUDS 或外部工具 | [对外 API](docs/api.md) · [CLI 手册](docs/cli.md) |
 | 读懂实现、参与开发 | [架构](docs/development/architecture.md) · [测试指南](docs/development/testing.md) · [贡献指南](CONTRIBUTING.md) · [AGENTS.md](AGENTS.md) |
 | 版本、安全、隐私与变更 | [版本策略](docs/versioning.md) · [SECURITY](SECURITY.md) · [隐私政策](docs/privacy-policy.md) · [更新日志](CHANGELOG.md) |
 
-终端兼容性与 TUI 用法见 [CLI 手册](docs/cli.md)；欢迎语、限流、保留策略等配置见[部署与运维](docs/deployment.md)。
+终端兼容性与 TUI 用法见 [CLI 手册](docs/cli.md)；欢迎语、限流、保留策略等配置见[配置参考](docs/reference/config.md)。
 
 ## 一键安装
 

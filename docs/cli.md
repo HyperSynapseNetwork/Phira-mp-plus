@@ -25,7 +25,7 @@ pmpd [OPTIONS]
   -V, --version              显示版本号
 ```
 
-配置加载规则：默认读取 `server_config.yml`，也可通过 `--config <FILE>` 指定；只有显式提供的命令行参数才覆盖 YAML。配置文件存在但解析或校验失败时服务端拒绝启动。`RUST_LOG`、`NO_COLOR` 等环境变量只影响日志或终端显示。完整配置说明见 [deployment.md](deployment.md)。
+配置加载规则：默认读取 `server_config.yml`，也可通过 `--config <FILE>` 指定；只有显式提供的命令行参数才覆盖 YAML。配置文件存在但解析或校验失败时服务端拒绝启动。`RUST_LOG`、`NO_COLOR` 等环境变量只影响日志或终端显示。完整配置说明见 [reference/config.md](reference/config.md)。
 
 - `pmpd` 不启动进程内 TUI/控制台；`--no-cli` 已移除，`cli_enabled` 仅为旧配置兼容字段（保留但不再影响启动行为）。
 - `openuds` 默认启用；Unix 上 socket 路径留空按 `$PMP_SOCKET` → `$XDG_RUNTIME_DIR/pmp/pmp.sock` → `/run/pmp/pmp.sock` 解析，目录 `0700`、socket `0600`，只接受同 UID 对端（`SO_PEERCRED`）；Windows 上走命名管道 `\\.\pipe\pmp-<user-sid>-<hash>`（`$PMP_SOCKET` 优先，完整管道名或裸名字均可），ACL 限当前用户/SYSTEM/Administrators 并校验客户端进程 token（同用户或 Administrators）。
