@@ -62,7 +62,7 @@ fn init_config_stdout_is_a_valid_template() {
         "template must document the embedded PostgreSQL alternative"
     );
     assert!(
-        template.contains("--init-config --embedded"),
+        template.contains("--init-config <path> --embedded"),
         "template must point at the embedded variant"
     );
     assert!(
