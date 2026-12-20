@@ -11,15 +11,16 @@ Phira 多人游戏服务端，Rust workspace；见 `README.md`、`Cargo.toml`。
 | 路径 | 内容 |
 |---|---|
 | `phira-mp-plus-server/` | 主服务 crate；`[features]` 含 `postgres`、`plugin-system`、`wit-bindgen` |
-| `src/main.rs`、`src/bin/pmp-admin.rs` | 服务端入口；`pmp-admin` backup/restore 入口 |
+| `src/main.rs`、`src/bin/pmp.rs`、`src/bin/pmp-admin.rs` | 服务端入口（`pmpd`）；`pmp` 客户端（TUI/CLI，经 OpenUDS）入口；`pmp-admin` backup/restore 入口 |
 | `src/server/` | `state.rs`（`PlusServerState`/`ServerHandles`）、`config.rs`、`accept.rs`、`init.rs`、`rooms.rs`、`query.rs`、`events.rs`、`snapshot.rs`、`recovery.rs` |
 | `src/session*.rs` | 会话、认证、生命周期、命令分发、权限、房间命令（`session.rs` 等） |
 | `src/room.rs`、`src/room_actor/` | `Room` 广播总线；per-room mailbox、`RoomCommandGateway`、`RoomActorState`、`test_harness.rs` |
 | `src/persistence/` | `worker.rs`、`wal/`、`high_frequency/`、`queries.rs`、`events.rs`、`rounds.rs`、`users.rs` |
 | `src/db.rs`、`migrations/` | PostgreSQL 连接/迁移；迁移文件按时间戳命名 |
-| `src/plugin*.rs`、`src/plugin_http/`、`src/plugin_tcp/`、`src/openuds/` | 插件注册、HTTP/SSE/WS 与 TCP 扩展、Unix Socket 管理面 |
+| `src/plugin*.rs`、`src/plugin_http/`、`src/plugin_tcp/`、`src/openuds/` | 插件注册、HTTP/SSE/WS 与 TCP 扩展、本地控制面（Unix UDS / Windows Named Pipe） |
+| `src/windows_service.rs`、`src/ui_client/`、`src/capabilities/`、`src/core_service/` | Windows 服务托管；OpenUDS 客户端库与 TUI；插件能力单一源（`capabilities/mod.rs`）；只读查询统一入口 |
 | `src/wasm_host.rs`、`src/wit_host/`、`src/plugin_abi/` | wasmtime 组件加载、WIT host、ABI 版本判断 |
-| `src/cli/`、`src/benchmark/` | CLI/TUI 命令与 benchmark |
+| `src/cli/`、`src/benchmark/` | 管理控制台命令（经 `pmp exec` / TUI 输入）与 benchmark |
 | `tests/`、`tests/test-plugin/` | 集成/契约测试；WASM fixture crate |
 | `phira-mp/phira-mp-common/`、`phira-mp/phira-mp-macros/` | wire 协议、`BinaryData` 编解码、`PROTOCOL_VERSION`、`Stream`；`#[derive(BinaryData)]` proc macro |
 | `phira-mp-plus-server-api/` | 服务端与插件共享的 `PluginEvent`、API 类型 |

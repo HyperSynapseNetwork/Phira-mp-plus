@@ -184,74 +184,13 @@ pub fn atomic_write(path: &Path, bytes: &[u8]) -> Result<(), String> {
     Ok(())
 }
 
-/// Map a method name to its required capability.
+/// Map an `api-call` method name to its required capability.
+///
+/// The api-call operation rules live next to the capability catalog in
+/// [`crate::capabilities::required_capability`]; this wrapper keeps the
+/// historical call sites and tests working without a second mapping table.
 pub fn required_capability(method: &str) -> Option<&'static str> {
-    match method {
-        "uuid.v4" | "time.now" => None,
-        value
-            if value.starts_with("admin.")
-                || value.starts_with("ban.")
-                || value == "user.kick"
-                || value == "cli.execute" =>
-        {
-            Some("admin")
-        }
-        "room.create_empty"
-        | "room.kick"
-        | "room.set_host"
-        | "room.clear_host"
-        | "room.set_lock"
-        | "room.force_move"
-        | "room.set_hidden"
-        | "room.set_persistent_empty"
-        | "room.set_phira_api_endpoint"
-        | "room.clear_phira_api_endpoint"
-        | "room.set_tournament"
-        | "room.set_live"
-        | "room.set_chart"
-        | "room.set_cycle"
-        | "room.close" => Some("room.manage"),
-        value
-            if value.starts_with("room.")
-                || value.starts_with("player.")
-                || value.starts_with("round.")
-                || value.starts_with("user.")
-                || value.starts_with("persist.")
-                || value.starts_with("runtime.")
-                || value.starts_with("benchmark.")
-                || value == "state.query"
-                || value == "rooms.list"
-                || value == "rooms.by_name"
-                || value == "rooms.by_user"
-                || value == "rooms.history"
-                || value == "rooms.chat_history"
-                || value == "auth.visited_count"
-                || value == "auth.unique_visitor_count"
-                || value == "auth.total_visit_count"
-                || value == "user_name"
-                || value == "users.list"
-                || value == "user.is_online"
-                || value == "playtime.leaderboard" =>
-        {
-            Some("state.read")
-        }
-        value if value.starts_with("send.") || value == "send_room_chat" => Some("send"),
-        value if value.starts_with("ext.") => Some("ext"),
-        value if value.starts_with("config.") => Some("config"),
-        value if value.starts_with("http.") || value.starts_with("sse.") => Some("http"),
-        "file.read" => Some("file.read"),
-        "file.write" => Some("file.write"),
-        "plugin.api_call" => Some("plugin.call"),
-        "plugin.api_register" => Some("plugin.register"),
-        value if value.starts_with("crypto.") => Some("crypto"),
-        value if value.starts_with("timer.") => Some("timer"),
-        value if value.starts_with("tcp.") => Some("tcp"),
-        // Fail closed: a method without an explicit mapping must be denied.
-        // `__unsupported` can never be granted (manifest validation rejects
-        // unknown capability names), so a forgotten high-privilege method does
-        // not become reachable through the default `state.read` grant.
-        _ => Some("__unsupported"),
-    }
+    crate::capabilities::required_capability(method)
 }
 
 /// Config file path for a plugin.

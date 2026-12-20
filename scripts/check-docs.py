@@ -20,6 +20,7 @@ DOC_FILES = [
     *sorted((ROOT / "docs").rglob("*.md")),
 ]
 WIT_PATH = ROOT / "wit" / "phira-plugin.wit"
+CAPABILITIES_SRC = ROOT / "phira-mp-plus-server" / "src" / "capabilities" / "mod.rs"
 SPECS_DIR = ROOT / "phira-mp-plus-server" / "src" / "cli" / "commands" / "specs"
 MAIN_RS = ROOT / "phira-mp-plus-server" / "src" / "main.rs"
 INSTALL_SH = ROOT / "install.sh"
@@ -276,6 +277,126 @@ def check_wit_counts() -> None:
         fail("docs/plugin-dev.md: stale WIT interface count")
 
 
+def capability_catalog() -> dict[str, tuple[bool, list[str]]]:
+    """Parse the inline capability table (the single declaration source)."""
+    text = read(CAPABILITIES_SRC)
+    entries: dict[str, tuple[bool, list[str]]] = {}
+    for match in re.finditer(
+        r'"([a-z0-9.\-]+)"\s*=>\s*\{\s*sensitive:\s*(true|false),\s*'
+        r'description:\s*"(?:[^"\\]|\\.)*",\s*wit_functions:\s*\[(.*?)\],\s*\}',
+        text,
+        re.S,
+    ):
+        name = match.group(1)
+        if name in entries:
+            fail(f"capabilities/mod.rs: duplicate capability declaration '{name}'")
+        entries[name] = (
+            match.group(2) == "true",
+            re.findall(r'"([^"]+)"', match.group(3)),
+        )
+    return entries
+
+
+def capability_doc_methods(cell: str) -> set[str]:
+    """Extract `interface.method` entries from a Capability 映射表 cell."""
+    return {
+        f"{iface}.{method}"
+        for iface, method in re.findall(r"([a-z][a-z0-9-]*)\.`([a-z0-9-]+)`", cell)
+    }
+
+
+def check_capability_declarations() -> None:
+    """Keep the inline capability table and its published docs in sync.
+
+    `phira-mp-plus-server/src/capabilities/mod.rs` is the single declaration
+    source; `docs/api.md` §三, `docs/plugin-dev.md` and `docs/features.md`
+    must not drift from it, and `scripts/docgen.sh` must not keep a second
+    hard-coded mapping table.
+    """
+    catalog = capability_catalog()
+    if len(catalog) != 16:
+        fail(f"capabilities/mod.rs: expected 16 capabilities, found {len(catalog)}")
+    all_names = set(catalog)
+    defaults = {name for name, (sensitive, _) in catalog.items() if not sensitive}
+
+    api = read(ROOT / "docs" / "api.md")
+    sections = api.split("## 三、Capability 映射表", 1)
+    if len(sections) != 2:
+        fail("docs/api.md: missing Capability 映射表 section")
+    else:
+        body = sections[1].split("\n---", 1)[0]
+        documented: dict[str, tuple[bool, set[str]]] = {}
+        for line in body.splitlines():
+            match = re.match(
+                r"\|\s*`([a-z0-9.\-]+)`\s*\|\s*(.*?)\s*\|\s*(✅|❌)", line
+            )
+            if match:
+                documented[match.group(1)] = (
+                    match.group(3) == "✅",
+                    capability_doc_methods(match.group(2)),
+                )
+        if set(documented) != all_names:
+            fail(
+                "docs/api.md: Capability 映射表 drift: "
+                f"missing={sorted(all_names - set(documented))}, "
+                f"extra={sorted(set(documented) - all_names)}"
+            )
+        for name in sorted(all_names & set(documented)):
+            sensitive, wits = catalog[name]
+            is_default, doc_wits = documented[name]
+            if is_default != (not sensitive):
+                fail(
+                    f"docs/api.md: capability '{name}' default-grant marker "
+                    "disagrees with capabilities/mod.rs"
+                )
+            if doc_wits != set(wits):
+                fail(
+                    f"docs/api.md: capability '{name}' WIT functions drift: "
+                    f"docs-only={sorted(doc_wits - set(wits))}, "
+                    f"catalog-only={sorted(set(wits) - doc_wits)}"
+                )
+
+    plugin_dev = read(ROOT / "docs" / "plugin-dev.md")
+    allowed = re.search(r"允许值为 ([^。]*)。", plugin_dev)
+    if not allowed:
+        fail("docs/plugin-dev.md: missing 允许值为 ... capability list")
+    else:
+        listed = set(re.findall(r"`([a-z0-9.\-]+)`", allowed.group(1)))
+        if listed != all_names:
+            fail(
+                "docs/plugin-dev.md: capability list drift: "
+                f"missing={sorted(all_names - listed)}, extra={sorted(listed - all_names)}"
+            )
+    default_line = re.search(r"仅获得 ([^；]*?)；其余能力", plugin_dev)
+    if not default_line:
+        fail("docs/plugin-dev.md: missing default capability grant sentence")
+    else:
+        listed = set(re.findall(r"`([a-z0-9.\-]+)`", default_line.group(1)))
+        if listed != defaults:
+            fail(
+                "docs/plugin-dev.md: default grant drift: "
+                f"missing={sorted(defaults - listed)}, extra={sorted(listed - defaults)}"
+            )
+
+    features = read(ROOT / "docs" / "features.md")
+    count = re.search(r"（(\d+) 个可声明能力）", features)
+    if not count:
+        fail("docs/features.md: missing （N 个可声明能力） count")
+    elif int(count.group(1)) != len(catalog):
+        fail(
+            f"docs/features.md: declares {count.group(1)} capabilities, "
+            f"catalog has {len(catalog)}"
+        )
+
+    docgen = read(ROOT / "scripts" / "docgen.sh")
+    for stale in ("default_caps = {", 'all_caps = ["', "def resolve_cap("):
+        if stale in docgen:
+            fail(
+                "scripts/docgen.sh: duplicated capability declaration "
+                f"({stale!r}); derive it from docs/api.md"
+            )
+
+
 def command_names() -> set[str]:
     text = "\n".join(read(path) for path in sorted(SPECS_DIR.glob("*.rs")))
     return set(re.findall(r'CommandSpec::new\(\s*"([^"]+)"', text))
@@ -383,6 +504,7 @@ def main() -> int:
     check_install_options()
     check_startup_options()
     check_wit_counts()
+    check_capability_declarations()
     check_cli_commands()
     check_forbidden_phrases()
     check_readme_benchmark_section()
@@ -394,7 +516,7 @@ def main() -> int:
         return 1
     print(
         "docs check passed: links, paths, cargo test targets, install/startup "
-        "options, WIT/CLI surfaces, README benchmark block"
+        "options, WIT/CLI surfaces, capability table drift, README benchmark block"
     )
     return 0
 

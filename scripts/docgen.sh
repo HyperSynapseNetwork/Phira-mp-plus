@@ -3,8 +3,9 @@ set -euo pipefail
 
 # docgen.sh -- WIT -> Markdown API documentation generator
 #
-# Parses wit/phira-plugin.wit, maps each method to its required capability
-# (by cross-referencing the Rust host source), and generates:
+# Parses wit/phira-plugin.wit, looks up each method's required capability from
+# the drift-checked table in docs/api.md (single source:
+# phira-mp-plus-server/src/capabilities/mod.rs), and generates:
 #   docs/api/plugin-api.md            -- Interface/method reference
 #   docs/api/capability-table.md      -- Capability -> covered methods table
 #
@@ -139,161 +140,32 @@ with open(json_path) as f:
 out_api = os.environ['OUT_API']
 out_cap = os.environ['OUT_CAP']
 
-# ------- Capability mapping (same data as bash assoc arrays) -------
-cap_map = {}
-sq_map = {}
-
-def cap(iface, method, value):
-    cap_map[(iface, method)] = value
-
-def sq(iface, method, value):
-    sq_map[(iface, method)] = value
-    cap_map[(iface, method)] = "state_query"
-
-# phira-host
-cap("phira-host","log","none")
-cap("phira-host","generate-uuid","none")
-cap("phira-host","current-time-ms","none")
-cap("phira-host","api-call","none")
-cap("phira-host","send-chat","send")
-cap("phira-host","http-request","http")
-
-# phira-query
-sq("phira-query","get-user","user_name")
-cap("phira-query","get-user-extra","ext")
-cap("phira-query","set-user-extra","ext")
-sq("phira-query","get-room","rooms.by_name")
-cap("phira-query","get-room-extra","ext")
-sq("phira-query","list-rooms","rooms.list")
-sq("phira-query","list-online-users","users.list")
-sq("phira-query","is-user-online","user.is_online")
-
-# phira-room-mgmt
-sq("phira-room-mgmt","create-empty-room","room.create_empty")
-sq("phira-room-mgmt","kick-from-room","room.kick")
-sq("phira-room-mgmt","transfer-host","room.set_host")
-sq("phira-room-mgmt","set-host","room.set_host")
-sq("phira-room-mgmt","set-room-lock","room.set_lock")
-sq("phira-room-mgmt","set-room-hidden","room.set_hidden")
-sq("phira-room-mgmt","close-room","room.close")
-sq("phira-room-mgmt","set-room-phira-api-endpoint","room.set_phira_api_endpoint")
-
-# phira-user-mgmt
-sq("phira-user-mgmt","kick-user","user.kick")
-sq("phira-user-mgmt","ban-user","ban.add")
-sq("phira-user-mgmt","unban-user","ban.remove")
-sq("phira-user-mgmt","get-ban-list","ban.list")
-sq("phira-user-mgmt","is-banned","ban.check")
-
-# phira-messaging
-cap("phira-messaging","send-to-user","send")
-sq("phira-messaging","send-to-room","send_room_chat")
-cap("phira-messaging","send-to-all","send")
-
-# phira-persistence
-sq("phira-persistence","query-events","persist.events")
-sq("phira-persistence","query-room-snapshots","persist.rooms")
-sq("phira-persistence","query-touches","persist.touches")
-sq("phira-persistence","query-judges","persist.judges")
-sq("phira-persistence","get-playtime","persist.playtime")
-sq("phira-persistence","top-playtime","persist.top_playtime")
-
-# phira-admin
-sq("phira-admin","list-admin-ids","admin.list")
-sq("phira-admin","is-admin","admin.check")
-sq("phira-admin","add-admin-id","admin.add")
-sq("phira-admin","remove-admin-id","admin.remove")
-sq("phira-admin","set-admin-ids","admin.set")
-
-# phira-config
-cap("phira-config","get-config","config")
-cap("phira-config","set-config","config")
-cap("phira-config","list-config","config")
-cap("phira-config","reload-config","config")
-cap("phira-config","poll-config-changes","config")
-
-# phira-simulation
-cap("phira-simulation","status","simulation")
-cap("phira-simulation","run","simulation")
-cap("phira-simulation","stop","simulation")
-cap("phira-simulation","cleanup","simulation")
-
-# phira-crypto
-cap("phira-crypto","sign","crypto")
-cap("phira-crypto","verify","crypto")
-cap("phira-crypto","sha256","crypto")
-cap("phira-crypto","get-node-public-key","none")
-
-# phira-timer
-cap("phira-timer","set-timer","none")
-cap("phira-timer","clear-timer","none")
-
-# phira-tcp
-cap("phira-tcp","connect","tcp")
-cap("phira-tcp","listen","tcp")
-cap("phira-tcp","send","tcp")
-cap("phira-tcp","close","tcp")
-
-# phira-runtime
-sq("phira-runtime","status","runtime.status")
-sq("phira-runtime","events","runtime.event_stats")
-sq("phira-runtime","commands","runtime.commands")
-
-cap("exports","init","none")
-cap("exports","get-info","none")
-cap("exports","cleanup","none")
-cap("exports","on-event","none")
-cap("exports","on-api","none")
-
-def resolve_cap(method):
-    if method in ("uuid.v4", "time.now"):
-        return "none"
-    # Exact matches (checked before prefix matches for correctness)
-    exact_map = {
-        "user.kick": "admin",
-        "state.query": "state.read",
-        "rooms.list": "state.read", "rooms.by_name": "state.read",
-        "rooms.by_user": "state.read", "rooms.history": "state.read",
-        "auth.visited_count": "state.read", "user_name": "state.read",
-        "users.list": "state.read", "user.is_online": "state.read",
-        "playtime.leaderboard": "state.read",
-        "send_room_chat": "send",
-        "file.read": "file.read", "file.write": "file.write",
-        "plugin.api_call": "plugin.call", "plugin.api_register": "plugin.register",
-        "room.create_empty": "room.manage", "room.kick": "room.manage",
-        "room.set_host": "room.manage", "room.clear_host": "room.manage",
-        "room.set_lock": "room.manage", "room.force_move": "room.manage",
-        "room.set_hidden": "room.manage", "room.set_persistent_empty": "room.manage",
-        "room.set_phira_api_endpoint": "room.manage", "room.clear_phira_api_endpoint": "room.manage",
-        "room.close": "room.manage", "room.set_cycle": "room.manage",
-    }
-    if method in exact_map:
-        return exact_map[method]
-    # Prefix matches
-    for prefix, cap_val in [
-        ("admin.", "admin"), ("ban.", "admin"),
-        ("room.", "room.manage"),
-        ("player.", "state.read"), ("round.", "state.read"),
-        ("user.", "state.read"), ("persist.", "state.read"),
-        ("runtime.", "state.read"), ("benchmark.", "state.read"),
-        ("send.", "send"), ("ext.", "ext"), ("config.", "config"),
-        ("http.", "http"), ("sse.", "http"),
-        ("simulation.", "simulation"),
-        ("crypto.", "crypto"), ("timer.", "timer"), ("tcp.", "tcp"),
-    ]:
-        if method.startswith(prefix):
-            return cap_val
-    return "none"
+# ------- Capability mapping (derived from docs/api.md) -------
+# Capability declarations live in exactly one place:
+# phira-mp-plus-server/src/capabilities/mod.rs. docs/api.md §三 publishes the
+# capability -> WIT method table and scripts/check-docs.py verifies it against
+# the catalog, so this script reads that table instead of keeping a second
+# hard-coded mapping next to the catalog.
+api_doc_path = os.path.join(os.path.dirname(os.path.dirname(out_api)), "api.md")
+with open(api_doc_path, encoding="utf-8") as f:
+    api_doc = f.read()
+mapping_section = api_doc.split("## 三、Capability 映射表", 1)[1].split("\n---", 1)[0]
+all_caps = []
+default_caps = set()
+method_caps = {}
+for line in mapping_section.splitlines():
+    m = re.match(r"\|\s*`([a-z0-9.\-]+)`\s*\|\s*(.*?)\s*\|\s*(✅|❌)", line)
+    if not m:
+        continue
+    cap = m.group(1)
+    all_caps.append(cap)
+    if m.group(3) == "✅":
+        default_caps.add(cap)
+    for iface, meth in re.findall(r"([a-z][a-z0-9-]*)\.`([a-z0-9-]+)`", m.group(2)):
+        method_caps[(iface, meth)] = cap
 
 def get_method_cap(iface, mname):
-    raw = cap_map.get((iface, mname), "none")
-    if raw == "state_query":
-        sq_method = sq_map.get((iface, mname), "")
-        return resolve_cap(sq_method)
-    return raw
-
-default_caps = {"state.read", "send", "ext", "config", "file.read", "file.write", "plugin.call", "plugin.register"}
-all_caps = ["state.read", "send", "ext", "config", "file.read", "file.write", "plugin.call", "plugin.register", "http", "room.manage", "admin", "simulation", "crypto", "timer", "tcp"]
+    return method_caps.get((iface, mname), "none")
 
 IFACE_DESC = {
     "phira-types": "核心数据类型",
@@ -306,10 +178,11 @@ IFACE_DESC = {
     "phira-persistence": "持久化数据查询",
     "phira-admin": "管理员 ID 配置",
     "phira-config": "插件配置管理",
-    "phira-simulation": "模拟运行管理",
     "phira-crypto": "密码学操作",
     "phira-timer": "非实时定时器",
     "phira-tcp": "TCP 网络连接",
+    "phira-room-state": "结构化房间状态查询",
+    "phira-handler": "自定义 API handler 注册与管理",
     "phira-runtime": "运行时诊断",
 }
 

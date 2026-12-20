@@ -66,5 +66,43 @@ pub fn specs() -> Vec<CommandSpec> {
         )
         .advanced()
         .handler(plugin_sub("call")),
+        CommandSpec::new(
+            "plugin approve",
+            "plugins",
+            "批准并应用待审批的插件更新（旧版本先备份，再切换到新版本）。",
+            "plugin approve <name>",
+        )
+        .handler(plugin_sub("approve")),
+        CommandSpec::new(
+            "plugin reject",
+            "plugins",
+            "丢弃待审批的插件更新，保留当前运行版本。",
+            "plugin reject <name>",
+        )
+        .handler(plugin_sub("reject")),
+        CommandSpec::new(
+            "plugin update",
+            "plugins",
+            "从本地文件安装插件更新（SHA-256 校验；新增敏感能力时进入待审批，旧版继续服务）。",
+            "plugin update <name> --file <WASM> --sha256 <HEX> [--manifest <JSON>]",
+        )
+        .advanced()
+        .handler(plugin_sub("update")),
+        CommandSpec::new(
+            "plugin rollback",
+            "plugins",
+            "回滚到上一个备份版本。",
+            "plugin rollback <name>",
+        )
+        .advanced()
+        .handler(plugin_sub("rollback")),
+        CommandSpec::new(
+            "plugin versions",
+            "plugins",
+            "查看当前版本、待审批版本与保留的备份版本。",
+            "plugin versions <name>",
+        )
+        .advanced()
+        .handler(plugin_sub("versions")),
     ]
 }
