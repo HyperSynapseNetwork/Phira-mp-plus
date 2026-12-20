@@ -1141,6 +1141,7 @@ PMP 通过本地控制通道向外部工具（`pmp` 客户端、PPB、Web 后端
 **设计原则：**
 - PMP 不依赖任何消费者——没有连接时 PMP 正常运行
 - **OpenUDS 是唯一的本地控制面 RPC**：`pmp` TUI/CLI 客户端与外部工具都走它；不再存在第二套本地控制通道
+- **客户端目录也经 OpenUDS**：`pmp capabilities [--json]` 调用只读 RPC `capabilities` 查询 daemon 宿主能力目录；`pmp` TUI 的 `Ctrl-P` 命令面板与 `Tab` 补全调用只读 RPC `commands` 读取 daemon 控制台命令目录；客户端不内置能力或命令列表
 - 默认启用（`openuds.enabled: true`）；`socket_path` 留空时按平台解析：Unix 为 `$PMP_SOCKET` → `$XDG_RUNTIME_DIR/pmp/pmp.sock` → `/run/pmp/pmp.sock`；Windows 为 `$PMP_SOCKET` → `\\.\pipe\pmp-<current-user-sid>-<hash>`
 - 本地信任：Unix 用 `SO_PEERCRED` 同 UID；Windows 用管道 ACL + 客户端进程 token（同用户或 Administrators）；`auth_token` 非空时额外要求 token
 - `pmpd` 是 headless 守护进程；`pmp` 是独立客户端（TUI/CLI），不内嵌于服务端
@@ -1219,7 +1220,7 @@ Windows 客户端（`pmp`）与服务端（`pmpd`）使用同一解析规则。�
 
 ### 命令（外部工具 → PMP）
 
-以下为常用命令；完整集合以 `src/openuds/dispatch.rs` 为准。
+以下为常用命令；完整集合以 `src/openuds/dispatch.rs` 为准。只读命令（`capabilities`、`commands`、`room.list`、`server.status` 等）经 `core_service` 只读注册表（`READONLY_METHODS`）分发；修改状态的命令直接走分发器。
 
 #### 房间管理
 
@@ -1306,6 +1307,15 @@ Windows 客户端（`pmp`）与服务端（`pmpd`）使用同一解析规则。�
 | `runtime.actors` | — | Actor 状态 |
 | `runtime.persistence` | — | 持久化统计 |
 | `runtime.phira` | — | Phira 客户端统计 |
+
+#### 目录查询（只读）
+
+以下命令为只读 RPC，经 `core_service` 只读注册表分发（与 `room.list`/`server.status` 同一路径）；`pmp` 客户端与外部工具共用。
+
+| 命令 | 参数 | 说明 |
+|------|------|------|
+| `capabilities` | — | 宿主能力目录：`capabilities::catalog_json()` 的 JSON 数组（每项含 `name`/`sensitive`/`description`/`wit_functions`，按 `name` 排序）；`pmp capabilities [--json]` 经此 RPC 查询 |
+| `commands` | — | 控制台命令目录 `{commands: [{name, group, description, usage, audience}]}`；来自 daemon `state.command_registry`，按 `name` 排序，`audience` 取 `primary`/`advanced`/`developer`；供 `pmp` TUI 命令面板/`Tab` 补全与外部工具使用 |
 
 #### 事件订阅
 

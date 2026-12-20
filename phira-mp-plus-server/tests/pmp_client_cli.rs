@@ -199,6 +199,8 @@ async fn handle_connection(mut stream: ServerStream) {
                         let text = params.get("command").and_then(Value::as_str).unwrap_or("");
                         response(id, Ok(json!({"output": [format!("ran: {text}")]})))
                     }
+                    "capabilities" => response(id, Ok(stub_capabilities())),
+                    "commands" => response(id, Ok(stub_commands())),
                     other => response(
                         id,
                         Err(("UNKNOWN".to_string(), format!("unknown command: {other}"))),
@@ -209,6 +211,41 @@ async fn handle_connection(mut stream: ServerStream) {
             _ => {}
         }
     }
+}
+
+fn stub_alpha_capability() -> Value {
+    json!({
+        "name": "alpha.admin",
+        "sensitive": true,
+        "description": "Stub sensitive capability.",
+        "wit_functions": [],
+    })
+}
+
+fn stub_zeta_capability() -> Value {
+    json!({
+        "name": "zeta.read",
+        "sensitive": false,
+        "description": "Stub readable capability.",
+        "wit_functions": ["zeta.read"],
+    })
+}
+
+/// Stub capability catalog; deliberately unsorted so the client-side sort is
+/// observable.
+fn stub_capabilities() -> Value {
+    Value::Array(vec![stub_zeta_capability(), stub_alpha_capability()])
+}
+
+fn stub_commands() -> Value {
+    let entry = json!({
+        "name": "help",
+        "group": "core",
+        "description": "Show command help.",
+        "usage": "help [command]",
+        "audience": "primary",
+    });
+    json!({"commands": [entry]})
 }
 
 fn response(id: Value, result: Result<Value, (String, String)>) -> Value {
@@ -379,26 +416,79 @@ fn status_events_and_exec_work_over_openuds() {
 }
 
 #[test]
-fn capabilities_are_available_without_a_daemon_and_expose_no_ui_interface() {
-    let child = Command::new(env!("CARGO_BIN_EXE_pmp"))
-        .args(["capabilities", "--json"])
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .expect("spawn pmp capabilities");
-    let output = wait_with_timeout(child, "");
+fn capabilities_json_comes_from_the_daemon_catalog() {
+    let server = StubServer::start();
+    let output = run_pmp(Some(&server), &["capabilities", "--json"], "");
     assert!(
         output.status.success(),
         "capabilities failed: {}",
         text(&output.stderr)
     );
     let catalog: Value = serde_json::from_slice(&output.stdout).expect("capabilities JSON");
-    let rendered = catalog.to_string();
+    let expected = Value::Array(vec![stub_alpha_capability(), stub_zeta_capability()]);
+    assert_eq!(catalog, expected, "catalog must come from the daemon stub");
+    let pretty = serde_json::to_string_pretty(&expected).expect("render expected JSON");
+    assert_eq!(text(&output.stdout), format!("{pretty}\n"));
     assert!(
-        !rendered.contains("\"ui."),
-        "plugin UI capability leaked: {rendered}"
+        !text(&output.stdout).contains("state.read"),
+        "the client must not merge its local catalog:\n{}",
+        text(&output.stdout)
     );
+}
+
+#[test]
+fn capabilities_text_mode_renders_the_daemon_catalog() {
+    let server = StubServer::start();
+    let output = run_pmp(Some(&server), &["capabilities"], "");
+    assert!(
+        output.status.success(),
+        "capabilities failed: {}",
+        text(&output.stderr)
+    );
+    let expected = concat!(
+        "alpha.admin [sensitive]\n",
+        "  Stub sensitive capability.\n",
+        "  wit: (none; reachable through api-call methods)\n",
+        "\n",
+        "zeta.read\n",
+        "  Stub readable capability.\n",
+        "  wit: zeta.read\n",
+    );
+    assert_eq!(text(&output.stdout), expected);
+}
+
+#[test]
+fn capabilities_fail_when_the_daemon_is_unreachable() {
+    let (endpoint, cleanup) = test_endpoint("missing-capabilities");
+    for args in [vec!["capabilities"], vec!["capabilities", "--json"]] {
+        let child = Command::new(env!("CARGO_BIN_EXE_pmp"))
+            .arg("--socket")
+            .arg(&endpoint)
+            .args(&args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("spawn pmp capabilities");
+        let output = wait_with_timeout(child, "");
+        assert!(
+            !output.status.success(),
+            "pmp {args:?} unexpectedly succeeded without a daemon"
+        );
+        let stderr = text(&output.stderr);
+        assert!(
+            stderr.contains("cannot connect to OpenUDS control endpoint"),
+            "connection error missing for {args:?}:\n{stderr}"
+        );
+        assert!(
+            text(&output.stdout).is_empty(),
+            "capabilities must not print a local catalog without a daemon:\n{}",
+            text(&output.stdout)
+        );
+    }
+    if let Some(dir) = cleanup {
+        let _ = std::fs::remove_dir_all(dir);
+    }
 }
 
 #[test]

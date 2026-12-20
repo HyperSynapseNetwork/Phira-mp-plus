@@ -70,6 +70,29 @@ fn daemon_is_headless_and_client_is_separate() {
 }
 
 #[test]
+fn client_catalogs_are_served_by_daemon_rpcs() {
+    let src = server_src();
+    let client = std::fs::read_to_string(src.join("bin/pmp.rs")).expect("read pmp.rs");
+    assert!(
+        client.contains("client.capabilities().await"),
+        "pmp capabilities must query the daemon through the capabilities RPC"
+    );
+    assert!(
+        !client.contains("catalog_json()") && !client.contains("catalog_text()"),
+        "pmp must not render a local capability catalog without the daemon"
+    );
+    let tui = std::fs::read_to_string(src.join("ui_client/tui.rs")).expect("read tui.rs");
+    assert!(
+        tui.contains("client.commands().await"),
+        "the TUI command palette must load the daemon command catalog"
+    );
+    assert!(
+        !tui.contains("PALETTE_COMMANDS"),
+        "the client must not keep a hardcoded command palette"
+    );
+}
+
+#[test]
 fn cargo_defines_the_daemon_and_client_binaries() {
     let manifest =
         std::fs::read_to_string(workspace_root().join("phira-mp-plus-server/Cargo.toml"))

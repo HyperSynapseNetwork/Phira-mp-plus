@@ -20,11 +20,13 @@ use crate::server::PlusServerState;
 
 /// Read-only OpenUDS commands served through the core service registry.
 ///
-/// Every entry only reads live state, history caches, persistent history or
-/// runtime statistics. Commands that mutate server state are deliberately not
-/// listed.
+/// Every entry only reads live state, history caches, persistent history,
+/// runtime statistics or the daemon's capability/command catalogs. Commands
+/// that mutate server state are deliberately not listed.
 pub const READONLY_METHODS: &[&str] = &[
     "admin.id_list",
+    "capabilities",
+    "commands",
     "logs.history",
     "logs.input",
     "persist.judges",
@@ -84,6 +86,8 @@ async fn call_readonly_command(
     use crate::openuds::dispatch;
     match method {
         "admin.id_list" => dispatch::cmd_admin_id_list(state, params).await,
+        "capabilities" => dispatch::cmd_capabilities().await,
+        "commands" => dispatch::cmd_commands(state).await,
         "logs.history" => dispatch::cmd_logs_history(state, params).await,
         "logs.input" => dispatch::cmd_logs_input(state, params).await,
         "persist.judges" => dispatch::cmd_persist_judges(state, params).await,

@@ -257,6 +257,16 @@ impl OpenUdsClient {
             .await
     }
 
+    /// `capabilities` query: the daemon's host capability catalog.
+    pub async fn capabilities(&mut self) -> Result<Value, ClientError> {
+        self.request("capabilities", json!({})).await
+    }
+
+    /// `commands` query: the daemon's console command catalog.
+    pub async fn commands(&mut self) -> Result<Value, ClientError> {
+        self.request("commands", json!({})).await
+    }
+
     /// Execute an administrative console command through `cli.execute`.
     pub async fn exec(&mut self, command: &str) -> Result<Vec<String>, ClientError> {
         let data = self
@@ -339,6 +349,16 @@ mod tests {
             .expect("write frame");
     }
 
+    fn stub_capability_catalog() -> Value {
+        let entry = json!({
+            "name": "stub.read",
+            "sensitive": false,
+            "description": "stub",
+            "wit_functions": [],
+        });
+        Value::Array(vec![entry])
+    }
+
     /// Minimal OpenUDS stand-in: authenticates, answers status/history and
     /// drains subscriptions.
     async fn serve_commands(mut stream: ServerStream) {
@@ -367,6 +387,8 @@ mod tests {
                     let data = match command {
                         "server.status" => json!({"running": true}),
                         "logs.history" => json!({"entries": [], "lines": []}),
+                        "capabilities" => stub_capability_catalog(),
+                        "commands" => json!({"commands": [{"name": "help"}]}),
                         _ => json!({}),
                     };
                     write_json(
@@ -395,6 +417,10 @@ mod tests {
         assert_eq!(status["running"], json!(true));
         let history = client.logs_history(5).await.expect("history");
         assert!(history["entries"].is_array());
+        let capabilities = client.capabilities().await.expect("capabilities");
+        assert_eq!(capabilities[0]["name"], json!("stub.read"));
+        let commands = client.commands().await.expect("commands");
+        assert_eq!(commands["commands"][0]["name"], json!("help"));
         drop(client);
         server.abort();
 
