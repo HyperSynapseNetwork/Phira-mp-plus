@@ -88,7 +88,11 @@ async fn system_host_transfer_keeps_new_host_without_protocol_chat() {
 #[test]
 fn handler_does_not_emit_duplicate_host_or_admin_start_chats() {
     let source = include_str!("../src/room_actor/handler.rs");
-    for key in ["host-transferred-to", "user-became-host", "admin-started-game"] {
+    for key in [
+        "host-transferred-to",
+        "user-became-host",
+        "admin-started-game",
+    ] {
         assert!(
             !source.contains(key),
             "handler must not send the duplicate system chat `{key}`"
