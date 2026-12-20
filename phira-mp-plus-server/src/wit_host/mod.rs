@@ -1085,6 +1085,10 @@ mod wit_trait_impls {
         fn list_handlers(
             &mut self,
         ) -> Result<Vec<wit::phira::plugin::phira_handler::HandlerDescriptor>, String> {
+            // The catalog declares `phira-handler.list-handlers` under the
+            // `handler` capability; enforce it here so the declared mapping is
+            // also the enforced mapping.
+            self.require_capability("handler")?;
             let registry = self
                 .ctx
                 .api_handlers
@@ -1104,6 +1108,10 @@ mod wit_trait_impls {
         }
 
         fn request_capability(&mut self, _capability: String) -> Result<bool, String> {
+            // `phira-handler.request-capability` is declared under the
+            // `handler` capability; plugins without it are rejected before the
+            // default deny below.
+            self.require_capability("handler")?;
             // By default, deny dynamic capability requests.
             // Admin plugins with special permissions may override this.
             Ok(false)

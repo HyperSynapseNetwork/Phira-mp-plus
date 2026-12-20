@@ -8,13 +8,19 @@
 //! interfaces declared in `wit/phira-plugin.wit`. Capabilities that are only
 //! reachable through the generic `api-call` dispatch (file access and
 //! cross-plugin calls) have no dedicated WIT function; they are gated per
-//! method by the host's method-to-capability map. Host functions without any
-//! capability (`log`, `generate-uuid`, `current-time-ms`, `api-call`) are
-//! deliberately absent: they expose no host state, or delegate capability
+//! api-call method by the exact/prefix rules declared in this module
+//! ([`required_capability`]). Host functions without any capability (`log`,
+//! `generate-uuid`, `current-time-ms`, `api-call`, and `get-node-public-key`)
+//! are deliberately absent: they expose no host state, or delegate capability
 //! checks to the per-method map.
 //!
-//! [`catalog_json`] is the machine-readable form (for example a future
-//! `capabilities` command) and [`catalog_text`] the review form. Both are
+//! This table (plus the api-call operation rules below) is the only place in
+//! the host where plugin capability identifiers are declared; default grants,
+//! manifest validation, WIT/api-call gating and the published documentation
+//! tables are derived from or checked against it.
+//!
+//! [`catalog_json`] is the machine-readable form (used by the `pmp
+//! capabilities` command) and [`catalog_text`] the review form. Both are
 //! sorted by capability name so their output is stable.
 
 /// Metadata for a capability a plugin can be granted.
@@ -152,7 +158,6 @@ define_capabilities! {
         sensitive: true,
         description: "Sign, verify and hash data with the host node key.",
         wit_functions: [
-            "phira-crypto.get-node-public-key",
             "phira-crypto.sha256",
             "phira-crypto.sign",
             "phira-crypto.verify",
@@ -210,6 +215,107 @@ define_capabilities! {
             "phira-user-mgmt.unban-user",
         ],
     },
+}
+
+/// `api-call` methods that require no capability: pure helpers that expose no
+/// host state. Kept next to the capability table so capability ownership is
+/// declared in exactly one place.
+const UNGATED_API_METHODS: &[&str] = &["uuid.v4", "time.now"];
+
+/// Sentinel returned for an `api-call` method without an explicit rule. The
+/// host fails closed: a sentinel capability can never be granted, so an
+/// unmapped method is always rejected.
+pub const UNSUPPORTED_CAPABILITY: &str = "__unsupported";
+
+/// Exact `api-call` method name -> capability that governs it.
+///
+/// Exact rules are evaluated before the prefix rules, so `user.kick`
+/// (admin) wins over the `user.` prefix (state.read) and every mutating
+/// `room.*` operation (room.manage) wins over the `room.` read prefix.
+const EXACT_API_METHODS: &[(&str, &str)] = &[
+    // admin
+    ("user.kick", "admin"),
+    ("cli.execute", "admin"),
+    // room.manage: mutating room operations
+    ("room.create_empty", "room.manage"),
+    ("room.kick", "room.manage"),
+    ("room.set_host", "room.manage"),
+    ("room.clear_host", "room.manage"),
+    ("room.set_lock", "room.manage"),
+    ("room.force_move", "room.manage"),
+    ("room.set_hidden", "room.manage"),
+    ("room.set_persistent_empty", "room.manage"),
+    ("room.set_phira_api_endpoint", "room.manage"),
+    ("room.clear_phira_api_endpoint", "room.manage"),
+    ("room.set_tournament", "room.manage"),
+    ("room.set_live", "room.manage"),
+    ("room.set_chart", "room.manage"),
+    ("room.set_cycle", "room.manage"),
+    ("room.close", "room.manage"),
+    // state.read: read-only queries
+    ("state.query", "state.read"),
+    ("rooms.list", "state.read"),
+    ("rooms.by_name", "state.read"),
+    ("rooms.by_user", "state.read"),
+    ("rooms.history", "state.read"),
+    ("rooms.chat_history", "state.read"),
+    ("auth.visited_count", "state.read"),
+    ("auth.unique_visitor_count", "state.read"),
+    ("auth.total_visit_count", "state.read"),
+    ("user_name", "state.read"),
+    ("users.list", "state.read"),
+    ("user.is_online", "state.read"),
+    ("playtime.leaderboard", "state.read"),
+    // send
+    ("send_room_chat", "send"),
+    // file access and cross-plugin calls
+    ("file.read", "file.read"),
+    ("file.write", "file.write"),
+    ("plugin.api_call", "plugin.call"),
+    ("plugin.api_register", "plugin.register"),
+];
+
+/// `api-call` method prefix -> capability that governs it (first matching
+/// prefix wins; exact rules above take precedence).
+const PREFIX_API_METHODS: &[(&str, &str)] = &[
+    ("admin.", "admin"),
+    ("ban.", "admin"),
+    ("room.", "state.read"),
+    ("player.", "state.read"),
+    ("round.", "state.read"),
+    ("user.", "state.read"),
+    ("persist.", "state.read"),
+    ("runtime.", "state.read"),
+    ("benchmark.", "state.read"),
+    ("send.", "send"),
+    ("ext.", "ext"),
+    ("config.", "config"),
+    ("http.", "http"),
+    ("sse.", "http"),
+    ("crypto.", "crypto"),
+    ("timer.", "timer"),
+    ("tcp.", "tcp"),
+];
+
+/// Resolve the capability that governs an `api-call` method.
+///
+/// Returns `None` for ungated helpers, the owning capability for a declared
+/// rule, and [`UNSUPPORTED_CAPABILITY`] for anything unknown (fail closed).
+pub fn required_capability(method: &str) -> Option<&'static str> {
+    if UNGATED_API_METHODS.contains(&method) {
+        return None;
+    }
+    for (name, capability) in EXACT_API_METHODS {
+        if *name == method {
+            return Some(*capability);
+        }
+    }
+    for (prefix, capability) in PREFIX_API_METHODS {
+        if method.starts_with(*prefix) {
+            return Some(*capability);
+        }
+    }
+    Some(UNSUPPORTED_CAPABILITY)
 }
 
 /// Look up a capability by manifest identifier.
@@ -282,8 +388,10 @@ mod tests {
         ["state.read", "send", "ext", "config", "timer", "room-state"];
 
     /// Host functions that are exposed without a capability. `api-call` is
-    /// checked per method by the host's method-to-capability map.
-    const UNGATED_HOST_FUNCTIONS: [&str; 4] = [
+    /// checked per method by the api-call rules below; `get-node-public-key`
+    /// only returns the public host key and is documented as a public API.
+    const UNGATED_HOST_FUNCTIONS: [&str; 5] = [
+        "phira-crypto.get-node-public-key",
         "phira-host.api-call",
         "phira-host.current-time-ms",
         "phira-host.generate-uuid",
@@ -514,6 +622,86 @@ mod tests {
         assert!(
             unknown.is_empty(),
             "capability map references functions missing from the WIT file: {unknown:?}"
+        );
+    }
+
+    #[test]
+    fn operation_rules_reference_declared_capabilities_only() {
+        let mut exact = BTreeSet::new();
+        for (method, capability) in EXACT_API_METHODS {
+            assert!(
+                lookup(capability).is_some(),
+                "exact api-call rule '{method}' references undeclared capability '{capability}'"
+            );
+            assert!(
+                exact.insert(*method),
+                "duplicate exact api-call rule for '{method}'"
+            );
+        }
+        let mut prefixes = BTreeSet::new();
+        for (prefix, capability) in PREFIX_API_METHODS {
+            assert!(
+                lookup(capability).is_some(),
+                "prefix api-call rule '{prefix}' references undeclared capability '{capability}'"
+            );
+            assert!(
+                prefixes.insert(*prefix),
+                "duplicate prefix api-call rule for '{prefix}'"
+            );
+            assert!(
+                prefix.ends_with('.'),
+                "prefix rule '{prefix}' must end with a dot"
+            );
+        }
+        for method in UNGATED_API_METHODS {
+            assert!(
+                !EXACT_API_METHODS.iter().any(|(name, _)| *name == *method),
+                "ungated method '{method}' must not have an exact rule"
+            );
+            assert!(
+                !PREFIX_API_METHODS
+                    .iter()
+                    .any(|(prefix, _)| method.starts_with(*prefix)),
+                "ungated method '{method}' must not be covered by a prefix rule"
+            );
+        }
+        assert!(
+            lookup(UNSUPPORTED_CAPABILITY).is_none(),
+            "the unsupported sentinel must never be a grantable capability"
+        );
+    }
+
+    #[test]
+    fn required_capability_prefers_exact_rules_and_fails_closed() {
+        // Pure helpers expose no host state.
+        assert_eq!(required_capability("uuid.v4"), None);
+        assert_eq!(required_capability("time.now"), None);
+        // Exact rules win over broader read prefixes.
+        assert_eq!(required_capability("user.kick"), Some("admin"));
+        assert_eq!(required_capability("cli.execute"), Some("admin"));
+        assert_eq!(required_capability("admin.list"), Some("admin"));
+        assert_eq!(required_capability("ban.add"), Some("admin"));
+        assert_eq!(required_capability("room.set_lock"), Some("room.manage"));
+        assert_eq!(required_capability("room.set_chart"), Some("room.manage"));
+        assert_eq!(
+            required_capability("rooms.chat_history"),
+            Some("state.read")
+        );
+        assert_eq!(required_capability("room.list"), Some("state.read"));
+        assert_eq!(required_capability("send_room_chat"), Some("send"));
+        assert_eq!(required_capability("send.room"), Some("send"));
+        assert_eq!(required_capability("plugin.api_call"), Some("plugin.call"));
+        assert_eq!(
+            required_capability("plugin.api_register"),
+            Some("plugin.register")
+        );
+        assert_eq!(required_capability("file.write"), Some("file.write"));
+        assert_eq!(required_capability("tcp.connect"), Some("tcp"));
+        assert_eq!(required_capability("sse.subscribe"), Some("http"));
+        // Unknown methods fail closed with a sentinel that can never be granted.
+        assert_eq!(
+            required_capability("not.a.real.method"),
+            Some(UNSUPPORTED_CAPABILITY)
         );
     }
 }

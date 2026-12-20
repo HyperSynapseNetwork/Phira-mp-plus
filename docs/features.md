@@ -138,7 +138,8 @@
   - `phira-persistence`：query-events/snapshots/touches/judges/playtime
   - `phira-admin`、`phira-config`、`phira-crypto`、`phira-timer`、`phira-tcp`（连接/监听/收发）、`phira-room-state`、`phira-handler`、`phira-runtime`
 - **通用 api_call / ServerStateQuery**：约 60+ 方法名（http.register_route、sse.register_stream、rooms.history、rooms.chat_history 等）
-- **能力清单**：`.capabilities.json`（16 个可声明能力）；未知能力拒绝加载
+- **能力清单**：（16 个可声明能力）单一源为 `phira-mp-plus-server/src/capabilities/mod.rs`；manifest v2（`<stem>.manifest.json`）内联声明优先，旧 `.capabilities.json` sidecar 兼容回退；未知能力拒绝加载
+- **插件更新与审批**：`plugin update --file <wasm> --sha256 <hex>` 本地安装并校验；新增敏感能力进入待审批（旧版继续服务），`plugin approve` / `plugin reject`；保留最近 3 个备份版本，`plugin rollback` / `plugin versions`；能力审批与回滚命令已登记进命令注册表
 - **WasmRuntimeConfig**：内存 64MB、fuel、栈 2MB、HTTP 超时、并发 8、队列 2048、调用超时 2s、init 超时 10s
 - **插件状态**：Loaded/Enabled/Disabled/Error(quarantined)
 

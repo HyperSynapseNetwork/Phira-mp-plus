@@ -2,6 +2,33 @@
 
 近期版本摘要如下；更早版本见 GitHub Releases 与对应 tag。
 
+## 2.1.3
+
+### Fixed
+
+- 插件能力声明收口到单一源 `phira-mp-plus-server/src/capabilities/mod.rs`：api-call 方法 → 能力规则从 `wasm_host_helpers` 移入能力表，`required_capability` 委托能力表；修正能力目录 / 文档 / 运行时不一致（`phira-crypto.get-node-public-key` 归为公开 API；`phira-handler.list-handlers` 与 `request-capability` 按目录与文档要求强制 `handler` 能力）。
+- `plugin approve` / `plugin reject` / `plugin update` / `plugin rollback` / `plugin versions` 登记进命令注册表（出现在 `help all`、补全与命令面板）。
+
+### Changed
+
+- 文档：`docs/plugin-dev.md`、`docs/cli.md`、`docs/deployment.md`、`docs/features.md` 补齐 manifest v2 内联能力声明、加载顺序与回退、插件更新/审批/回滚命令；`docs/api.md` 能力表与单一源对齐；`scripts/docgen.sh` 改为从 `docs/api.md` 能力表派生（移除过期重复映射）；`scripts/check-docs.py` 增加能力表 / manifest 文档 drift 校验；`docs/development/testing.md` 补 Windows `persistence::wal` 测试与 `check-windows` 说明；`AGENTS.md` / `docs/versioning.md` 更新。
+
+## 2.1.2
+
+### Fixed
+
+- 修复 Windows 上 OpenUDS 控制监听未启动的问题：`server/init.rs` 启动 OpenUDS 的代码仍带 `#[cfg(unix)]`，Windows 服务/前台健康检查通过但 `\\.\pipe\pmp-<sid>-<hash>` 不存在、`pmp status` / `pmp attach` 无法连接（os error 2）；现在 Windows 同样启动命名管道控制面。
+- 修复 `session_telemetry.rs` 中 OpenUDS touches/judges 流投递被 `#[cfg(unix)]` 门控的问题；Windows 上事件/流订阅与 Unix 一致。
+- 新增结构守卫测试：OpenUDS server 启动与 touches/judges 流投递不得再被 Unix-only 门控。
+
+## 2.1.1
+
+### Fixed
+
+- 修复 Windows 上 WAL / instance marker 的父目录 fsync 失败导致持久化 worker 在启动恢复阶段进入 degraded、健康门禁超时（`install.ps1` exit 8）的问题：新增平台 helper `sync_parent_dir()`（Unix 保持父目录 fsync；Windows 为 no-op），WAL 新建/回滚/升级/compact/损坏备份/截断与 dead-letter 统一使用；Unix 行为与错误语义不变。
+- 修复 Windows 上 WAL 追加句柄无法执行回滚截断（`set_len` Access Denied）的问题：回滚截断失败时改用独立写句柄截断，追加句柄继续在 EOF 追加。
+- `check-windows` 新增 `persistence::wal` 测试（38 项，含 `sync_parent_dir` 回归与截断回滚）。
+
 ## 2.1.0
 
 ### Added

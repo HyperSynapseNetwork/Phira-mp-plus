@@ -4,8 +4,8 @@
 
 - **HTTP / SSE / WebSocket** — 内部 HTTP/SSE/WS 端口（默认 12347）
 - **插件 API** — WASM 插件的 WIT host API 参考（对应 `wit/phira-plugin.wit`）
-- **Capability 映射表** — 插件能力声明与 WIT 方法的映射（手写概览）
-- **OpenUDS** — Unix Domain Socket 管理 API
+- **Capability 映射表** — 插件能力声明与 WIT 方法的映射（单一源 `phira-mp-plus-server/src/capabilities/mod.rs`，`scripts/check-docs.py` 做 drift 校验）
+- **OpenUDS** — 本地控制 API（Unix Domain Socket / Windows Named Pipe）
 
 ---
 
@@ -1119,7 +1119,7 @@ Get registered command stats.
 | `http` | phira-host.`http-request` | ❌ 需 manifest |
 | `room.manage` | phira-room-mgmt.`create-empty-room`, phira-room-mgmt.`kick-from-room`, phira-room-mgmt.`transfer-host`, phira-room-mgmt.`set-host`, phira-room-mgmt.`set-room-lock`, phira-room-mgmt.`set-room-hidden`, phira-room-mgmt.`set-room-tournament`, phira-room-mgmt.`set-room-live`, phira-room-mgmt.`close-room`, phira-room-mgmt.`set-room-phira-api-endpoint` | ❌ 需 manifest |
 | `admin` | phira-user-mgmt.`kick-user`, phira-user-mgmt.`ban-user`, phira-user-mgmt.`unban-user`, phira-user-mgmt.`get-ban-list`, phira-user-mgmt.`is-banned`, phira-admin.`list-admin-ids`, phira-admin.`is-admin`, phira-admin.`add-admin-id`, phira-admin.`remove-admin-id`, phira-admin.`set-admin-ids` | ❌ 需 manifest |
-| `crypto` | phira-crypto.`sign`, phira-crypto.`verify`, phira-crypto.`sha256`, phira-crypto.`get-node-public-key` | ❌ 需 manifest |
+| `crypto` | phira-crypto.`sign`, phira-crypto.`verify`, phira-crypto.`sha256` | ❌ 需 manifest |
 | `timer` | phira-timer.`set-timer`, phira-timer.`clear-timer` | ✅ |
 | `tcp` | phira-tcp.`connect`, phira-tcp.`listen`, phira-tcp.`send`, phira-tcp.`accept`, phira-tcp.`recv`, phira-tcp.`close`, phira-tcp.`peer-addr` | ❌ 需 manifest |
 | `room-state` | phira-room-state.`get-room-state`, phira-room-state.`get-room-players`, phira-room-state.`get-player-status`, phira-room-state.`list-rooms` | ✅ |

@@ -114,10 +114,10 @@ cp target/wasm32-unknown-unknown/release/my_plugin.component.wasm \
 
 ## Capability 清单
 
-宿主使用插件文件的稳定 ID 读取同目录 sidecar。例如 `plugins/my-plugin.wasm` 对应：
+宿主从 `phira-mp-plus-server/src/capabilities/mod.rs` 的**单一能力表**读取可声明能力、敏感标记、默认授予与 WIT/api-call 方法映射；manifest 与旧 sidecar 都按同一张表校验。推荐在 manifest v2 里内联声明所需能力（`plugins/my-plugin.manifest.json`，见下文「Manifest 与 Capabilities」）；旧版 sidecar `plugins/my-plugin.capabilities.json` 仍兼容：
 
 ```json
-// plugins/my-plugin.capabilities.json
+// plugins/my-plugin.capabilities.json（旧格式；只在没有 manifest 时回退读取）
 {
   "capabilities": ["state.read", "send", "http"]
 }
@@ -125,7 +125,9 @@ cp target/wasm32-unknown-unknown/release/my_plugin.component.wasm \
 
 允许值为 `state.read`、`send`、`ext`、`config`、`file.read`、`file.write`、`plugin.call`、`plugin.register`、`http`、`room.manage`、`admin`、`crypto`、`timer`、`tcp`、`room-state`、`handler`。未知值会拒绝加载。`room.manage`、`admin` 和 `http` 等能力必须显式授予；不要用可变的插件显示名称作为授权身份。
 
-缺少 sidecar 时仅获得 `state.read`、`send`、`ext`、`config`、`timer`、`room-state`；其余能力必须显式授予。插件应提交最小 capability 清单，不要依赖默认集合。
+没有 manifest 与 sidecar 时仅获得 `state.read`、`send`、`ext`、`config`、`timer`、`room-state`；其余能力必须显式授予。插件应提交最小 capability 清单，不要依赖默认集合。
+
+`pmp capabilities [--json]` 打印该能力目录；`docs/api.md` 的 Capability 映射表列出每个能力覆盖的 WIT 方法（由 `scripts/check-docs.py` 与单一源做 drift 校验）。
 
 ## 资源与超时语义
 
@@ -304,17 +306,38 @@ PMP 插件状态机：`加载 → 验证 → 启用 → 运行 → 禁用 → �
 
 ### Manifest 与 Capabilities
 
-插件需在 `.wasm` 同级目录放置 `{name}.capabilities.json`：
+插件用 **manifest v2** 声明身份与能力：在 `<stem>.wasm` 同目录放置 `<stem>.manifest.json`（推荐，能力内联在 manifest 里）：
 
 ```json
 {
-  "capabilities": ["state.read", "send"]
+  "schema_version": 2,
+  "name": "my-plugin",
+  "version": "1.0.0",
+  "api_version": 3,
+  "author": "…",
+  "description": "…",
+  "capabilities": ["state.read", "send", "http"]
 }
 ```
 
-缺省仅授予 `default_capabilities` 的低权限集合（`state.read`、`send`、`ext`、`config`、`timer`、`room-state`）。HTTP、TCP、文件、加密、handler、插件调用、房间管理和管理员能力必须由 manifest 显式授予。**动态**能力请求（`request-capability`）默认拒绝。
+| 字段 | 必填 | 说明 |
+|---|---|---|
+| `schema_version` | 是 | 必须为 `2`；其他版本拒绝加载 |
+| `name` | 是 | 稳定插件名（1–128 字符，字母/数字/`_`/`-`/`.`） |
+| `version` | 是 | SemVer（`major.minor.patch`，可带 `-pre`/`+build`） |
+| `api_version` | 是 | 必须为 `3`（WIT ABI v3） |
+| `author` / `description` | 否 | 展示信息 |
+| `entry` | 否 | 入口 `.wasm` 文件名；缺省由 manifest 文件 stem 推导 |
+| `capabilities` | 否 | 请求的能力名数组；空/缺省 = 仅默认授予；重复或未知能力拒绝加载 |
+| `update.repository` | 否 | `owner/repo` 形式的更新来源（当前只做格式校验；`plugin update` 只支持本地文件） |
 
-插件 API/事件调用按插件实例串行执行，不支持配置并发上限；capabilities.json 中的 `max_concurrent_calls` 不会被读取，设置它没有任何效果。
+能力声明解析顺序：`<stem>.manifest.json` → 旧版 `<stem>.capabilities.json` sidecar → 默认授予（`state.read`、`send`、`ext`、`config`、`timer`、`room-state`）。manifest 存在时以 manifest 为准；sidecar 继续兼容旧插件。HTTP、TCP、文件、加密、handler、插件调用、房间管理和管理员能力必须显式授予。**动态**能力请求（`request-capability`）默认拒绝（并且需要 `handler` 能力）。
+
+**更新、审批与回滚**：
+
+- `plugin update <name> --file <wasm> --sha256 <hex> [--manifest <json>]`：从本地文件安装更新并校验 SHA-256。若新版本**新增敏感能力**，更新进入待审批：**旧版本继续服务**，`plugin list` / `plugin info` 展示待审批版本；`plugin approve <name>` 批准并切换，`plugin reject <name>` 丢弃待审批更新。
+- 应用更新/回滚前保留当前版本备份（最多保留最近 3 个版本）；`plugin versions <name>` 查看当前/待审批/备份版本，`plugin rollback <name>` 回滚到上一个备份版本。
+- 插件 API/事件调用按插件实例串行执行，不支持配置并发上限；`max_concurrent_calls` 不会被读取，设置它没有任何效果。
 
 ### 构建与部署
 
@@ -324,7 +347,8 @@ wasm-tools component new \
   target/wasm32-unknown-unknown/release/my_plugin.wasm \
   -o my_plugin.component.wasm
 cp my_plugin.component.wasm plugins/
-cp my_plugin.capabilities.json plugins/
+cp my_plugin.manifest.json plugins/     # manifest v2（内联能力声明）
+# 旧插件仍可放 my_plugin.capabilities.json（仅在缺少 manifest 时回退读取）
 ```
 
 热加载：`plugin reload`
