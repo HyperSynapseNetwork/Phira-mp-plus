@@ -52,7 +52,7 @@
 | 了解功能与相对官方 phira-mp 的差异 | [功能总览](docs/features.md) |
 | 写插件 / 查插件 API 与能力 | [插件开发指南](docs/plugin-dev.md) · [对外 API 与能力表](docs/api.md) |
 | 集成 HTTP/SSE/WS、OpenUDS 或外部工具 | [对外 API](docs/api.md) · [CLI 手册](docs/cli.md) |
-| 读懂实现、参与开发 | [架构](docs/development/architecture.md) · [测试指南](docs/development/testing.md) · [贡献指南](CONTRIBUTING.md) · [AGENTS.md](AGENTS.md) |
+| 读懂实现、参与开发 | [架构](docs/development/architecture.md) · [测试指南](docs/development/testing.md) · [贡献指南](CONTRIBUTING.md) · [文档贡献](docs/development/docs-contributing.md) · [AGENTS.md](AGENTS.md) |
 | 版本、安全、隐私与变更 | [版本策略](docs/versioning.md) · [SECURITY](SECURITY.md) · [隐私政策](docs/privacy-policy.md) · [更新日志](CHANGELOG.md) |
 
 终端兼容性与 TUI 用法见 [CLI 手册](docs/cli.md)；欢迎语、限流、保留策略等配置见[配置参考](docs/reference/config.md)。
@@ -108,7 +108,7 @@ Phira-mp+ 整体采用 **Apache License, Version 2.0** — 详见 [LICENSE](LICE
 
 ## 贡献
 
-欢迎通过 Issues 或 PR 反馈问题、参与改进；提交前请阅读 [CONTRIBUTING.md](CONTRIBUTING.md) 与[文档地图](docs/README.md)，安全漏洞请按 [SECURITY.md](SECURITY.md) 私下报告。
+欢迎通过 Issues 或 PR 反馈问题、参与改进；提交前请阅读 [CONTRIBUTING.md](CONTRIBUTING.md)、[文档贡献指南](docs/development/docs-contributing.md) 与[文档地图](docs/README.md)，安全漏洞请按 [SECURITY.md](SECURITY.md) 私下报告。
 
 ## 致谢
 

@@ -32,7 +32,8 @@
 2. [AGENTS.md](../AGENTS.md)：仓库结构、入口与状态 owner、构建/测试命令、关键不变量。
 3. [架构](development/architecture.md)：系统边界、代码地图、Actor/持久化/插件与关键不变量；持久化模型见[持久化与数据一致性](development/persistence.md)，数据表见[数据存储总览](development/data-model.md)。
 4. [测试指南](development/testing.md)：20 个集成测试 target、PostgreSQL/内嵌 PG 测试、CI job 与单跑方式。
-5. [错误码与 CLI 参考（英文）](development/error-codes.en.md) 与 [CHANGELOG](../CHANGELOG.md)。
+5. [文档贡献指南](development/docs-contributing.md)：文档归属、自动校验、写作/格式、按改动类型的检查清单、迁移与术语约定（改文档前先读）。
+6. [错误码与 CLI 参考（英文）](development/error-codes.en.md) 与 [CHANGELOG](../CHANGELOG.md)。
 
 ### 安全与审计
 
@@ -71,11 +72,14 @@
 | [development/persistence.md](development/persistence.md) | 持久化模型：事务权威、写入顺序/确认语义、Touch/Judge 批写、HighFrequency 内部语义 | 改持久化/排障深入 |
 | [development/data-model.md](development/data-model.md) | 房间/用户内存数据、22 张 PostgreSQL 表、保留与隐私边界 | 看数据模型/表清单 |
 | [development/testing.md](development/testing.md) | 测试目标、PG/内嵌 PG 测试、CI job | 加测试、复现 CI |
+| [development/docs-contributing.md](development/docs-contributing.md) | 文档归属/自动校验/写作/迁移/术语约定 | 改文档前 |
 | [development/error-codes.en.md](development/error-codes.en.md) | 退出码、CLI 参考与错误消息格式（英文） | 自动化/外部工具 |
 | [operations/config-schema.json](operations/config-schema.json) | `server_config.yml` 的 JSON Schema | 编辑器校验、配置字段查询 |
 | [logo/phira-mp-banner.svg](logo/phira-mp-banner.svg) | 项目横幅 | — |
 
 ## 文档维护约定
+
+> 以下为摘要；完整规范（按改动类型的检查清单、迁移/拆分步骤、术语速查）见[文档贡献指南](development/docs-contributing.md)。
 
 - **一事实一归属**：配置字段与默认值以 [`docs/operations/config-schema.json`](operations/config-schema.json) 和 `phira-mp-plus-server/src/server/config.rs` 为准，参考说明集中写 [`docs/reference/config.md`](reference/config.md)（部署/运维步骤写 [`docs/deployment.md`](deployment.md)）；WIT 接口/函数以 `wit/phira-plugin.wit` 为准，能力以 `phira-mp-plus-server/src/capabilities/mod.rs` 为单一源；CLI 命令以 `phira-mp-plus-server/src/cli/commands/specs/` 为准并集中写 [`docs/cli.md`](cli.md)；测试入口集中写 [`docs/development/testing.md`](development/testing.md)。其它文档只保留摘要并链接到归属页，避免多处手写漂移。
 - **自动校验**（改文档后至少运行第一项；涉及文档契约时以 CI `check` job 为准）：
