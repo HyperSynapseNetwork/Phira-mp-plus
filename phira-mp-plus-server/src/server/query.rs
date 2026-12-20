@@ -159,7 +159,7 @@ pub(crate) fn server_state_query_engine(
                 let phira_http = s.phira_client.stats();
                 let _ = tx.send(Ok(serde_json::json!({
                     "runtime": true,
-                    "note": "Runtime hardening is active: Session and Room management commands are mailbox-only, Room control state has coherent snapshots, and failed database writes are preserved in a local dead-letter journal. Full Room state ownership and enqueue-before crash-consistent WAL remain migration items.",
+                    "note": "Runtime hardening is active: Session and Room management commands are mailbox-only, Room control state has coherent snapshots, and PostgreSQL is the single persistence authority (authoritative events commit before acknowledgement; non-authoritative events are best-effort).",
                     "commands": {"registered": commands},
                     "event_bus": events,
                     "persistence_worker": persistence, "room_command_gateway": room_commands,

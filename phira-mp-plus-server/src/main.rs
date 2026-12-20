@@ -83,6 +83,12 @@ struct Args {
     work_dir: Option<String>,
 
     #[arg(
+        long = "ignore-legacy-wal",
+        help = "Start even when undrained legacy WAL/dead-letter files from a pre-PostgreSQL-authority release are present (the files are ignored, not replayed or deleted)"
+    )]
+    ignore_legacy_wal: bool,
+
+    #[arg(
         long = "service",
         help = "Windows only: run under the Windows Service Control Manager (installed service mode)"
     )]
@@ -225,6 +231,7 @@ async fn run(mut args: Args) -> Result<()> {
         extensions_file: args.extensions_file.clone(),
         disable_cli: true,
     });
+    config.ignore_legacy_wal = args.ignore_legacy_wal;
     config.normalize()?;
     std::fs::create_dir_all("data")?;
     std::fs::create_dir_all(&config.plugins_dir)?;
@@ -316,9 +323,9 @@ async fn run(mut args: Args) -> Result<()> {
         info!(target: "auto_update", "{msg}");
     }
 
-    // Graceful shutdown on SIGINT (Ctrl+C) / SIGTERM so the WAL flush runs to
-    // completion instead of leaving a torn tail frame (which would otherwise
-    // be detected as corruption on the next start).
+    // Graceful shutdown on SIGINT (Ctrl+C) / SIGTERM so accepted events are
+    // drained to PostgreSQL and the high-frequency writer commits pending
+    // Touch/Judge batches before the process exits.
     //
     // The SIGTERM future is built INSIDE the loop: `tokio::select!` has no
     // rule for a `#[cfg]` attribute on an individual branch (and moving a
@@ -732,9 +739,9 @@ async fn run(mut args: Args) -> Result<()> {
     // documented non-zero code so the operator (or a custom supervisor) can
     // tell an update restart from a clean stop and start the new binary.
     // No process is spawned here; systemd/container deployments are refused
-    // before the replacement happens. Sessions/WAL were drained above; if the
-    // shutdown was not durable, fall through to the persistence error path so
-    // a data-loss exit is never disguised as a clean update restart.
+    // before the replacement happens. Sessions/persistence were drained above;
+    // if the shutdown was not durable, fall through to the persistence error
+    // path so a data-loss exit is never disguised as a clean update restart.
     let shutdown_ok = shutdown.is_clean();
     let shutdown_failures = shutdown.failure_summary();
     let restart_requested = phira_mp_plus_server::auto_update::restart_requested();
@@ -937,7 +944,7 @@ async fn run_benchmark_command(command: BenchmarkCommand) -> Result<()> {
 
     // Use the built-in default configuration: the sandbox only needs a
     // configuration snapshot, and reading server_config.yml would make CI
-    // results depend on the runner checkout. No server, DB, plugin or WAL is
+    // results depend on the runner checkout. No server, DB or plugin is
     // started by this path.
     let mut config = PlusConfig::default();
     config.normalize()?;
@@ -1000,10 +1007,10 @@ fn print_startup_guidance(stage: &str, err_text: &str) {
         eprintln!("  2. 设置 postgres 密码：sudo -u postgres psql -c \"ALTER USER postgres PASSWORD '你的密码';\"");
         eprintln!("  3. 建库：sudo -u postgres createdb phira_mp_plus");
         eprintln!("  4. 启动时指定连接：PM_DATABASE_URL=\"postgres://postgres:你的密码@localhost:5432/phira_mp_plus\" ./pmpd-linux-musl");
-    } else if msg.contains("wal") {
+    } else if msg.contains("wal") || msg.contains("dead-letter") {
         eprintln!("  ─ 解决方案 ─");
         eprintln!(
-            "  检查 data/ 目录权限（PMP 需要读写 WAL）；确认 persistence_wal_path 可写、磁盘有空间"
+            "  旧版本遗留未清空的本地 WAL/dead-letter 文件；先用旧版本清空（pmp wal inspect pending=0）并优雅停机后再升级，或确认可丢弃后传 --ignore-legacy-wal（文件不会被删除）"
         );
     } else if msg.contains("config") || stage == "配置验证" {
         eprintln!("  ─ 解决方案 ─");

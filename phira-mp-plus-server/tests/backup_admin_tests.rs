@@ -126,12 +126,6 @@ impl Fixture {
             format!("port: 12346\ndatabase_url: \"{CONFIG_DSN}\"\n"),
         )
         .unwrap();
-        fs::write(data.join("persistence-worker.wal.jsonl"), b"wal-data").unwrap();
-        fs::write(
-            data.join("persistence-dead-letter.jsonl"),
-            b"dead-letter-data",
-        )
-        .unwrap();
         fs::write(data.join("extensions.json"), b"{\"plugin\":true}").unwrap();
         fs::write(plugins.join("example.wasm"), b"\0asm").unwrap();
 
@@ -271,8 +265,6 @@ fn backup_create_succeeds_with_fake_pg_dump_and_verify_counts_files() {
     let backup_dir = fixture.backup_dir();
     for relative in [
         "server_config.yml",
-        "data/persistence-worker.wal.jsonl",
-        "data/persistence-dead-letter.jsonl",
         "data/extensions.json",
         "plugins/example.wasm",
         "postgres.dump",
@@ -323,7 +315,7 @@ fn backup_create_succeeds_with_fake_pg_dump_and_verify_counts_files() {
     );
     let stdout = String::from_utf8_lossy(&verify.stdout);
     assert!(
-        stdout.contains("Backup valid: 7 files"),
+        stdout.contains("Backup valid: 5 files"),
         "unexpected verify output: {stdout}"
     );
 }
@@ -361,9 +353,6 @@ fn backup_create_succeeds_when_default_data_and_plugins_are_absent() {
     let backup_dir = fixture.backup_dir();
     assert!(backup_dir.join("server_config.yml").is_file());
     assert!(backup_dir.join("postgres.dump").is_file());
-    assert!(!backup_dir
-        .join("data/persistence-worker.wal.jsonl")
-        .exists());
     assert!(
         backup_dir.join("BACKUP.json").is_file(),
         "metadata is missing"
@@ -371,7 +360,7 @@ fn backup_create_succeeds_when_default_data_and_plugins_are_absent() {
 
     let metadata: serde_json::Value =
         serde_json::from_str(&fs::read_to_string(backup_dir.join("BACKUP.json")).unwrap()).unwrap();
-    for artifact in ["wal", "dead_letter", "extensions", "plugins"] {
+    for artifact in ["extensions", "plugins"] {
         assert_eq!(
             metadata["artifacts"][artifact]["status"], "absent",
             "{artifact} must be recorded as absent"
@@ -404,7 +393,7 @@ fn backup_create_fails_when_a_configured_artifact_is_missing() {
     fs::write(
         &fixture.config,
         format!(
-            "port: 12346\ndatabase_url: \"{CONFIG_DSN}\"\nruntime:\n  persistence_wal_path: data/configured-but-missing.wal\n"
+            "port: 12346\ndatabase_url: \"{CONFIG_DSN}\"\nplugins_dir: configured-but-missing-plugins\n"
         ),
     )
     .unwrap();
@@ -418,7 +407,7 @@ fn backup_create_fails_when_a_configured_artifact_is_missing() {
             .arg(&fixture.config);
         command
     });
-    assert_failure(&output, "persistence WAL");
+    assert_failure(&output, "plugins directory");
 }
 
 #[test]
@@ -555,7 +544,7 @@ fn verify_reports_exact_file_count_for_three_files() {
         &root,
         &[
             ("server_config.yml", b"port: 12346"),
-            ("data/persistence-worker.wal.jsonl", b"wal-data"),
+            ("data/extensions.json", b"{}"),
             ("postgres.dump", b"dump-data"),
         ],
     );
@@ -586,11 +575,11 @@ fn verify_fails_when_a_manifest_file_is_missing() {
         &root,
         &[
             ("server_config.yml", b"port: 12346"),
-            ("data/persistence-worker.wal.jsonl", b"wal-data"),
+            ("data/extensions.json", b"{}"),
             ("postgres.dump", b"dump-data"),
         ],
     );
-    fs::remove_file(backup.join("data/persistence-worker.wal.jsonl")).unwrap();
+    fs::remove_file(backup.join("data/extensions.json")).unwrap();
 
     let output = Command::new(env!("CARGO_BIN_EXE_pmp-admin"))
         .args(["backup", "verify"])
@@ -608,7 +597,7 @@ fn verify_fails_when_the_dump_is_empty() {
         &root,
         &[
             ("server_config.yml", b"port: 12346"),
-            ("data/persistence-worker.wal.jsonl", b"wal-data"),
+            ("data/extensions.json", b"{}"),
             ("postgres.dump", b""),
         ],
     );
@@ -629,7 +618,7 @@ fn restore_dry_run_lists_targets_without_writing() {
         &root.join("backup"),
         &[
             ("server_config.yml", b"port: 12346"),
-            ("data/persistence-worker.wal.jsonl", b"wal-data"),
+            ("data/extensions.json", b"{}"),
             ("postgres.dump", b"dump-data"),
         ],
     );
@@ -708,8 +697,6 @@ fn handcrafted_restore_backup(root: &Path) -> PathBuf {
         root,
         &[
             ("server_config.yml", CONFIG_WITH_DSN),
-            ("data/persistence-worker.wal.jsonl", b"wal-data"),
-            ("data/persistence-dead-letter.jsonl", b"dead-letter-data"),
             ("data/extensions.json", b"{\"plugin\":true}"),
             ("plugins/example.wasm", b"\0asm"),
             ("postgres.dump", b"dump-data"),
@@ -745,19 +732,11 @@ fn backup_restore_round_trip_with_fake_pg_restore() {
     );
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(
-        stdout.contains("Restore complete: 5 file(s) restored"),
+        stdout.contains("Restore complete: 3 file(s) restored"),
         "unexpected restore output: {stdout}"
     );
 
     assert_eq!(fs::read(&config).unwrap(), CONFIG_WITH_DSN);
-    assert_eq!(
-        fs::read(data.join("persistence-worker.wal.jsonl")).unwrap(),
-        b"wal-data"
-    );
-    assert_eq!(
-        fs::read(data.join("persistence-dead-letter.jsonl")).unwrap(),
-        b"dead-letter-data"
-    );
     assert_eq!(
         fs::read(data.join("extensions.json")).unwrap(),
         b"{\"plugin\":true}"
@@ -850,11 +829,7 @@ fn backup_restore_overwrite_replaces_existing_targets() {
 fn backup_restore_rejects_tampered_backup() {
     let fixture = Fixture::new("restore-tampered");
     let backup = handcrafted_restore_backup(&fixture.root.join("bundle"));
-    fs::write(
-        backup.join("data/persistence-worker.wal.jsonl"),
-        b"tampered",
-    )
-    .unwrap();
+    fs::write(backup.join("data/extensions.json"), b"tampered").unwrap();
     let (config, data, plugins) = restore_targets(&fixture.root);
 
     let output = run({
@@ -884,7 +859,7 @@ fn backup_restore_rejects_tampered_backup() {
 fn backup_restore_rejects_missing_backup_file() {
     let fixture = Fixture::new("restore-missing-file");
     let backup = handcrafted_restore_backup(&fixture.root.join("bundle"));
-    fs::remove_file(backup.join("data/persistence-dead-letter.jsonl")).unwrap();
+    fs::remove_file(backup.join("data/extensions.json")).unwrap();
     let (config, data, plugins) = restore_targets(&fixture.root);
 
     let output = run({
@@ -966,44 +941,24 @@ fn backup_restore_fails_closed_when_pg_restore_fails() {
 }
 
 #[test]
-fn backup_create_fails_when_non_empty_data_dir_missing_wal() {
-    let fixture = Fixture::new("nonempty-missing-wal");
-    fs::remove_file(fixture.data.join("persistence-worker.wal.jsonl")).unwrap();
+fn backup_create_does_not_bundle_legacy_wal_or_dead_letter() {
+    let fixture = Fixture::new("legacy-wal-ignored");
+    fs::write(
+        fixture.data.join("persistence-worker.wal.jsonl"),
+        b"wal-data",
+    )
+    .unwrap();
+    fs::write(
+        fixture.data.join("persistence-dead-letter.jsonl"),
+        b"dead-letter-data",
+    )
+    .unwrap();
 
     let output = run({
         let mut command = fixture.command(&fixture.fake_bin);
         command
             .args(["backup", "create"])
             .arg(&fixture.output)
-            .arg("--config")
-            .arg(&fixture.config)
-            .arg("--data-dir")
-            .arg(&fixture.data)
-            .arg("--plugins-dir")
-            .arg(&fixture.plugins);
-        command
-    });
-    assert_failure(&output, "--allow-empty");
-    assert_failure(&output, "not empty");
-    let leftovers = fs::read_dir(&fixture.output)
-        .unwrap()
-        .collect::<Result<Vec<_>, _>>()
-        .unwrap();
-    assert!(leftovers.is_empty(), "failed backup must be cleaned up");
-}
-
-#[test]
-fn backup_create_allow_empty_records_missing_wal_and_dlq_as_absent() {
-    let fixture = Fixture::new("allow-empty");
-    fs::remove_file(fixture.data.join("persistence-worker.wal.jsonl")).unwrap();
-    fs::remove_file(fixture.data.join("persistence-dead-letter.jsonl")).unwrap();
-
-    let output = run({
-        let mut command = fixture.command(&fixture.fake_bin);
-        command
-            .args(["backup", "create"])
-            .arg(&fixture.output)
-            .arg("--allow-empty")
             .arg("--config")
             .arg(&fixture.config)
             .arg("--data-dir")
@@ -1018,24 +973,18 @@ fn backup_create_allow_empty_records_missing_wal_and_dlq_as_absent() {
         String::from_utf8_lossy(&output.stderr)
     );
     let backup_dir = fixture.backup_dir();
+    assert!(backup_dir.join("data/extensions.json").is_file());
+    assert!(!backup_dir
+        .join("data/persistence-worker.wal.jsonl")
+        .exists());
+    assert!(!backup_dir
+        .join("data/persistence-dead-letter.jsonl")
+        .exists());
     let metadata: serde_json::Value =
         serde_json::from_str(&fs::read_to_string(backup_dir.join("BACKUP.json")).unwrap()).unwrap();
-    assert_eq!(metadata["artifacts"]["wal"]["status"], "absent");
-    assert_eq!(metadata["artifacts"]["dead_letter"]["status"], "absent");
     assert_eq!(metadata["artifacts"]["extensions"]["status"], "included");
-
-    let verify = run({
-        let mut command = fixture.command(&fixture.fake_bin);
-        command
-            .args(["backup", "verify"])
-            .arg(backup_dir.as_os_str());
-        command
-    });
-    assert!(
-        verify.status.success(),
-        "stderr={}",
-        String::from_utf8_lossy(&verify.stderr)
-    );
+    assert!(metadata["artifacts"].get("wal").is_none());
+    assert!(metadata["artifacts"].get("dead_letter").is_none());
 }
 
 fn only_backup_dir(output: &Path) -> PathBuf {
@@ -1216,8 +1165,8 @@ fn restore_uses_etc_config_target_from_any_directory() {
         CONFIG_WITH_DSN
     );
     assert_eq!(
-        fs::read(data.join("persistence-worker.wal.jsonl")).unwrap(),
-        b"wal-data"
+        fs::read(data.join("extensions.json")).unwrap(),
+        b"{\"plugin\":true}"
     );
 }
 

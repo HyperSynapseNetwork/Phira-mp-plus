@@ -77,12 +77,10 @@
 | 存储位置 | 内容 |
 |---|---|
 | PostgreSQL 数据库 | 用户档案（用户名/语言/IP）、IP 历史、访问记录、游玩时长、房间历史、轮次成绩、触控/判定明细、遥测批次、房间快照、事件流、封禁记录、管理员列表 |
-| WAL 预写日志（`data/persistence-worker.wal.jsonl`） | 待确认写入数据库的事件明文缓存，用于崩溃恢复与数据一致性 |
-| Dead-letter（`data/persistence-dead-letter.jsonl`） | 数据库写入失败时的事件备份（含用户数据） |
 | 扩展数据文件（`data/extensions.json`） | 认证缓存（token 哈希 + 用户信息）、IP 封禁列表、插件用户字段 |
 | 管理员列表文件（`data/admin-phira-ids.json`） | 管理员 Phira 用户 ID |
 
-WAL 与 dead-letter 文件权限为 `0o600`（仅服务器进程可读写）。
+PostgreSQL 是唯一持久化权威；当前版本不再写入本地 WAL 或 dead-letter 文件。若从旧版本升级时存在未清空的遗留 `data/persistence-worker.wal.jsonl` / `data/persistence-dead-letter.jsonl`（明文事件缓存，权限 `0o600`），新版本会 fail-closed 拒绝启动并提示管理员先用旧版本清空或显式处理；这些文件不会被自动重放或删除。
 
 ### 3.2 非持久化存储（内存，进程重启即失）
 
@@ -102,8 +100,7 @@ WAL 与 dead-letter 文件权限为 `0o600`（仅服务器进程可读写）。
 | 核心用户档案、IP 历史、访问记录、游玩时长、封禁记录、扩展字段、轮次成绩与轮次元数据 | **永久保留**（除非服务器管理员手动清理） |
 | 事件流（`mp_events`）与运行遥测（`mp_runtime_telemetry_batches`、`mp_runtime_telemetry_items`） | 默认保留 30 天，由 `table_retention` 每表配置（如 `mp_events: { days: 30 }`），管理员可调整或关闭 |
 | 房间历史、触控/判定明细 | 按 `table_retention` 每表配置（默认不清理；示例：`mp_user_room_history: { days: 30 }`），管理员可调整或关闭 |
-| WAL 事件 | 确认写入数据库后自动压缩清理（无固定时间保留） |
-| Dead-letter | 无自动清理（由管理员通过 `dead-letter` 命令处理） |
+| 旧版本遗留 WAL/dead-letter 文件（如存在） | 无自动清理；升级时 fail-closed 提示管理员处理，新版本不写入、不重放、不删除 |
 | 聊天记录 | 不持久化，服务器重启即失 |
 
 ---
@@ -134,7 +131,7 @@ WAL 与 dead-letter 文件权限为 `0o600`（仅服务器进程可读写）。
 
 我们采取以下措施保护个人数据：
 
-- WAL 与 dead-letter 文件权限收紧为 `0o600`
+- 旧版本遗留的 WAL/dead-letter 文件（如存在）权限为 `0o600`（仅服务器进程可读写）；当前版本不再写入
 - 认证 token 持久化仅保存 SHA-256 哈希，不保存明文
 - 连接频率限制与封禁机制，防止滥用
 - 数据存储于服务器运营者控制的服务器

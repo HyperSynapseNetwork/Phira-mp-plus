@@ -84,10 +84,7 @@
       "type": "object",
       "properties": {
         "persistence_queue_capacity": { "type": "integer", "minimum": 16, "maximum": 1000000, "default": 2048 },
-        "persistence_dead_letter_path": { "oneOf": [{ "type": "null" }, { "type": "string" }], "default": "data/persistence-dead-letter.jsonl" },
-        "persistence_wal_path": { "type": "string", "minLength": 1, "default": "data/persistence-worker.wal.jsonl" },
         "persistent_rooms_required": { "type": "boolean", "default": false },
-        "startup_recovery_timeout_secs": { "type": "integer", "minimum": 1, "default": 30 },
         "phira_http": { "type": "object" },
         "high_frequency": {
           "type": "object",

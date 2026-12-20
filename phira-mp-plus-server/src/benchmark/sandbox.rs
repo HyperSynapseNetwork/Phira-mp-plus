@@ -9,7 +9,7 @@
 //! - 使用空的 `PluginManager`（未加载任何插件、未启动事件分发器），
 //!   压测产生的插件事件不会到达生产插件；
 //! - 使用内存版 `RoundStore`（不访问 PostgreSQL）；
-//! - 使用 no-op `PersistenceWorker` / `HighFrequencyWriter`（不写 WAL、PG）；
+//! - 使用 no-op `PersistenceWorker` / `HighFrequencyWriter`（不写 PG）；
 //! - 使用独立的 `EventBus` / `SseHub`，不向生产事件流或 SSE 客户端广播；
 //! - `DbManager` 是一个惰性的不可达句柄：任何误用的 SQL 都会失败而不是
 //!   回落到生产数据库（fail-closed）。

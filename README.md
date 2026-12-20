@@ -4,7 +4,7 @@
 
 <img src="docs/logo/phira-mp-banner.svg" width="60%" alt="Phira-mp+ banner" />
 
-**Phira-mp+（PMP）** — 基于 [phira-mp](https://github.com/HyperSynapseNetwork/phira-mp) 的 Phira 多人游戏服务端 · Rust / WASM 插件 / WAL / Actor 模型
+**Phira-mp+（PMP）** — 基于 [phira-mp](https://github.com/HyperSynapseNetwork/phira-mp) 的 Phira 多人游戏服务端 · Rust / WASM 插件 / PostgreSQL / Actor 模型
 
 <br/>
 
@@ -38,7 +38,7 @@
 
 ### 核心特性
 
-- **WAL 先行**：权威事件先写 WAL 再回包；崩溃后重放未确认事件，未写入 WAL 的内存队列事件仍可能丢失
+- **PostgreSQL 事务权威**：权威事件在 PostgreSQL 事务内提交成功后才确认（commit-then-ack）；崩溃一致性交给 PostgreSQL；非权威审计/统计事件 best-effort 写入并计数丢弃；Touch/Judge 用户数据经 PostgreSQL 批量通道持久化
 - **Actor 模型**：每房间独立 mailbox 串行化状态 + 快照缓存
 - **WASM 插件系统**：WIT component 动态加载，插件可注册 HTTP/SSE、订阅事件、调 host API，运行时热加载
 - **更多功能**：见[功能总览](docs/features.md)与[CLI 手册](docs/cli.md)
@@ -132,7 +132,7 @@ Phira-mp-plus/
 │       ├── room_actor/              # 每房间 mailbox、命令与 handler
 │       ├── session*.rs              # 会话认证/分发/重连
 │       ├── cli/                     # CLI 命令与 specs
-│       ├── persistence/             # WAL、高频写入、worker、查询
+│       ├── persistence/             # PostgreSQL 持久化、高频批写、worker、查询
 │       ├── plugin*.rs / wit_host/   # WASM 插件宿主与 WIT host
 │       ├── openuds/                 # 本地控制面（Unix UDS / Windows Named Pipe）
 │       ├── benchmark/               # 进程内沙箱压测

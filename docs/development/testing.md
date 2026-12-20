@@ -32,7 +32,7 @@ cargo test --locked -p phira-mp-plus-server --all-features --test <target>
 | `backup_admin_tests` | `#![cfg(unix)]`；启动 `pmp-admin` 二进制，注入 fake `pg_dump` |
 | `command_surface_contracts` | 命令 audience、数量限制、帮助文本 |
 | `docs_contracts` | README、`docs/`、`server_config.yml`、config-schema 与代码契约 |
-| `persistence_contracts` | PG JSONB/迁移/留存、WAL replay/marker；PG 用例见下文 |
+| `persistence_contracts` | PG JSONB/迁移/留存、直接 PostgreSQL 权威（commit-then-ack/原子回滚/降级恢复）、遗留 WAL/DLQ fail-closed；PG 用例见下文 |
 | `phira_http_contracts` | 扫描 Phira HTTP 客户端源码路径与禁用模式 |
 | `room_state_machine_tests` | 通过 `room_actor/test_harness.rs` 驱动真实 `RoomCommandHandler` |
 | `sse_tests` | `SseHub` 与 `PluginHttpServer` 的 SSE 广播、注册、卸载 |
@@ -68,13 +68,15 @@ cargo test --locked -p phira-mp-plus-server --all-features --test persistence_co
 
 升级用例 `old_database_with_duplicate_user_visits_upgrades_cleanly` 使用 URL 前缀连接 `postgres` 库、创建临时数据库并在结束时删除，测试账号需要建库权限。
 
+直接 PostgreSQL 权威用例（`PersistenceWorker::spawn` + 隔离临时库）覆盖：认证/离线提交成功后才返回、同一认证事件幂等不重复计数、`RoundCompleted` 单事务原子提交与重放幂等、事务失败回滚且不部分提交并触发就绪降级、后续权威提交清除降级、非权威写入失败只计数不降级；遗留 WAL/DLQ 工件检测与 fail-closed 提示不依赖 PostgreSQL，在 `check` job 也会运行。
+
 ## CI job
 
 | job | 内容 |
 |---|---|
 | `check` | 版本脚本、`scripts/check-docs.py`（链接/路径/WIT/CLI/能力表 drift）、WASM fixture、`install.sh --self-test`、fmt、check（all-features 与默认 features）、test、clippy |
 | `db-tests` | 真实 PostgreSQL `persistence_contracts` |
-| `check-windows` | 面向 `x86_64-pc-windows-msvc` 的 `cargo check`，并实际运行 Windows 测试：`openuds`（Named Pipe 端点/SID 管道名/授权/独占绑定/双客户端往返）、`ui_client`（客户端单测）、`persistence::wal`（WAL 目录 fsync / marker / 截断回滚等）、`pmp_client_cli`（进程级契约，stub 绑定平台端点） |
+| `check-windows` | 面向 `x86_64-pc-windows-msvc` 的 `cargo check`，并实际运行 Windows 测试：`openuds`（Named Pipe 端点/SID 管道名/授权/独占绑定/双客户端往返）、`ui_client`（客户端单测）、`persistence`（持久化 worker/遗留检测/消息/统计等单测）、`pmp_client_cli`（进程级契约，stub 绑定平台端点） |
 | `license-check` | `cargo about` 生成并比对 `THIRDPARTY_LICENSES` |
 | `deploy-config` | 校验 `docker-compose.yml`、`.dockerignore`、systemd unit |
 | `build` | 仅在 `main` push 执行发布矩阵构建 |

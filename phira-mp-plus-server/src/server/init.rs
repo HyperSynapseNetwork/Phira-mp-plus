@@ -119,8 +119,8 @@ impl PlusServer {
                     "PostgreSQL init failed: {e}; PMP requires PostgreSQL and will not start without it."
                 ))
             })?;
-        // Register DB globally BEFORE PersistenceWorker spawns, so that
-        // WAL replay and telemetry batcher can access the database from the start.
+        // Register DB globally BEFORE PersistenceWorker spawns, so persistence
+        // and telemetry code can access the database from the start.
         let _ = crate::internal_hooks::DB.set(db_manager.clone());
         // Register this server instance in mp_server_instances so crash
         // recovery can accrue playtime only up to this instance's last known
@@ -164,10 +164,9 @@ impl PlusServer {
             crate::runtime_diagnostics::EVENT_TRACE_WINDOW,
         ));
         spawn_runtime_event_observer(Arc::clone(&event_bus));
-        let persistence_worker = crate::persistence::PersistenceWorker::spawn_with_journals(
+        let persistence_worker = crate::persistence::PersistenceWorker::spawn(
             runtime.persistence_queue_capacity,
-            runtime.persistence_dead_letter_path.clone(),
-            runtime.persistence_wal_path.clone(),
+            db_manager.clone(),
         );
         let high_frequency_writer = Arc::new(
             crate::persistence::high_frequency::HighFrequencyWriter::spawn(
@@ -441,7 +440,7 @@ impl PlusServer {
 
         // Periodic side tasks below hold `Weak` state references: they must not
         // keep the server state alive on their own, otherwise a shutdown could
-        // never drop the final `Arc<PlusServerState>` (and its sockets/WAL).
+        // never drop the final `Arc<PlusServerState>` (and its sockets/persistence handles).
         // The strong reference is taken only for the duration of one tick, so
         // a task can linger up to one interval after shutdown without pinning
         // the state; the `shutting_down` check makes the next tick a no-op.

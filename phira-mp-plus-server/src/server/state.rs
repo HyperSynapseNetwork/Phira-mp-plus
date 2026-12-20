@@ -99,10 +99,11 @@ pub struct PlusServerState {
     pub command_registry: Arc<crate::command_registry::CommandRegistry>,
     /// Runtime 事件总线。当前记录新增 Runtime 事件和诊断统计，旧路径仍逐步迁移。
     pub event_bus: Arc<crate::event_bus::EventBus>,
-    /// Bounded persistence worker with retry and acknowledged flush/shutdown.
-    /// Touch/Judge high-frequency rows retain their explicit telemetry path.
+    /// Ordered PostgreSQL persistence writer: authoritative events commit
+    /// before acknowledgement, best-effort events are dropped with counters.
+    /// Touch/Judge high-frequency rows retain their explicit batch path.
     pub persistence_worker: Arc<crate::persistence::PersistenceWorker>,
-    /// High-frequency telemetry writer — bypasses WAL for Touch/Judge data.
+    /// High-frequency PostgreSQL batch writer for Touch/Judge user data.
     /// Spawned during `PlusServer::new()`; always present in production.
     pub high_frequency_writer: Arc<crate::persistence::high_frequency::HighFrequencyWriter>,
     /// Runtime Room command gateway. Admin/StateQuery room writes route through this facade while the gateway gradually moves commands into per-room mailboxes.
@@ -141,7 +142,7 @@ pub struct PlusServerState {
 //
 // Layer contract (L0 -> L3, no upward edges):
 //
-//   L0 primitives   : config values, rate_limiter, db, wal, l10n
+//   L0 primitives   : config values, rate_limiter, db, l10n
 //   L1 subsystems   : session, room_actor, plugin, persistence, openuds
 //   L2 orchestration: this module (handles), init, rooms, events, query
 //   L3 entry points : cli, plugin_http, main
@@ -295,7 +296,7 @@ impl<'a> RoomHandle<'a> {
     }
 }
 
-/// Durable side: database, WAL-backed queue and high-frequency telemetry.
+/// Durable side: PostgreSQL, ordered persistence writer and high-frequency telemetry.
 #[derive(Clone, Copy)]
 pub struct PersistenceHandle<'a> {
     state: &'a PlusServerState,

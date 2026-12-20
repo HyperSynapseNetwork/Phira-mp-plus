@@ -630,27 +630,8 @@ pub(crate) fn readiness_issues(
     if persistence.degraded {
         issues.push("persistence worker is degraded".to_string());
     }
-    if persistence.wal_fatal {
-        issues.push("persistence WAL is in a fatal state".to_string());
-    } else if persistence.wal_degraded {
-        let reasons = if persistence.wal_degraded_reasons.is_empty() {
-            "unknown".to_string()
-        } else {
-            persistence.wal_degraded_reasons.join(", ")
-        };
-        issues.push(format!("persistence WAL is degraded ({reasons})"));
-    }
-    if !persistence.replay_drained {
-        issues.push("persistence WAL replay has not drained".to_string());
-    }
     if persistence.closed {
         issues.push("persistence worker is closed".to_string());
-    }
-    if persistence.pending_acks > persistence.pending_acks_limit {
-        issues.push(format!(
-            "persistence ACK backlog is {} (limit {})",
-            persistence.pending_acks, persistence.pending_acks_limit
-        ));
     }
     if postgres_ready == Some(false) {
         issues.push("postgres is unavailable".to_string());
@@ -1368,13 +1349,9 @@ mod tests {
     fn ready_persistence() -> PersistenceHealth {
         PersistenceHealth {
             degraded: false,
-            wal_degraded: false,
-            wal_fatal: false,
-            wal_degraded_reasons: Vec::new(),
-            pending_acks: 0,
-            pending_acks_limit: 1024,
-            replay_drained: true,
             closed: false,
+            pending: 0,
+            capacity: 2048,
         }
     }
 
@@ -1398,12 +1375,10 @@ mod tests {
     }
 
     #[test]
-    fn readiness_reports_persistence_degradation_and_ack_backlog() {
+    fn readiness_reports_persistence_degradation_and_closed_worker() {
         let mut health = ready_persistence();
         health.degraded = true;
-        health.wal_degraded = true;
-        health.wal_degraded_reasons = vec!["ack"];
-        health.pending_acks = 1025;
+        health.closed = true;
 
         let issues = readiness_issues(false, false, &health, Some(true));
         assert!(issues
@@ -1411,46 +1386,20 @@ mod tests {
             .any(|issue| issue.contains("worker is degraded")));
         assert!(issues
             .iter()
-            .any(|issue| issue.contains("WAL is degraded (ack)")));
-        assert!(issues
-            .iter()
-            .any(|issue| issue.contains("ACK backlog is 1025 (limit 1024)")));
+            .any(|issue| issue.contains("worker is closed")));
     }
 
     #[test]
-    fn readiness_ack_threshold_is_exclusive() {
-        let mut health = ready_persistence();
-        health.pending_acks = health.pending_acks_limit;
-        assert!(readiness_issues(false, false, &health, Some(true)).is_empty());
-
-        health.pending_acks += 1;
-        let issues = readiness_issues(false, false, &health, Some(true));
-        assert_eq!(issues.len(), 1);
-        assert!(issues[0].contains("ACK backlog"));
-    }
-
-    #[test]
-    fn readiness_reports_fatal_wal_postgres_and_shutdown() {
-        let mut health = ready_persistence();
-        health.wal_fatal = true;
+    fn readiness_reports_postgres_and_shutdown() {
+        let health = ready_persistence();
 
         let issues = readiness_issues(false, false, &health, Some(false));
-        assert!(issues.iter().any(|issue| issue.contains("fatal")));
         assert!(issues.iter().any(|issue| issue.contains("postgres")));
 
         // Shutdown skips the PG probe but must still report not-ready.
         let issues = readiness_issues(false, true, &health, None);
         assert!(issues.iter().any(|issue| issue.contains("shutting down")));
         assert!(!issues.iter().any(|issue| issue.contains("postgres")));
-    }
-
-    #[test]
-    fn readiness_requires_replay_to_drain() {
-        let mut health = ready_persistence();
-        health.replay_drained = false;
-        let issues = readiness_issues(false, false, &health, Some(true));
-        assert_eq!(issues.len(), 1);
-        assert!(issues[0].contains("replay has not drained"));
     }
 
     #[test]

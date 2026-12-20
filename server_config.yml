@@ -76,11 +76,9 @@ database_url: ""
 # db_idle_in_transaction_timeout_ms: 30000
 
 # runtime:
+#   # 有界持久化队列容量。PostgreSQL 是唯一持久化权威：权威事件等待事务提交成功后才确认，
+#   # 非权威审计/统计事件 best-effort 写入，队列满或写入失败时丢弃并计入 dropped。
 #   persistence_queue_capacity: 4096
-#   # 数据库重试耗尽后的失败事件保全。设为 null 可禁用；禁用后若数据库最终失败，Supervisor 会进入 degraded。
-#   # dead-letter 是数据库最终失败保全；WAL 则覆盖进入内存队列前的崩溃窗口。
-#   persistence_dead_letter_path: data/persistence-dead-letter.jsonl
-#   persistence_wal_path: data/persistence-worker.wal.jsonl  # fsync before queue admission; replayed on startup
 #   phira_http:
 #     timeout_ms: 5000
 #     max_retries: 3
@@ -110,8 +108,8 @@ compatibility:
   # 时延与 flush——避免「服务端已提交、客户端已超时」。范围 200..=2500ms，
   # 且必须严格小于 session_command_deadline_ms。
   commit_response_reserve_ms: 1000
-  # 认证绝对预算（毫秒）。认证流程（Phira API + 重试 + 退避 + WAL admission +
-  # 最低响应时延 + 响应 flush）共用该预算，必须早于官方客户端约 7 秒 deadline。
+  # 认证绝对预算（毫秒）。认证流程（Phira API + 重试 + 退避 + 最低响应时延 +
+  # 响应 flush）共用该预算，必须早于官方客户端约 7 秒 deadline。
   auth_deadline_ms: 5000
   # 出站认证屏障（SessionOutboundGate）缓冲上限。认证握手期间
   # 房间广播进入该缓冲；超过上限丢弃高频事件（或按 drop-oldest 策略处理）。

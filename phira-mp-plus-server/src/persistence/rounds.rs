@@ -408,8 +408,8 @@ impl DbManager {
     /// Check whether a `round.completed` event exists for the given round.
     ///
     /// Used during crash recovery to avoid aborting rounds whose
-    /// `RoundCompleted` event was replayed from the WAL but whose
-    /// `mp_rounds.finished_at` column was not set (defensive safety net).
+    /// `RoundCompleted` event was recorded but whose `mp_rounds.finished_at`
+    /// column was not set (defensive safety net for legacy/partial states).
     /// Check whether a round has a `round.completed` event in mp_events.
     ///
     /// Returns `Err` on database failure so callers can fail-closed — folding

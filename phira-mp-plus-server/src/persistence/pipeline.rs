@@ -1,17 +1,19 @@
-//! Persistence pipeline adapters for production telemetry and benchmark reports.
+//! PostgreSQL write pipeline for persistence events.
 //!
-//! All DB-facing helpers in this module await the concrete database method when
-//! one exists. That makes the latency metrics in `PersistenceStats` represent
-//! write acknowledgement instead of only `tokio::spawn` dispatch cost.
+//! Every event is written directly through the concrete `DbManager` method
+//! (authoritative events are committed in one PostgreSQL transaction) with a
+//! small bounded retry budget. There is no local write-ahead log or dead-letter
+//! journal: authoritative failures are returned to the caller, best-effort
+//! failures are counted and dropped.
 
+use crate::db::DbManager;
 use crate::persistence::{PersistenceEvent, PersistencePipeline};
 use serde_json::Value;
 use std::time::{Duration, Instant};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum PersistenceWriteStage {
-    NotApplicable,
-    Acknowledged {
+pub enum PersistOutcome {
+    Committed {
         pipeline: PersistencePipeline,
         elapsed_ms: u64,
     },
@@ -22,18 +24,15 @@ pub enum PersistenceWriteStage {
     },
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum BenchmarkReportStage {
-    NotBenchmark,
-    Acknowledged { elapsed_ms: u64 },
-    Failed { elapsed_ms: u64, error: String },
-}
-
-const DB_WRITE_ATTEMPTS: usize = 5;
-const DB_RETRY_BACKOFF_MS: [u64; DB_WRITE_ATTEMPTS - 1] = [100, 200, 500, 2000];
+/// Authoritative transactions retry a small number of times with a short
+/// backoff. Best-effort writes get a single attempt so a failing database
+/// cannot stall the ordered queue behind audit/statistics events.
+const AUTHORITATIVE_WRITE_ATTEMPTS: usize = 3;
+const BEST_EFFORT_WRITE_ATTEMPTS: usize = 1;
+const RETRY_BACKOFF_MS: [u64; AUTHORITATIVE_WRITE_ATTEMPTS - 1] = [100, 300];
 
 async fn wait_before_retry(attempt: usize) {
-    if let Some(delay_ms) = DB_RETRY_BACKOFF_MS.get(attempt) {
+    if let Some(delay_ms) = RETRY_BACKOFF_MS.get(attempt) {
         tokio::time::sleep(Duration::from_millis(*delay_ms)).await;
     }
 }
@@ -42,200 +41,181 @@ fn elapsed_ms(start: Instant) -> u64 {
     u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX)
 }
 
-pub async fn persist_production_event_if_needed(event: &PersistenceEvent) -> PersistenceWriteStage {
-    let db = crate::internal_hooks::DB
-        .get()
-        .expect("DB must be initialized before persistence worker starts");
+fn pipeline_for(event: &PersistenceEvent) -> PersistencePipeline {
+    match event {
+        PersistenceEvent::BenchmarkReport { .. } => PersistencePipeline::BenchmarkReport,
+        _ => PersistencePipeline::ProductionEvent,
+    }
+}
 
+/// Persist one event to PostgreSQL and report whether the write committed.
+pub async fn persist_event(db: &DbManager, event: &PersistenceEvent) -> PersistOutcome {
+    let pipeline = pipeline_for(event);
     let started = Instant::now();
+    let attempts = if event.is_authoritative() {
+        AUTHORITATIVE_WRITE_ATTEMPTS
+    } else {
+        BEST_EFFORT_WRITE_ATTEMPTS
+    };
     let server_event_id = resolve_server_event_id(event);
-    let mut result = false;
-    for attempt in 0..DB_WRITE_ATTEMPTS {
-        result = match event {
-            PersistenceEvent::ServerEvent { kind, payload, .. } => {
-                let payload =
-                    with_persistence_meta((**payload).clone(), server_event_id.as_deref());
-                db.record_room_event(
-                    kind,
-                    extract_room_id(&payload),
-                    extract_user_id(&payload),
-                    payload,
-                )
-                .await
-            }
-            PersistenceEvent::RoomSnapshot {
-                room_id, payload, ..
-            } => {
-                let mut payload = with_persistence_meta((**payload).clone(), None);
-                if let Some(obj) = payload.as_object_mut() {
-                    obj.entry("room_id".to_string())
-                        .or_insert_with(|| serde_json::json!(room_id));
-                }
-                let room_uuid = payload
-                    .get("room_uuid")
-                    .and_then(Value::as_str)
-                    .unwrap_or(room_id)
-                    .to_owned();
-                db.record_room_snapshot(room_id, &room_uuid, payload).await
-            }
-            PersistenceEvent::UserRoomHistory {
-                user_id,
-                room_id,
-                room_uuid,
-                joined_at,
-            } => {
-                db.record_user_room_history(*user_id, room_id, room_uuid, *joined_at)
-                    .await
-            }
-            PersistenceEvent::UserOffline {
-                user_id,
-                server_instance_id,
-                session_id,
-                occurred_at,
-            } => {
-                let affected = db
-                    .set_offline(*user_id, server_instance_id, session_id, *occurred_at)
-                    .await;
-                if affected == 0 {
-                    // Strict session generation: the offline event did not
-                    // close any session (session already gone, or a generation
-                    // mismatch after reconnect).  Not an error — the stale
-                    // session is cleaned up by startup recovery.
-                    tracing::debug!(
-                        user_id = *user_id,
-                        "offline event matched no playtime session (generation mismatch or already offline)"
-                    );
-                }
-                affected >= 0
-            }
-            PersistenceEvent::UserDisconnect {
-                user_id,
-                user_name,
-                session_id,
-                occurred_at,
-                ..
-            } => {
-                let occurred_at = if *occurred_at > 0 {
-                    *occurred_at
-                } else {
-                    crate::db::now_ms()
-                };
-                let affected = db
-                    .record_user_disconnect(*user_id, user_name, occurred_at, session_id)
-                    .await;
-                if affected == 0 {
-                    // Session generation binding: the disconnect does not belong
-                    // to the current session (a newer auth superseded it, or the
-                    // session is unknown/legacy).  The update is deliberately
-                    // skipped; a genuine mismatch is counted inside
-                    // record_user_disconnect.  Not an error — no retry.
-                    tracing::debug!(
-                        user_id = *user_id,
-                        "disconnect event did not update mp_users (session generation mismatch or unknown session)"
-                    );
-                }
-                affected >= 0
-            }
-            PersistenceEvent::UserAuthenticated {
-                event_id,
-                session_id,
-                user_id,
-                user_name,
-                language,
-                ip,
-                connected_at,
-                server_instance_id,
-            } => {
-                db.commit_user_authenticated(
-                    event_id,
-                    session_id,
-                    *user_id,
-                    user_name,
-                    language,
-                    ip,
-                    *connected_at,
-                    server_instance_id,
-                )
-                .await
-            }
-            PersistenceEvent::RoundResult {
-                round_uuid,
-                room_id,
-                result,
-            } => db.record_round_result(round_uuid, room_id, result).await,
-            PersistenceEvent::RoundCompleted {
-                round_uuid,
-                room_id,
-                event_id,
-                results,
-                finished_at,
-                aborted_users,
-            } => {
-                // Atomic single-transaction commit: all results + close_round
-                // in one PostgreSQL transaction.  No more partial admission.
-                db.commit_round_completed(
-                    round_uuid,
-                    room_id,
-                    event_id,
-                    results,
-                    *finished_at,
-                    aborted_users,
-                )
-                .await
-            }
-            PersistenceEvent::BenchmarkReport { .. }
-            | PersistenceEvent::Flush
-            | PersistenceEvent::Shutdown => {
-                return PersistenceWriteStage::NotApplicable;
-            }
-        };
-        if result {
+    let mut written = false;
+    for attempt in 0..attempts {
+        written = write_once(db, event, server_event_id.as_deref()).await;
+        if written || attempt + 1 >= attempts {
             break;
         }
         wait_before_retry(attempt).await;
     }
-    if result {
-        PersistenceWriteStage::Acknowledged {
-            pipeline: PersistencePipeline::ProductionEvent,
-            elapsed_ms: elapsed_ms(started),
+    let elapsed_ms = elapsed_ms(started);
+    if written {
+        PersistOutcome::Committed {
+            pipeline,
+            elapsed_ms,
         }
     } else {
-        PersistenceWriteStage::Failed {
-            pipeline: PersistencePipeline::ProductionEvent,
-            elapsed_ms: elapsed_ms(started),
-            error: "production event database write failed".to_string(),
+        PersistOutcome::Failed {
+            pipeline,
+            elapsed_ms,
+            error: format!(
+                "{} database write failed after {attempts} attempt(s)",
+                event.kind()
+            ),
         }
     }
 }
 
-pub async fn persist_benchmark_report_if_needed(event: &PersistenceEvent) -> BenchmarkReportStage {
-    let PersistenceEvent::BenchmarkReport { report } = event else {
-        return BenchmarkReportStage::NotBenchmark;
-    };
-    let db = crate::internal_hooks::DB
-        .get()
-        .expect("DB must be initialized before persistence worker starts");
-    let started = Instant::now();
-    let record = crate::persistence::BenchmarkReportPersistenceRecord::from_report(
-        report,
-        "benchmark.completed.event_bus",
-    );
-    let mut persisted = false;
-    for attempt in 0..DB_WRITE_ATTEMPTS {
-        persisted = db.record_runtime_benchmark_report(record.clone()).await;
-        if persisted {
-            break;
+async fn write_once(
+    db: &DbManager,
+    event: &PersistenceEvent,
+    server_event_id: Option<&str>,
+) -> bool {
+    match event {
+        PersistenceEvent::ServerEvent { kind, payload, .. } => {
+            let payload = with_persistence_meta((**payload).clone(), server_event_id);
+            db.record_room_event(
+                kind,
+                extract_room_id(&payload),
+                extract_user_id(&payload),
+                payload,
+            )
+            .await
         }
-        wait_before_retry(attempt).await;
-    }
-    if persisted {
-        BenchmarkReportStage::Acknowledged {
-            elapsed_ms: elapsed_ms(started),
+        PersistenceEvent::RoomSnapshot { room_id, payload } => {
+            let mut payload = with_persistence_meta((**payload).clone(), None);
+            if let Some(obj) = payload.as_object_mut() {
+                obj.entry("room_id".to_string())
+                    .or_insert_with(|| serde_json::json!(room_id));
+            }
+            let room_uuid = payload
+                .get("room_uuid")
+                .and_then(Value::as_str)
+                .unwrap_or(room_id)
+                .to_owned();
+            db.record_room_snapshot(room_id, &room_uuid, payload).await
         }
-    } else {
-        BenchmarkReportStage::Failed {
-            elapsed_ms: elapsed_ms(started),
-            error: "benchmark report database write failed".to_string(),
+        PersistenceEvent::BenchmarkReport { report } => {
+            let record = crate::persistence::BenchmarkReportPersistenceRecord::from_report(
+                report,
+                "benchmark.completed.event_bus",
+            );
+            db.record_runtime_benchmark_report(record).await
+        }
+        PersistenceEvent::UserRoomHistory {
+            user_id,
+            room_id,
+            room_uuid,
+            joined_at,
+        } => {
+            db.record_user_room_history(*user_id, room_id, room_uuid, *joined_at)
+                .await
+        }
+        PersistenceEvent::UserOffline {
+            user_id,
+            server_instance_id,
+            session_id,
+            occurred_at,
+        } => {
+            let affected = db
+                .set_offline(*user_id, server_instance_id, session_id, *occurred_at)
+                .await;
+            if affected == 0 {
+                // Strict session generation: the offline event did not close
+                // any session (session already gone, or a generation mismatch
+                // after reconnect). Not an error.
+                tracing::debug!(
+                    user_id = *user_id,
+                    "offline event matched no playtime session (generation mismatch or already offline)"
+                );
+            }
+            affected >= 0
+        }
+        PersistenceEvent::UserDisconnect {
+            user_id,
+            user_name,
+            session_id,
+            occurred_at,
+            ..
+        } => {
+            let occurred_at = if *occurred_at > 0 {
+                *occurred_at
+            } else {
+                crate::db::now_ms()
+            };
+            let affected = db
+                .record_user_disconnect(*user_id, user_name, occurred_at, session_id)
+                .await;
+            if affected == 0 {
+                // Session generation binding: the disconnect does not belong
+                // to the current session (a newer auth superseded it, or the
+                // session is unknown). Not an error — no retry.
+                tracing::debug!(
+                    user_id = *user_id,
+                    "disconnect event did not update mp_users (session generation mismatch or unknown session)"
+                );
+            }
+            affected >= 0
+        }
+        PersistenceEvent::UserAuthenticated {
+            event_id,
+            session_id,
+            user_id,
+            user_name,
+            language,
+            ip,
+            connected_at,
+            server_instance_id,
+        } => {
+            db.commit_user_authenticated(
+                event_id,
+                session_id,
+                *user_id,
+                user_name,
+                language,
+                ip,
+                *connected_at,
+                server_instance_id,
+            )
+            .await
+        }
+        PersistenceEvent::RoundCompleted {
+            round_uuid,
+            room_id,
+            event_id,
+            results,
+            finished_at,
+            aborted_users,
+        } => {
+            // Atomic single-transaction commit: all results + close_round in
+            // one PostgreSQL transaction. No partial commit is possible.
+            db.commit_round_completed(
+                round_uuid,
+                room_id,
+                event_id,
+                results,
+                *finished_at,
+                aborted_users,
+            )
+            .await
         }
     }
 }
@@ -255,9 +235,9 @@ fn payload_event_id(event: &PersistenceEvent) -> Option<String> {
 
 /// Resolve the idempotency key a production server event is persisted under.
 ///
-/// The event field is authoritative because it survives WAL framing; a payload
-/// key is the compatibility fallback for frames and dead-letter records written
-/// before the field existed, and a fresh UUID is the last resort.
+/// The event field is authoritative because it is fixed at construction; a
+/// payload key is the compatibility fallback for events that predate the
+/// field, and a fresh UUID is the last resort.
 fn resolve_server_event_id(event: &PersistenceEvent) -> Option<String> {
     let PersistenceEvent::ServerEvent { event_id, .. } = event else {
         return None;

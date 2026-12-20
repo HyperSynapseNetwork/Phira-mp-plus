@@ -497,7 +497,7 @@ async fn cmd_room_chat_send(state: &Arc<PlusServerState>, params: &Value) -> Res
         .find(|u| u.id == user_id)
         .ok_or_else(|| "user_id is not a real player in this room".to_string())?;
 
-    // 与真实玩家聊天路径一致：持久化 + send_as 广播 + 运行时事件。
+    // 与真实玩家聊天路径一致：best-effort 持久化 + send_as 广播 + 运行时事件。
     if let Err(e) = state
         .persistence_worker
         .enqueue(crate::persistence::message::PersistenceEvent::server_event(

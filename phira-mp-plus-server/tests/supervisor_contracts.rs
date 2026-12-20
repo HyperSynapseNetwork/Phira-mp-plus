@@ -14,16 +14,15 @@ fn source(relative: &str) -> String {
 }
 
 #[test]
-fn persistence_wal_recovery_scanner_is_supervised() {
+fn persistence_worker_is_supervised() {
     let body = source("src/persistence/worker.rs");
     assert!(
-        !body.contains("tokio::spawn(wal_recovery_scanner("),
-        "the WAL recovery scanner must be registered with the supervisor, not detached"
+        !body.contains("tokio::spawn("),
+        "the persistence worker must be registered with the supervisor, not detached"
     );
     assert!(
-        body.contains("\"persistence-wal-recovery-scanner\"")
-            && body.contains("ShutdownOrder::Persistence"),
-        "the WAL recovery scanner must shut down in the persistence stage"
+        body.contains("spawn_critical(\"persistence-worker\""),
+        "the persistence worker must be spawned through the supervisor"
     );
 }
 

@@ -33,7 +33,7 @@ pub(crate) async fn process(
     //
     // `deadline` 是 response deadline（enqueue/reply 等待与响应
     // flush 共用）；`commit_deadline` = `deadline` - `commit_response_reserve_ms`，
-    // handler 的权威提交（RoomActor 提交 / user.room / WAL）必须在其前完成。
+    // handler 的权威提交（RoomActor 提交 / user.room / PostgreSQL 持久化）必须在其前完成。
     // 两者都在网络边界一次性派生，这里只透传，绝不重新计算。
     macro_rules! get_room {
         (~ $d:ident) => {

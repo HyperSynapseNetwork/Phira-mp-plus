@@ -108,7 +108,8 @@ impl PlusServerState {
         if let Some(pe) = plugin_event {
             self.plugin_manager.dispatch_event(pe).await;
         }
-        // 3. Persistence — enqueue server event for durable storage
+        // 3. Persistence — best-effort audit event; failures are counted and
+        // dropped by the persistence worker without blocking gameplay.
         if let Some(pe) = persistence_event {
             if let Err(_e) = self.persistence_worker.enqueue(pe).await {
                 tracing::warn!("canonical_event: failed to enqueue persistence event");
@@ -116,7 +117,7 @@ impl PlusServerState {
         }
     }
 
-    /// Convert an MpEvent to a PersistenceEvent for durable storage, if applicable.
+    /// Convert an MpEvent to a PersistenceEvent for best-effort audit storage.
     fn mp_event_to_persistence_event(
         event: &crate::event_bus::MpEvent,
     ) -> Option<crate::persistence::message::PersistenceEvent> {
@@ -268,7 +269,7 @@ impl PlusServerState {
             .room_snapshot(&room_id)
             .map(|snapshot| snapshot.hidden)
             .unwrap_or(false);
-        // Enqueue to PersistenceWorker (exclusive — no direct DB fallback)
+        // Best-effort audit event through the persistence worker (no direct DB fallback)
         if let Err(e) = self
             .persistence_worker
             .enqueue(crate::persistence::message::PersistenceEvent::server_event(

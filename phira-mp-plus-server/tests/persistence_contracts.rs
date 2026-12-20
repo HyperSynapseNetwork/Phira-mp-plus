@@ -83,21 +83,22 @@ fn user_disconnect_event_kind() {
     };
     assert_eq!(event.kind(), "user_disconnect");
     assert!(event.summary().contains("user_id=98"));
-    // The payload must carry the session generation identity used by the
+    // The event must carry the session generation identity used by the
     // disconnect persistence SQL to gate on the current session.
-    let payload = event.dead_letter_payload().expect("disconnect has payload");
-    assert_eq!(
-        payload.get("session_id").and_then(|v| v.as_str()),
-        Some("sess-1")
-    );
-    assert_eq!(
-        payload.get("server_instance_id").and_then(|v| v.as_str()),
-        Some("inst-1")
-    );
-    assert_eq!(
-        payload.get("occurred_at").and_then(|v| v.as_i64()),
-        Some(1_000_000)
-    );
+    match &event {
+        PersistenceEvent::UserDisconnect {
+            session_id,
+            server_instance_id,
+            occurred_at,
+            ..
+        } => {
+            assert_eq!(session_id.as_str(), "sess-1");
+            assert_eq!(server_instance_id.as_str(), "inst-1");
+            assert_eq!(*occurred_at, 1_000_000);
+        }
+        other => panic!("unexpected variant: {other:?}"),
+    }
+    assert!(event.is_authoritative());
 }
 
 // ── Real PostgreSQL: JSONB batch shape ────────────────────────
@@ -235,7 +236,7 @@ async fn duplicate_server_event_id_is_persisted_once() {
         "event_id": event_id,
         "room_id": "idempotent-room",
     });
-    // A WAL/DLQ replay re-delivers the same logical event with the same key.
+    // A retried write re-delivers the same logical event with the same key.
     for _ in 0..2 {
         assert!(
             manager
@@ -812,181 +813,484 @@ async fn room_snapshot_stale_sequence_does_not_overwrite_newer_payload() {
     database.destroy().await;
 }
 
-// ── WAL crash recovery: tail truncation and marker durability ────────
+// ── Direct PostgreSQL authority: commit-then-ack worker contracts ───────
 
-struct TestWalDirectory {
-    path: std::path::PathBuf,
-}
-
-impl TestWalDirectory {
-    fn new(prefix: &str) -> Self {
-        let path = std::env::temp_dir().join(format!("{prefix}_{}", uuid::Uuid::new_v4().simple()));
-        std::fs::create_dir_all(&path).expect("create WAL test directory");
-        Self { path }
-    }
-}
-
-impl Drop for TestWalDirectory {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.path);
-    }
-}
-
-fn user_history_event(user_id: i32) -> phira_mp_plus_server::persistence::PersistenceEvent {
-    phira_mp_plus_server::persistence::PersistenceEvent::UserRoomHistory {
-        user_id,
-        room_id: "wal-test-room".to_string(),
-        room_uuid: "wal-test-uuid".to_string(),
-        joined_at: 1,
-    }
-}
-
+/// Legacy local WAL/dead-letter files from a pre-PostgreSQL-authority release
+/// must block startup unless the operator explicitly opts in, and detection
+/// must never delete or rewrite them.
 #[tokio::test]
-async fn wal_replay_recovers_intact_prefix_after_truncated_tail() {
-    use phira_mp_plus_server::persistence::wal::PersistenceWal;
+async fn legacy_wal_and_dead_letter_artifacts_fail_closed_without_replay() {
+    use phira_mp_plus_server::persistence::legacy::{
+        detect_legacy_artifacts, legacy_artifacts_error, LegacyConfiguredPaths,
+        LEGACY_DEAD_LETTER_FILE_NAME, LEGACY_WAL_FILE_NAME,
+    };
 
-    let directory = TestWalDirectory::new("pmp_wal_tail");
-    let wal_path = directory.path.join("persist.wal");
-    let wal = PersistenceWal::new(&wal_path);
-    wal.replay().await.expect("initial replay");
-    let (_, first_sequence) = wal
-        .admit(user_history_event(1))
+    let dir = std::env::temp_dir().join(format!(
+        "pmp_legacy_contract_{}",
+        uuid::Uuid::new_v4().simple()
+    ));
+    tokio::fs::create_dir_all(&dir)
         .await
-        .expect("first admission");
-    wal.admit(user_history_event(2))
-        .await
-        .expect("second admission");
-
-    let bytes = tokio::fs::read(&wal_path).await.expect("read WAL");
-    assert!(bytes.len() > 16, "WAL must contain two frames");
-    // Tear the final frame the way a hard kill does: the first frame stays
-    // intact and proves the damage is isolated to the tail.
-    tokio::fs::write(&wal_path, &bytes[..bytes.len() - 5])
-        .await
-        .expect("truncate WAL tail");
-
-    let replayed = PersistenceWal::new(&wal_path);
-    let pending = replayed
-        .replay()
-        .await
-        .expect("an intact prefix must recover from a torn tail");
-    assert_eq!(pending.len(), 1, "only the intact admission remains");
-    assert_eq!(pending[0].2, first_sequence);
-    assert!(replayed.replay_succeeded());
+        .expect("create legacy scan directory");
     assert!(
-        replayed.is_degraded(),
-        "recovered truncation must stay latched as degraded"
-    );
-    assert!(
-        replayed.is_fatal(),
-        "corruption degradation rejects further admissions"
-    );
-    assert_eq!(replayed.truncated_frames_count(), 1);
-    assert!(
-        replayed.admit(user_history_event(3)).await.is_err(),
-        "a degraded WAL must not accept new admissions"
-    );
-}
-
-#[tokio::test]
-async fn wal_replay_fails_closed_when_the_only_frame_is_truncated() {
-    use phira_mp_plus_server::persistence::wal::PersistenceWal;
-
-    let directory = TestWalDirectory::new("pmp_wal_sole_frame");
-    let wal_path = directory.path.join("persist.wal");
-    let wal = PersistenceWal::new(&wal_path);
-    wal.replay().await.expect("initial replay");
-    wal.admit(user_history_event(1)).await.expect("admission");
-
-    let bytes = tokio::fs::read(&wal_path).await.expect("read WAL");
-    let torn_len = bytes.len() / 2;
-    assert!(torn_len > 0 && torn_len < bytes.len());
-    tokio::fs::write(&wal_path, &bytes[..torn_len])
-        .await
-        .expect("truncate sole frame");
-
-    let replayed = PersistenceWal::new(&wal_path);
-    let error = replayed
-        .replay()
-        .await
-        .expect_err("a WAL with no intact prefix must fail closed");
-    assert!(
-        error.contains("no intact prefix"),
-        "unexpected fail-closed error: {error}"
-    );
-    assert!(!replayed.replay_succeeded());
-    assert!(replayed.is_fatal());
-    assert!(
-        replayed.admit(user_history_event(2)).await.is_err(),
-        "a failed replay must reject admissions"
-    );
-}
-
-#[tokio::test]
-async fn wal_marker_loss_or_corruption_never_silently_resets_sequence() {
-    use phira_mp_plus_server::persistence::wal::PersistenceWal;
-
-    let directory = TestWalDirectory::new("pmp_wal_marker");
-    let wal_path = directory.path.join("persist.wal");
-    let marker_path = wal_path.with_extension("wal.instance");
-    let wal = PersistenceWal::new(&wal_path);
-    wal.replay().await.expect("initial replay");
-    let (_, sequence) = wal.admit(user_history_event(1)).await.expect("admit");
-
-    // Missing marker with an intact WAL: the sequence is restored from the
-    // frames themselves, never silently reset to zero.
-    tokio::fs::remove_file(&marker_path)
-        .await
-        .expect("remove marker");
-    let replayed = PersistenceWal::new(&wal_path);
-    let pending = replayed
-        .replay()
-        .await
-        .expect("missing marker with intact WAL still replays");
-    assert_eq!(pending.len(), 1);
-    assert!(
-        replayed.current_sequence() >= sequence,
-        "missing marker must not regress the sequence high-water mark"
+        detect_legacy_artifacts(&dir, &LegacyConfiguredPaths::default())
+            .await
+            .expect("scan clean layout")
+            .is_empty(),
+        "a clean layout must not block startup"
     );
 
-    // Corrupt marker: replay must fail closed instead of treating the marker
-    // as absent and resetting the high-water mark.
-    tokio::fs::write(&marker_path, b"{not valid json")
+    tokio::fs::write(dir.join(LEGACY_WAL_FILE_NAME), b"{\"frame\":1}\n")
         .await
-        .expect("corrupt marker");
-    let corrupt = PersistenceWal::new(&wal_path);
-    let error = corrupt
-        .replay()
-        .await
-        .expect_err("a corrupt marker must fail closed");
-    assert!(
-        error.contains("marker") || error.contains("parse"),
-        "unexpected marker error: {error}"
-    );
-    assert!(!corrupt.replay_succeeded());
-
-    // A clean marker left behind by compact-to-zero records the high-water
-    // sequence even though the WAL file is gone.
-    let clean_dir = TestWalDirectory::new("pmp_wal_clean_marker");
-    let clean_wal_path = clean_dir.path.join("persist.wal");
-    let clean_marker_path = clean_wal_path.with_extension("wal.instance");
+        .expect("write legacy WAL");
     tokio::fs::write(
-        &clean_marker_path,
-        br#"{"version":1,"clean":true,"max_sequence":123}"#,
+        dir.join(LEGACY_DEAD_LETTER_FILE_NAME),
+        b"{\"kind\":\"user_offline\"}\n",
     )
     .await
-    .expect("write clean marker");
-    let compacted = PersistenceWal::new(&clean_wal_path);
-    let pending = compacted
-        .replay()
+    .expect("write legacy dead-letter journal");
+
+    let artifacts = detect_legacy_artifacts(&dir, &LegacyConfiguredPaths::default())
         .await
-        .expect("clean compacted marker replays");
-    assert!(pending.is_empty());
-    assert_eq!(
-        compacted.current_sequence(),
-        123,
-        "clean marker high-water must survive compact-to-zero"
+        .expect("scan legacy artifacts");
+    assert_eq!(artifacts.len(), 2, "both legacy artifacts must be reported");
+    let message = legacy_artifacts_error(&artifacts);
+    assert!(message.contains("--ignore-legacy-wal"), "{message}");
+    assert!(message.contains("pending=0"), "{message}");
+    assert!(
+        dir.join(LEGACY_WAL_FILE_NAME).exists() && dir.join(LEGACY_DEAD_LETTER_FILE_NAME).exists(),
+        "detection must leave operator files untouched"
     );
+    let _ = tokio::fs::remove_dir_all(&dir).await;
+}
+
+/// Authoritative `UserAuthenticated` / `UserOffline` writes must be committed
+/// to PostgreSQL before `enqueue` returns, and retrying the same auth event
+/// must not double-count the login.
+#[tokio::test]
+async fn worker_commits_authenticated_user_and_offline_before_ack() {
+    use phira_mp_plus_server::persistence::PersistenceEvent;
+    use std::time::Duration;
+
+    let Some(database) = IsolatedPgDatabase::create("pmp_worker_auth").await else {
+        return;
+    };
+    let manager = phira_mp_plus_server::db::DbManager::new(&database.url)
+        .await
+        .expect("migrate worker auth database");
+    let worker = phira_mp_plus_server::persistence::PersistenceWorker::spawn(64, manager.clone());
+    let event_id = format!("auth-{}", uuid::Uuid::new_v4());
+    let session_id = format!("sess-{}", uuid::Uuid::new_v4());
+    let user_id = 987_654;
+    let connected_at = phira_mp_plus_server::db::now_ms();
+    let auth = PersistenceEvent::UserAuthenticated {
+        event_id,
+        session_id: session_id.clone(),
+        user_id,
+        user_name: "worker-auth".to_string(),
+        language: "zh-CN".to_string(),
+        ip: "127.0.0.1".to_string(),
+        connected_at,
+        server_instance_id: "inst-worker".to_string(),
+    };
+
+    worker
+        .enqueue(auth.clone())
+        .await
+        .expect("authenticated-user commit is acknowledged only after commit");
+
+    let phira_mp_plus_server::db::DbManager::Pg(pool) = &manager;
+    let login_count: i64 =
+        sqlx::query_scalar("SELECT login_count FROM mp_users WHERE user_id = $1")
+            .bind(user_id)
+            .fetch_one(pool)
+            .await
+            .expect("user row must be visible immediately after ack");
+    assert_eq!(login_count, 1);
+    let visits: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM mp_user_visits WHERE session_id = $1")
+            .bind(&session_id)
+            .fetch_one(pool)
+            .await
+            .expect("visit row must be visible immediately after ack");
+    assert_eq!(visits, 1);
+    let session_start: Option<i64> =
+        sqlx::query_scalar("SELECT session_start FROM playtime WHERE user_id = $1")
+            .bind(user_id)
+            .fetch_one(pool)
+            .await
+            .expect("playtime session must be open after ack");
+    assert_eq!(session_start, Some(connected_at));
+
+    // Retrying the exact same logical event is idempotent.
+    worker
+        .enqueue(auth)
+        .await
+        .expect("duplicate auth retry must be acknowledged without double-counting");
+    let login_count: i64 =
+        sqlx::query_scalar("SELECT login_count FROM mp_users WHERE user_id = $1")
+            .bind(user_id)
+            .fetch_one(pool)
+            .await
+            .expect("read login_count after retry");
+    assert_eq!(login_count, 1, "retry must not increment login_count again");
+    let visits: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM mp_user_visits WHERE session_id = $1")
+            .bind(&session_id)
+            .fetch_one(pool)
+            .await
+            .expect("read visits after retry");
+    assert_eq!(visits, 1, "retry must not insert a duplicate visit");
+
+    // Authoritative offline write closes the exact session generation before ack.
+    let offline = PersistenceEvent::UserOffline {
+        user_id,
+        server_instance_id: "inst-worker".to_string(),
+        session_id,
+        occurred_at: connected_at + 1_000,
+    };
+    worker
+        .enqueue(offline)
+        .await
+        .expect("offline commit is acknowledged only after commit");
+    let (session_start, total_secs): (Option<i64>, i64) =
+        sqlx::query_as("SELECT session_start, total_secs FROM playtime WHERE user_id = $1")
+            .bind(user_id)
+            .fetch_one(pool)
+            .await
+            .expect("read playtime after offline ack");
+    assert_eq!(
+        session_start, None,
+        "offline ack must mean session is closed"
+    );
+    assert_eq!(total_secs, 1, "offline accrues elapsed seconds before ack");
+    assert!(!worker.health().degraded);
+
+    worker
+        .shutdown(Duration::from_secs(5))
+        .await
+        .expect("worker shutdown");
+    drop(worker);
+    drop(manager);
+    database.destroy().await;
+}
+
+/// `RoundCompleted` commits all results and the round close in one transaction
+/// before ack, and replaying the same event is idempotent.
+#[tokio::test]
+async fn worker_commits_round_completed_atomically_before_ack() {
+    use phira_mp_plus_server::persistence::PersistenceEvent;
+    use phira_mp_plus_server::room::PlayResult;
+    use std::time::Duration;
+
+    fn play_result(user_id: i32, score: i32) -> PlayResult {
+        PlayResult {
+            user_id,
+            record_id: user_id,
+            user_name: format!("player-{user_id}"),
+            score,
+            accuracy: 0.98,
+            perfect: 10,
+            good: 1,
+            bad: 0,
+            miss: 0,
+            max_combo: 11,
+            full_combo: false,
+            aborted: false,
+            std: 0.1,
+            std_score: 0.2,
+        }
+    }
+
+    let Some(database) = IsolatedPgDatabase::create("pmp_worker_round").await else {
+        return;
+    };
+    let manager = phira_mp_plus_server::db::DbManager::new(&database.url)
+        .await
+        .expect("migrate worker round database");
+    let phira_mp_plus_server::db::DbManager::Pg(pool) = &manager;
+    let round_uuid = format!("round-{}", uuid::Uuid::new_v4());
+    let room_id = format!("room-{}", uuid::Uuid::new_v4());
+    let started_at = phira_mp_plus_server::db::now_ms();
+    sqlx::query(
+        "INSERT INTO mp_rounds
+             (round_uuid, room_id, chart_id, chart_name, players, started_at, created_at, updated_at)
+         VALUES ($1, $2, 1, 'chart', '[]'::jsonb, $3, $3, $3)",
+    )
+    .bind(&round_uuid)
+    .bind(&room_id)
+    .bind(started_at)
+    .execute(pool)
+    .await
+    .expect("seed open round");
+
+    let worker = phira_mp_plus_server::persistence::PersistenceWorker::spawn(64, manager.clone());
+    let event_id = format!("round-event-{}", uuid::Uuid::new_v4());
+    let finished_at = started_at + 5_000;
+    let event = PersistenceEvent::RoundCompleted {
+        round_uuid: round_uuid.clone(),
+        room_id: room_id.clone(),
+        event_id: event_id.clone(),
+        results: vec![play_result(101, 900), play_result(102, 800)],
+        finished_at,
+        aborted_users: Vec::new(),
+    };
+
+    worker
+        .enqueue(event.clone())
+        .await
+        .expect("round commit is acknowledged only after the transaction commits");
+    let result_rows: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM mp_round_results WHERE round_uuid = $1")
+            .bind(&round_uuid)
+            .fetch_one(pool)
+            .await
+            .expect("count committed round results");
+    assert_eq!(result_rows, 2, "all results must be visible immediately");
+    let stored_finished_at: Option<i64> =
+        sqlx::query_scalar("SELECT finished_at FROM mp_rounds WHERE round_uuid = $1")
+            .bind(&round_uuid)
+            .fetch_one(pool)
+            .await
+            .expect("read round finished_at");
+    assert_eq!(stored_finished_at, Some(finished_at));
+    let completion_events: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM mp_events WHERE event_id = $1")
+            .bind(&event_id)
+            .fetch_one(pool)
+            .await
+            .expect("count round completion event");
+    assert_eq!(completion_events, 1);
+
+    // Replaying the same logical event is idempotent.
+    worker
+        .enqueue(event)
+        .await
+        .expect("duplicate round event must be acknowledged idempotently");
+    let result_rows: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM mp_round_results WHERE round_uuid = $1")
+            .bind(&round_uuid)
+            .fetch_one(pool)
+            .await
+            .expect("count results after replay");
+    assert_eq!(result_rows, 2, "replay must not duplicate results");
+    let completion_events: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM mp_events WHERE event_id = $1")
+            .bind(&event_id)
+            .fetch_one(pool)
+            .await
+            .expect("count events after replay");
+    assert_eq!(completion_events, 1, "replay must not duplicate the event");
+    assert!(!worker.health().degraded);
+
+    worker
+        .shutdown(Duration::from_secs(5))
+        .await
+        .expect("worker shutdown");
+    drop(worker);
+    drop(manager);
+    database.destroy().await;
+}
+
+/// A failed authoritative transaction must be reported to the producer, leave
+/// no partial commit behind, and latch readiness as degraded until a later
+/// authoritative write commits.
+#[tokio::test]
+async fn failed_authoritative_write_rolls_back_degrades_and_recovers() {
+    use phira_mp_plus_server::persistence::PersistenceEvent;
+    use phira_mp_plus_server::room::PlayResult;
+    use std::time::Duration;
+
+    let Some(database) = IsolatedPgDatabase::create("pmp_worker_fail").await else {
+        return;
+    };
+    let manager = phira_mp_plus_server::db::DbManager::new(&database.url)
+        .await
+        .expect("migrate worker failure database");
+    let phira_mp_plus_server::db::DbManager::Pg(pool) = &manager;
+    let round_uuid = format!("round-{}", uuid::Uuid::new_v4());
+    let room_id = format!("room-{}", uuid::Uuid::new_v4());
+    let started_at = phira_mp_plus_server::db::now_ms();
+    sqlx::query(
+        "INSERT INTO mp_rounds
+             (round_uuid, room_id, chart_id, chart_name, players, started_at, created_at, updated_at)
+         VALUES ($1, $2, 1, 'chart', '[]'::jsonb, $3, $3, $3)",
+    )
+    .bind(&round_uuid)
+    .bind(&room_id)
+    .bind(started_at)
+    .execute(pool)
+    .await
+    .expect("seed open round");
+    // Force the result insert inside the round transaction to fail.
+    sqlx::query("DROP TABLE mp_round_results CASCADE")
+        .execute(pool)
+        .await
+        .expect("drop round results table");
+
+    let worker = phira_mp_plus_server::persistence::PersistenceWorker::spawn(64, manager.clone());
+    let event = PersistenceEvent::RoundCompleted {
+        round_uuid: round_uuid.clone(),
+        room_id: room_id.clone(),
+        event_id: format!("round-event-{}", uuid::Uuid::new_v4()),
+        results: vec![PlayResult {
+            user_id: 101,
+            record_id: 1,
+            user_name: "player-101".to_string(),
+            score: 900,
+            accuracy: 0.98,
+            perfect: 10,
+            good: 1,
+            bad: 0,
+            miss: 0,
+            max_combo: 11,
+            full_combo: false,
+            aborted: false,
+            std: 0.1,
+            std_score: 0.2,
+        }],
+        finished_at: started_at + 5_000,
+        aborted_users: Vec::new(),
+    };
+    let error = worker
+        .enqueue(event)
+        .await
+        .expect_err("failed round transaction must be reported to the producer");
+    assert_eq!(error.kind(), "round_completed");
+    assert!(error.message().contains("3 attempt"), "{error}");
+
+    // The transaction rolled back: neither the round close nor the audit event
+    // was committed, so the round is still recoverable as unfinished.
+    let stored_finished_at: Option<i64> =
+        sqlx::query_scalar("SELECT finished_at FROM mp_rounds WHERE round_uuid = $1")
+            .bind(&round_uuid)
+            .fetch_one(pool)
+            .await
+            .expect("read round finished_at after failed commit");
+    assert_eq!(
+        stored_finished_at, None,
+        "failed round commit must not close the round partially"
+    );
+    let completion_events: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM mp_events WHERE kind = 'round.completed' AND room_id = $1",
+    )
+    .bind(&room_id)
+    .fetch_one(pool)
+    .await
+    .expect("count round completion events");
+    assert_eq!(completion_events, 0);
+
+    let health = worker.health();
+    assert!(
+        health.degraded,
+        "authoritative failure must degrade readiness"
+    );
+    let stats = worker.stats().await;
+    assert_eq!(stats.authoritative_persist_failures, 1);
+    assert!(stats.dropped >= 1);
+    assert!(
+        stats
+            .last_error
+            .as_deref()
+            .is_some_and(|error| error.contains("round_completed")),
+        "last_error must name the failed event: {:?}",
+        stats.last_error
+    );
+
+    // A later authoritative commit clears the degraded latch.
+    worker
+        .enqueue(PersistenceEvent::RoomSnapshot {
+            room_id: room_id.clone(),
+            payload: std::sync::Arc::new(serde_json::json!({"room_seq": 1})),
+        })
+        .await
+        .expect("subsequent authoritative commit must succeed");
+    assert!(
+        !worker.health().degraded,
+        "a successful authoritative commit must clear degraded readiness"
+    );
+    let snapshot_rows: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM mp_room_snapshots WHERE room_id = $1")
+            .bind(&room_id)
+            .fetch_one(pool)
+            .await
+            .expect("read committed snapshot");
+    assert_eq!(snapshot_rows, 1);
+
+    worker
+        .shutdown(Duration::from_secs(5))
+        .await
+        .expect("worker shutdown");
+    drop(worker);
+    drop(manager);
+    database.destroy().await;
+}
+
+/// Best-effort audit events are dropped and counted on database failure
+/// without blocking producers, without adding to the authoritative failure
+/// count, and without degrading readiness.
+#[tokio::test]
+async fn best_effort_write_failure_is_dropped_without_degrading_readiness() {
+    use phira_mp_plus_server::persistence::PersistenceEvent;
+    use std::time::Duration;
+
+    let Some(database) = IsolatedPgDatabase::create("pmp_worker_best_effort").await else {
+        return;
+    };
+    let manager = phira_mp_plus_server::db::DbManager::new(&database.url)
+        .await
+        .expect("migrate worker best-effort database");
+    let phira_mp_plus_server::db::DbManager::Pg(pool) = &manager;
+    sqlx::query("DROP TABLE mp_events CASCADE")
+        .execute(pool)
+        .await
+        .expect("drop events table");
+    let worker = phira_mp_plus_server::persistence::PersistenceWorker::spawn(64, manager.clone());
+
+    worker
+        .enqueue(PersistenceEvent::server_event(
+            "room_joined",
+            serde_json::json!({"room_id": "room-a"}),
+        ))
+        .await
+        .expect("best-effort admission never blocks on the database write");
+    worker
+        .flush(Duration::from_secs(5))
+        .await
+        .expect("flush must drain the best-effort event");
+
+    let stats = worker.stats().await;
+    assert!(stats.dropped >= 1, "dropped event must be counted");
+    assert_eq!(stats.authoritative_persist_failures, 0);
+    let failures = stats
+        .db_dispatch_failures
+        .get("production_event")
+        .copied()
+        .unwrap_or(0);
+    assert!(
+        failures >= 1,
+        "dispatch failure must be observable: {stats:?}"
+    );
+    assert!(
+        stats
+            .last_error
+            .as_deref()
+            .is_some_and(|error| error.contains("room_joined")),
+        "last_error must name the dropped event: {:?}",
+        stats.last_error
+    );
+    assert!(
+        !worker.health().degraded,
+        "best-effort failures must not degrade readiness"
+    );
+
+    worker
+        .shutdown(Duration::from_secs(5))
+        .await
+        .expect("worker shutdown");
+    drop(worker);
+    drop(manager);
+    database.destroy().await;
 }
 
 // ── PER-07: server-instance heartbeat / stale playtime fail-closed ──────

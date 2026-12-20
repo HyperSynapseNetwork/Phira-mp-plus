@@ -92,7 +92,7 @@ pub(crate) struct ProtocolTrace {
     pub late_commit: AtomicU64,
     /// 命令 handler 在 response deadline 内未完成
     /// （超时中止）——它可能已提交权威状态（RoomActor 提交 / user.room 变更 /
-    /// WAL 写入 / 官方广播），但客户端未收到响应。中止 future 不会回滚这些
+    /// PostgreSQL 持久化 / 官方广播），但客户端未收到响应。中止 future 不会回滚这些
     /// 提交，因此进入不确定终端（关闭 origin 传输，客户端 reconnect 恢复权威
     /// 状态）。正常运行时必须为 0（仅在极端慢 handler 时出现）。
     pub commit_without_response: AtomicU64,
@@ -129,8 +129,8 @@ pub(crate) struct ProtocolTrace {
     /// 仍超字节预算，`push_bounded` 置 `overflowed`、`activate` fail-closed。
     /// 正常运行时必须为 0（状态不完整的会话绝不允许激活）。
     pub gate_control_overflow: AtomicU64,
-    /// 认证已入 WAL（DurableAccepted）但从未达到 Active 的次数——
-    /// WAL 事实存在而客户端未完成认证，伴随持久化 Offline 补偿。正常应趋近 0
+    /// 认证已提交到 PostgreSQL 但从未达到 Active 的次数——
+    /// 持久化事实存在而客户端未完成认证，伴随持久化 Offline 补偿。正常应趋近 0
     ///（仅失败认证出现）。
     pub auth_durable_but_not_active: AtomicU64,
     /// 半认证 Session 发布尝试次数——`accept` 等待 Active 超时后未

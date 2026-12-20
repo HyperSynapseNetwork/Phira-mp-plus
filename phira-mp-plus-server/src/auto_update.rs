@@ -8,7 +8,7 @@
 //!
 //! 资产选择优先 `pmpd-linux-musl`（纯静态、无 glibc 依赖，兼容旧版 Linux）；
 //! 替换二进制后置 `restart_requested`，由 main 的统一优雅停机管线 drain
-//! 完会话/WAL 再以 `RESTART_EXIT_CODE` 退出。进程不会 spawn 新进程：自管
+//! 完会话与持久化写入再以 `RESTART_EXIT_CODE` 退出。进程不会 spawn 新进程：自管
 //! 进程需由操作者或自管 supervisor 重新拉起；容器、systemd 与只读目录在
 //! 替换前即被拒绝（见 `self_replace_blocked_reason`）。
 
@@ -723,7 +723,7 @@ pub async fn apply(state: &Arc<PlusServerState>, force: bool) -> Result<String> 
 
     // Hand off to the shared graceful-shutdown pipeline instead of spawning a
     // second process while the old one still owns the listener. The caller
-    // returns, main drains sessions/WAL, then exits with RESTART_EXIT_CODE so
+    // returns, main drains sessions/persistence, then exits with RESTART_EXIT_CODE so
     // the operator (or a custom supervisor) can start the replaced binary.
     // systemd/container deployments never reach this point: they are refused
     // by `self_replace_blocked_reason` before any file is replaced.

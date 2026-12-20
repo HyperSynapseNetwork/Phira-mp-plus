@@ -324,6 +324,9 @@ const REMOVED_DOC_PHRASES: &[&str] = &[
     "round_data_retention_days",
     "touch_judge_retention_days",
     "--trusted-forwarded-http-port",
+    "persistence_wal_path",
+    "persistence_dead_letter_path",
+    "--allow-empty",
 ];
 
 fn find_forbidden_phrase<'a>(text: &str, phrases: &'a [&str]) -> Option<&'a str> {
@@ -539,8 +542,6 @@ fn backup_docs_list_required_artifacts_and_dry_run_restore() {
     let content = read_doc_required("deployment.md");
     for artifact in [
         "server_config.yml",
-        "persistence-worker.wal.jsonl",
-        "persistence-dead-letter.jsonl",
         "extensions.json",
         "plugins/",
         "postgres.dump",
@@ -555,6 +556,26 @@ fn backup_docs_list_required_artifacts_and_dry_run_restore() {
     assert!(
         !content.contains("不包含 PostgreSQL 逻辑 dump"),
         "deployment.md must not claim the backup omits the PostgreSQL dump"
+    );
+}
+
+#[test]
+fn legacy_wal_upgrade_guidance_is_documented() {
+    let content = read_doc_required("deployment.md");
+    for needle in [
+        "--ignore-legacy-wal",
+        "persistence-worker.wal.jsonl",
+        "persistence-dead-letter.jsonl",
+        "legacy-artifact-check",
+    ] {
+        assert!(
+            content.contains(needle),
+            "deployment.md must document legacy WAL upgrade handling: '{needle}'"
+        );
+    }
+    assert!(
+        content.contains("fail-closed") || content.contains("拒绝启动"),
+        "deployment.md must state that legacy artifacts fail closed"
     );
 }
 

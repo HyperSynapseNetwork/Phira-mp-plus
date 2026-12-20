@@ -242,7 +242,7 @@ impl PlusServer {
             }
 
             // ── Active 发布屏障──────────────────────────
-            // AuthenticationOutcome::Accepted 在 WAL/flush/gate 之前就已发出，
+            // AuthenticationOutcome::Accepted 在 flush/gate 之前就已发出，
             // 所以 `Session::new` 返回时认证可能仍在推进。绝不把半认证 Session
             // 发布进全局 sessions 表：等待认证回调 `mark_active()`（Authenticate
             // (Ok) 已 flush 且 gate 已激活），超时则放弃发布并关闭传输。

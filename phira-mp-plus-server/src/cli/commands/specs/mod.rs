@@ -14,7 +14,6 @@ use std::sync::Arc;
 pub mod benchmark;
 pub mod core;
 pub mod extensions;
-pub mod ops;
 pub mod plugin;
 pub mod room;
 pub mod runtime;
@@ -71,7 +70,6 @@ pub fn all_specs() -> Vec<crate::command_registry::CommandSpec> {
     out.extend(room::specs());
     out.extend(plugin::specs());
     out.extend(security::specs());
-    out.extend(ops::specs());
     out.extend(extensions::specs());
     out.extend(update::specs());
     out

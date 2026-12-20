@@ -295,7 +295,7 @@ pub(crate) struct CommandMeta {
     /// 的 handler 超时都使用它。
     pub deadline: std::time::Instant,
     /// 权威提交截止（= `deadline` 减去 `commit_response_reserve_ms`）。
-    /// handler 的所有权威状态变更（RoomActor 提交 / user.room / WAL / 官方广播）
+    /// handler 的所有权威状态变更（RoomActor 提交 / user.room / PostgreSQL 持久化 / 官方广播）
     /// 必须在 `commit_deadline` 前完成，留下 response budget
     /// （`deadline` - `commit_deadline`）供最小响应时延与响应 flush——避免
     /// 「服务端已提交、客户端已超时」。
@@ -465,7 +465,7 @@ async fn close_uncertain_session(origin: &CommandOrigin, reason: &'static str) {
 ///   handler 的权威状态提交必须在其前完成。开始执行前先检查它——过期则安全拒绝
 ///   （尚未提交任何状态，`late_commit` +1，不关闭 origin）。
 /// - 若 handler 已开始但 `deadline`（response）到期：结果**不确定**——handler
-///   可能已提交权威状态（RoomActor 提交 / user.room 变更 / WAL 写入 / 官方广播）。
+///   可能已提交权威状态（RoomActor 提交 / user.room 变更 / PostgreSQL 持久化 / 官方广播）。
 ///   中止 future 不会回滚这些提交；发普通「超时」错误会让客户端误以为命令未发生
 ///   而重试，导致状态重复提交。正确行为：进入不确定终端——关闭 origin 传输
 ///   （`close_uncertain_session`）让客户端 reconnect 恢复权威状态，错误响应为
@@ -711,7 +711,7 @@ async fn handle_chat(
         if room.control_snapshot().tournament {
             return Err(anyhow::anyhow!("chat disabled in tournament room"));
         }
-        // PersistenceWorker (exclusive — no direct DB write)
+        // Best-effort audit event through the persistence worker (no direct DB write)
         if let Err(e) = user.server.persistence_worker.enqueue(
             crate::persistence::message::PersistenceEvent::server_event(
                 "chat.message",

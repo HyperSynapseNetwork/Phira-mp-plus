@@ -377,7 +377,7 @@ impl PlusServerState {
                 entries.drain(0..remove);
             }
         }
-        // Primary: route through PersistenceWorker
+        // Best-effort statistics write through the persistence worker.
         let worker_event = crate::persistence::message::PersistenceEvent::UserRoomHistory {
             user_id,
             room_id: room_id.clone(),

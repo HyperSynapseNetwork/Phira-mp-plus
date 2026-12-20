@@ -9,7 +9,7 @@
 
 ### 1.1 ClientCommand（客户端 → 服务器）
 - **Ping**：心跳，服务器回 `Pong`
-- **Authenticate { token: Varchar<32> }**：Phira 认证 token 登录（`/me` 校验 + WAL 持久化 + 认证屏障）
+- **Authenticate { token: Varchar<32> }**：Phira 认证 token 登录（`/me` 校验 + PostgreSQL 持久化 + 认证屏障）
 - **Chat { message: Varchar<200> }**：房间聊天，200 字符上限
 - **Touches { frames }**：高频触控帧（fire-and-forget，不回复），坐标 f16 压缩
 - **Judges { judges }**：判定事件流（Perfect/Good/Bad/Miss/HoldPerfect/HoldGood）
@@ -53,7 +53,7 @@
 - **开赛**：`RequestStart`（房主）、管理员强开、`CancelStart`；全员 Ready / 强开 → Playing
 - **准备倒计时**（默认 60s）：超时自动开赛，未 Ready 标记 aborted
 - **对局超时**（默认 `playing_timeout_offset_secs`=60）：基础 deadline = **谱面时长 + offset**（时长来自选谱缓存，未命中回退 10000s，避免提前强制放弃）；开赛后首个完成者将 deadline **顺延一个 offset**（给其余玩家追赶）；无论是否有人完成，到达 deadline 即 `force_end_playing`：**所有未完成且未 abort 的玩家标记 aborted → 结算**——即无人完成时到点全体 aborted 结算；该 deadline 由正常开赛（`set_playing_deadline`）与倒计时强开（`force_start_playing`）两条路径各自计算一次（双冗余）
-- **结算**：全员完成/abort → WAL 持久化 RoundCompleted → 广播 StartRound + **本地化结算排行**（成绩/准确率/std/FC/判定/弃权）→ GameEnd → 回 SelectChart
+- **结算**：全员完成/abort → PostgreSQL 单事务持久化 RoundCompleted（提交成功后确认）→ 广播 StartRound + **本地化结算排行**（成绩/准确率/std/FC/判定/弃权）→ GameEnd → 回 SelectChart
 - **循环模式**：整局结束房主按用户列表轮转
 - **房主管理**：`SetHost`、首个非 monitor 加入者成为房主、系统房主（host=-1）
 - **监视者**：房间 monitor（接收 RoomEvent/UserVisit）、游戏 monitor（实时 Touches/Judges）；绕过锁定/人数/状态门槛
@@ -71,8 +71,8 @@
 
 ## 三、会话 / 认证
 
-- **认证状态机**：Authenticating → WAL 入队 → DurableAccepted → Auth(Ok) flush → ResponseFlushed → Gate 激活 → Active；每步失败回滚（清绑定/移除用户/补发补偿/关传输）
-- **认证预算**（默认 5000ms）：覆盖 API + 重试 + 退避 + WAL + 最低响应时延 + flush
+- **认证状态机**：Authenticating → Auth(Ok) flush → ResponseFlushed → Gate 激活 → Active；`UserAuthenticated` 在 Active 之后异步提交 PostgreSQL（不阻塞握手）；每步失败回滚（清绑定/移除用户/补发补偿/关传输）
+- **认证预算**（默认 5000ms）：覆盖 API + 重试 + 退避 + 最低响应时延 + flush
 - **token 认证缓存**：SHA256(token) 缓存（上限 4096，LRU，重启恢复）；缓存命中跳过 `/me`
 - **IP 封禁检查**：认证路径发 `Authenticate(Err(reason))`（不静默断连）
 - **重连**：旧 Session + 代际捕获，新会话 Active 后才关旧连接（两阶段交接）；失败原子恢复旧绑定
@@ -109,15 +109,14 @@
 > `roomcreation` / `connections` 是**运行时开关**（config reload 不重置，YAML 对应项仅启动时生效）——语义统一：运行时开关 = reload 免疫。`update auto` 不是 reload 免疫：它同时写 `live_config.auto_update.enabled`，`config reload` 会按 YAML 重新应用。
 **基准**：`benchmark run <fixed|ramp>`（进程内沙箱压测：独立内存 users/rooms/插件/事件总线/round store 与配额，生产用户、房间、PostgreSQL、插件零污染；详见 cli.md）
 **运行时**：`runtime`（一次打印 registry/phira/events/schema/persistence/latency 全部分区）
-**WAL/死信**：`wal inspect`、`dead-letter list/replay`
 
 ---
 
 ## 六、HTTP / SSE / WebSocket（`plugin_http.rs`）
 
 监听 `http_port`（默认 12347）；可选 `trusted_forwarded_http_port`
-- **GET /health/live**：进程存活探针；不访问 PostgreSQL、WAL 或持久化 worker
-- **GET /health/ready**：就绪探针；supervisor degraded、优雅停机、WAL/持久化 worker 降级（重放未完成、WAL degraded/fatal、ACK 积压超阈值）、PostgreSQL 不可用 → 503；PostgreSQL 探针结果缓存 1s
+- **GET /health/live**：进程存活探针；不访问 PostgreSQL 或持久化 worker
+- **GET /health/ready**：就绪探针；supervisor degraded、优雅停机、持久化 worker 降级（权威事件写入失败尚未恢复）/已关闭、PostgreSQL 不可用 → 503；PostgreSQL 探针结果缓存 1s
 - **GET /api/events**：SSE 主事件流（15s keep-alive；ready + 房间事件）
 - **GET /api/ws**：WebSocket（二进制帧承载 SseEvent）
 - **ANY /{path} catch-all**：插件动态注册路由（路径参数、JSON body 转发）
@@ -148,14 +147,14 @@
 ## 八、持久化（`persistence/`）
 
 - **PostgreSQL 22 张表**：playtime、mp_users、mp_room_snapshots、mp_events、mp_user_room_history、mp_rounds、mp_round_player_data（合并触控/判定，UUID 主键 + 嵌套批）、mp_round_results、mp_runtime_telemetry_*、mp_runtime_persistence_meta、mp_runtime_retention_policies、mp_runtime_benchmark_reports、mp_settings、user_ip_history、mp_user_visits、mp_server_instances、mp_user_bans、mp_ip_bans、mp_room_bans、mp_room_whitelist、_pmp_schema_version
-- **WAL**：`persistence-worker.wal.jsonl`（SHA-256 校验，fsync 后入队）；marker 检测意外删除；启动重放未 ack；自动压缩（pending<25% 且 >256KiB）
-- **死信**：`persistence-dead-letter.jsonl`（DB 重试耗尽后写入）；启动重放 + 畸形隔离
-- **持久化 worker**：有界队列（2048）+ WAL 先写；queue 满 100ms 返回 WalOnly（事件已写 WAL）；5s 恢复扫描器
-- **高频写入**：Touch/Judge 绕过 WAL 批量（256 条/500ms）COPY 入库
+- **PostgreSQL 事务权威**：权威事件（`UserAuthenticated`、`UserOffline`、`UserDisconnect`、`RoundCompleted`、`RoomSnapshot`）在单个 PostgreSQL 事务内提交成功后才 ACK 调用方；失败返回错误并使就绪探针降级，不写本地文件。非权威事件（`ServerEvent`、`UserRoomHistory`、`BenchmarkReport`）best-effort 写入，队列满或写入失败时丢弃并计入 `dropped`
+- **持久化 worker**：有界 FIFO 队列（2048，`persistence_queue_capacity`）；权威事件 3 次内联重试（100/300ms 退避），非权威事件单次尝试；`Flush`/`Shutdown` 作为同队列控制消息，按序等待先前事件处理完成；无本地 WAL/DLQ
+- **Touch/Judge 高频批写**：`HighFrequencyWriter` 以 256 条/500ms 批量写入 `mp_round_player_data` 与 `mp_runtime_telemetry_*`（重要用户数据，保留且不停写）；停机 flush 并核对 accepted/committed/dropped/pending
+- **遗留 WAL/DLQ**：不再写入或重放。启动恢复检测到未清空的旧 `data/persistence-worker.wal.jsonl` / `data/persistence-dead-letter.jsonl`、遗留 replay 文件或非 clean marker 时 fail-closed 拒绝启动，除非显式传入 `--ignore-legacy-wal`（文件保留、不重放）
 - **轮次持久化**：RoundStore 事务；RoundCompleted 原子事务（幂等）
 - **保留策略**：`table_retention`（每表 `days`/`max_rows`）
-- **启动恢复（fail-closed）**：Schema 校验 → WAL 健康（30s）→ DLQ 重放 → 未完成轮次 abort → 持久房间恢复 → playtime 清理
-- **后台任务**：WAL 扫描 5s、playtime 刷新 60s、login 对账 1h、保留清理 1h、实例心跳 30s、认证缓存持久化 60s
+- **启动恢复（fail-closed）**：Schema 校验 → 遗留 WAL/DLQ 工件检查 → 未完成轮次 abort → 持久房间恢复 → playtime 清理
+- **后台任务**：playtime 刷新 60s、login 对账 1h、保留清理 1h、实例心跳 30s、认证缓存持久化 60s
 
 ---
 
@@ -177,7 +176,7 @@
 - **游玩**：ready_countdown_secs(60)、playing_timeout_offset_secs(60)、room_creation_enabled、chat_enabled
 - **Phira 上游**：phira_api_endpoint、HTTP 重试/退避/熔断
 - **WASM**：wasm_runtime（见插件节）
-- **运行时**：persistence_queue_capacity、WAL/DLQ 路径、persistent_rooms_required、startup_recovery_timeout(30s)
+- **运行时**：persistence_queue_capacity、persistent_rooms_required
 - **保留**：`table_retention`（每表策略：`{max_rows?, days?, time_col?}`，仅限内置 PMP 表白名单；max_rows 超限清 80%、days 超期删；按时间/主键游标分批清理）。默认（DEC-08）事件流与运行遥测保留 30 天，核心数据永久保留；显式配置按表覆盖
 - **断线**：heartbeat_timeout(30s)、auth_timeout(15s)、dangle_grace(10s)、playing_reconnect_grace(15s)
 - **其他**：monitors、admin_phira_ids、plugins_dir、cli_enabled、openuds、graceful_shutdown_timeout
@@ -210,7 +209,7 @@
 - **高频遥测**：Touch/Judge 独立通道批量写 PG；慢 monitor 有界 broadcast 不阻塞热路径
 - **基准测试**：进程内沙箱压测（两模式：fixed 维持会话/游玩房间上限、ramp 加压直到 CPU/RAM 触顶）；独立 `PlusServerState`（负数虚拟用户 + `__pmp_bench_` 房间、独立 mailbox/配额/round store/EventBus/SSE、空插件管理器、no-op 持久化），生产 `state.users` / `state.rooms` / PostgreSQL / 插件零污染，结束或取消后沙箱清空；一次性入口为无界面 JSON 输出（`pmpd benchmark run ... --output json --headless`）；报告指标（会话/房间/CPU/RSS/速率）
 - **OpenUDS（本地控制面：Unix UDS / Windows Named Pipe）**：唯一本地控制面，默认启用；Unix 路径 `$PMP_SOCKET` → `$XDG_RUNTIME_DIR/pmp/pmp.sock` → `/run/pmp/pmp.sock`（0700/0600 + 同 UID `SO_PEERCRED`）；Windows 命名管道 `\\.\pipe\pmp-<user-sid>-<hash>`（默认管道 ACL + `PIPE_REJECT_REMOTE_CLIENTS` + 客户端进程 token 校验：同用户或 Administrators）；命令（room/player/server/broadcast/plugin/runtime）+ 事件流（user.online/offline、room.*、round.*、touches/judges/logs）；`pmpd` 为 headless 守护进程，`pmp` 客户端（TUI/CLI）经 OpenUDS 连接；Windows 服务模式由 `pmpd --service` 托管（SCM）
-- **备份/恢复**（pmp-admin）：backup create/verify/restore（config、WAL/DLQ、extensions、plugins、PostgreSQL dump、SHA-256 manifest）；restore 默认拒绝覆盖与运行中恢复
+- **备份/恢复**（pmp-admin）：backup create/verify/restore（config、extensions、plugins、PostgreSQL dump、SHA-256 manifest）；restore 默认拒绝覆盖与运行中恢复
 - **ServerStats / Web 快照**：房间/用户富快照（状态、ready/finished/aborted、当前轮、历史）
 
 ---
@@ -220,7 +219,7 @@
 - **自动更新**（默认关闭）：`update auto on|off` 开关；启动时与按 `check_interval_secs` 间隔检查 GitHub Release，发现新版本且无在线玩家满 `min_idle_minutes` 后，以 `.part` + HTTP Range 断点续传、有限重试下载，严格匹配 Release `SHA256SUMS` 校验后才原子替换可执行文件（替换后不会自行拉起新进程）
 - **命令**：`update check`（检查新版）/ `update apply`（立即更新，检查在线与空闲）/ `update force`（跳过检查强制更新）/ `update schedule`（预约更新）/ `update cancel`（取消预约）/ `update auto [on|off]`（开关）
 - **预约更新**：`update schedule` 与自动更新统一走 `pending_update` 预约流程（幂等，不重复预约），后台执行器在下线满 `min_idle_minutes` 后执行；重启成功后一次性提示「更新完成：已更新到 vX」
-- **替换后退出，不自行重启**：替换二进制后置 `restart_requested`，统一优雅停机管线 drain 会话/WAL 后以退出码 10 退出。进程**不再 spawn 新进程**：自管进程必须由操作者或自管 supervisor（自行处理非零退出并拉起）重启；否则服务会停在退出 10。
+- **替换后退出，不自行重启**：替换二进制后置 `restart_requested`，统一优雅停机管线 drain 会话与持久化写入后以退出码 10 退出。进程**不再 spawn 新进程**：自管进程必须由操作者或自管 supervisor（自行处理非零退出并拉起）重启；否则服务会停在退出 10。
 - **部署形态限制（fail-closed）**：容器（`/.dockerenv` 或 `container` 变量）、systemd 托管（`INVOCATION_ID`/`JOURNAL_STREAM`）以及可执行文件或其目录只读时，`update apply`/`update force`/预约执行器直接返回“不支持自替换”，不改动二进制。默认 `install.sh` 系统安装即 systemd 形态，请通过镜像重建或包管理器升级；重新启动的新进程绑定端口有 3 秒重试窗口
 - **产物**：Linux 统一发布静态 musl（`linux-musl` / `linux-arm64-musl`，原生 arm runner 构建，无 glibc 依赖，兼容任意 Linux 版本），不再发布 glibc 构建
 - **谱面时长**：选谱时用 HTTP Range 只下 zip 内的音频文件，lofty 探针解析 MP3/FLAC/WAV 真实时长（OGG/Opus 跳过，避免 CDN 错位），用于对局超时计算
@@ -274,8 +273,6 @@
 
 | 文件 | 内容 | 说明 |
 |---|---|---|
-| `data/persistence-worker.wal.jsonl` | WAL：认证 / 轮次结果 / 房间事件 | 先落盘再回包，崩溃重放；落库后截断 |
-| `data/persistence-dead-letter.jsonl` | 死信队列 | 落库失败重试 / 轮转 |
 | `data/extensions.json` | 扩展数据存储 | user_data、room_data（含黑/白名单）、auth_cache |
 | `data/update/` | 更新下载的二进制 + `updated-version` 标记 | 更新完成后清理 |
 | `data/plugins/` | WASM 插件文件 | 运行时加载 |
@@ -316,7 +313,7 @@
 | 项 | 官方 | PMP |
 |---|---|---|
 | 数据库 | 无 | PostgreSQL 必填（`database_url`/`PM_DATABASE_URL`） |
-| 持久化文件 | 无 | `data/`（WAL、快照、死信、回放） |
+| 持久化文件 | 无 | `data/`（扩展数据、管理员/更新/插件辅助文件；权威数据在 PostgreSQL） |
 | 插件 | 无 | `plugins/`（WASM） |
 | 端口 | 游戏端口 | 游戏 + HTTP 双端口 + OpenUDS |
 | 依赖 | 仅 Rust | PostgreSQL |
