@@ -93,8 +93,12 @@ sudo -u postgres createdb phira_mp_plus
 ### 启动（环境变量方式）
 
 ```bash
+# 启动前可离线校验（不启动服务/不连 DB/不写文件）：0=合法，1=非法
+pmpd --check-config --config server_config.yml
+
 PM_DATABASE_URL="postgres://postgres:your_password@localhost:5432/phira_mp_plus" ./pmpd-linux-musl
 # （如需自定义其它配置，可用 --config 指定 server_config.yml）
+# 首次启动若 --config 文件不存在：会生成模板并打印下一步后以非零退出，编辑后再启动
 ```
 
 配置加载优先级：**YAML < 环境变量（`PM_DATABASE_URL`）< CLI 参数**。
@@ -116,6 +120,8 @@ _phira._tcp.example.com. 300 IN SRV 0 5 12346 game.example.com.
 本节保留部署/运行相关的配置加载、重载、关闭、内嵌 PostgreSQL 与自动更新；**全量配置项、默认值、最小/完整示例、数据文件路径与 `compatibility`/`welcome`/`wasm_runtime`/`runtime`/`idle` 等字段参考见 [reference/config.md](reference/config.md)**（机器可读定义见 [`operations/config-schema.json`](operations/config-schema.json)，模板见仓库根 [`server_config.yml`](../server_config.yml)）。
 
 > 持久化模型（事务权威、写入顺序与确认语义、Touch/Judge 批写、HighFrequency 内部语义）见 [development/persistence.md](development/persistence.md)；数据表清单见 [development/data-model.md](development/data-model.md)；排障/事故/容量见 [operations/troubleshooting.md](operations/troubleshooting.md)。
+>
+> 离线校验 `pmpd --check-config`、模板生成 `pmpd --init-config` 与首次启动行为见 [reference/config.md](reference/config.md) 的「离线校验与模板生成」。
 
 > **编译特性**：当前默认特性为 `postgres` 和 `wit-bindgen`，常规 `cargo build --release` 已包含 PostgreSQL 与完整 WIT 插件系统。需要裁剪功能时再使用 `--no-default-features`。
 

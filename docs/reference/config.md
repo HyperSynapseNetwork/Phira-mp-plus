@@ -8,7 +8,7 @@
 
 - 默认读取项目当前工作目录下的 `server_config.yml`。
 - 可用 `--config <FILE>` 指定其他 YAML 配置文件。
-- 配置文件不存在时自动生成完整模板；生成需要创建父目录并写盘。父目录不可创建、目标不可写、写盘后被截断或生成内容无法被 `config reload` 解析时，启动直接失败并返回非零退出码，错误信息包含具体路径与权限提示；不会静默降级为默认配置。
+- 配置文件不存在时：首次启动会生成完整模板并打印下一步，然后**以非零退出**（不会带着空 `database_url` 继续启动）；编辑并校验后再启动。生成需要创建父目录并写盘；父目录不可创建、目标不可写、写盘后被截断或生成内容无法通过校验时直接失败并返回非零退出码，错误信息包含具体路径与权限提示；不会静默降级为默认配置。
 - 配置文件存在但 YAML 解析失败或校验不通过时直接拒绝启动。
 - YAML 可以只写需要覆盖的字段，其余字段使用结构体默认值；未知字段会被忽略。
 - 只有显式提供的命令行参数才覆盖 YAML：`--port`、`--http-port`、`--forwarded-http-port`、`--monitor`、`--plugins-dir`、`--ext-file`。未提供的 CLI 参数不会再用其默认值覆盖 YAML。
@@ -19,9 +19,37 @@
 - 敏感凭据：`PM_DATABASE_URL` / `PM_DATABASE_URL_FILE`（数据库）、`HSN_SECRET_KEY`（与 HSN 监控代理共享的密钥，未设置时使用进程内临时值）。
 
 
+## 离线校验与模板生成（`--check-config` / `--init-config`）
+
+### `pmpd --check-config`
+
+不启动服务、不连接数据库、不写文件；按与启动相同的加载/覆盖/校验流程输出**脱敏**生效摘要与警告后退出：
+
+- 生效摘要按 `necessary`（总是显示）/ `main`（非默认或显式配置才显示）/ `side`（仅非默认值）分组；每项标注来源：`[default]`、`[yaml]`、`[env:PM_DATABASE_URL]`/`[env:PM_DATABASE_URL_FILE]`、`[cli:--port]` 等；凭据值脱敏。
+- 支持 `--config <FILE>` 与 `--port`、`--http-port`、`--forwarded-http-port`、`--monitor`、`--plugins-dir`、`--ext-file` 等 CLI 覆盖，以及 `PM_DATABASE_URL`/`PM_DATABASE_URL_FILE`。
+- 退出码：`0` 合法；`1` 非法/文件不存在/读取或解析失败；与 `--init-config` 同时给出为用法错误（退出码 `2`）。
+- 警告不阻塞启动，但 `--check-config` 会列出（正常启动时以 `configuration warning` 写入日志）：
+  - 未知 YAML 键（被忽略，提示拼写/移除）；
+  - `profile=development` 且 `http_bind_address=0.0.0.0`；
+  - `max_rooms` 未设上限；
+  - `admin_phira_ids` 为空（游戏内 `_` 管理命令不可用）；
+  - `database_url` 仍是占位值（如 `CHANGE_ME`）；
+  - `auto_update.enabled=true` 但当前形态不支持自替换（容器/systemd/只读目录）；
+  - `table_retention.<表>` 引用了白名单外表/时间列，或缺 `time_col`（该表清理将被跳过）。
+
+### `pmpd --init-config [PATH]`
+
+生成**可通过 `--check-config`** 的配置模板（`necessary`/`main`/`side` 三段，数据库二选一；外部模板使用占位连接串，不含真实凭据）：
+
+- 省略 `PATH`：打印模板到 stdout（默认外部 PostgreSQL 模板；加 `--embedded` 打印内嵌 PostgreSQL 模板）。
+- 给出 `PATH`：创建父目录并写入，写入后读回解析/校验；Unix 下收紧为 `0600`；目标已存在时必须加 `--force` 才覆盖；失败不会留下“看起来可用”的配置。
+- `--embedded`：生成内嵌 PostgreSQL 模板（`database_url: ""` + `embedded_postgres.enabled: true` 等）；`--force`：仅与 `--init-config PATH` 连用。
+- **参数顺序**：`PATH` 必须紧跟 `--init-config`，如 `pmpd --init-config server_config.yml --embedded`；`pmpd --init-config --embedded` 会把内嵌模板打印到 stdout。
+- 退出码：成功 `0`；写盘/校验失败或拒绝覆盖（未加 `--force`）`1`；`--embedded`/`--force` 未与 `--init-config` 连用为用法错误。
+
 ## 最小可用配置
 
-数据库二选一（外部 PostgreSQL 或内嵌 PostgreSQL）；其余字段可省略并使用默认值。复制后请把占位连接串改成实际值；若配置有误，启动校验会指出字段与范围，修正后重启即可。
+数据库二选一（外部 PostgreSQL 或内嵌 PostgreSQL）；其余字段可省略并使用默认值。推荐直接生成模板：`pmpd --init-config server_config.yml`（外部）或 `pmpd --init-config server_config.yml --embedded`（内嵌），再替换占位连接串；启动前用 `pmpd --check-config --config server_config.yml` 预检。以下为等价的最小示例；若配置有误，`--check-config` 与启动校验会指出字段与范围，修正后重启即可。
 
 ```yaml
 # 1) 数据库：二选一（外部模式必填）
@@ -47,7 +75,7 @@ phira_api_endpoint: "https://phira.5wyxi.com"
 
 ## 完整配置示例
 
-按主题列出的全量示例；未列出的键使用默认值，完整字段与默认值见 [`operations/config-schema.json`](../operations/config-schema.json) 与仓库根的 [`server_config.yml`](../../server_config.yml)。
+按主题列出的全量示例；未列出的键使用默认值，完整字段与默认值见 [`operations/config-schema.json`](../operations/config-schema.json) 与仓库根的 [`server_config.yml`](../../server_config.yml)。`pmpd --init-config` 生成的模板键集合与示例一致，但按 `necessary`/`main`/`side` 三段组织并使用占位连接串。
 
 ```yaml
 # ---- 安全配置 ----
@@ -200,7 +228,7 @@ PMP 以未修改的官方 Phira 客户端为兼容目标；`compatibility.*` 控
 
 ## 欢迎语（`welcome`）
 
-欢迎语在 `server_config.yml` 的 `welcome` 段配置（单文件，按用户语言渲染）；缺省使用内置国际化默认（随版本更新）。
+欢迎语在 `server_config.yml` 的 `welcome` 段配置（单文件，按用户语言渲染）；缺省使用内置国际化默认（随版本更新）。`welcome` 下字段均可省略：例如只配置 `messages` 时，`show_time`/`time_format` 回落到默认值（`true` / `%Y-%m-%d %H:%M`）。
 
 | 配置项 | 默认值 | 说明 |
 |---|---:|---|
