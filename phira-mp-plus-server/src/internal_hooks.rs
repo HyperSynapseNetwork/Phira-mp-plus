@@ -536,13 +536,19 @@ async fn init_welcome(_state: &PlusServerState, pm: &PluginManager) {
                 out.push("  ■ 占位符:".to_string());
                 out.push("  │ [user_name]    用户名".to_string());
                 out.push("  │ [user_id]      Phira ID".to_string());
-                out.push("  │ [server_name]  服务器名称（server_name，未设置时回退 Phira-mp+）".to_string());
+                out.push(
+                    "  │ [server_name]  服务器名称（server_name，未设置时回退 Phira-mp+）"
+                        .to_string(),
+                );
                 out.push("  │ [player-count] 当前在线数（[players] 同义）".to_string());
                 out.push("  │ [playtime]     该用户游玩时间".to_string());
                 out.push("  │ [playtime <id>]指定用户游玩时间".to_string());
                 out.push("  │ [top_playtime] 游玩时间排行榜（Top 10）".to_string());
                 out.push("  │ [active_rooms] 活跃房间列表（最多 10 个）".to_string());
-                out.push("  │ [time]         当前本地时间；仅当 welcome.show_time=true 时可用，按 welcome.time_format 格式化".to_string());
+                out.push(
+                    "  │ [time]         当前本地时间；仅当 welcome.show_time=true 时可用，按 welcome.time_format 格式化"
+                        .to_string(),
+                );
                 out
             }),
         })
