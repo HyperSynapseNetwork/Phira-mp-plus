@@ -980,8 +980,7 @@ impl PlusConfig {
         }
         if self.max_rooms.is_none() {
             warnings.push(
-                "max_rooms is unlimited; set a finite max_rooms for production safety"
-                    .to_string(),
+                "max_rooms is unlimited; set a finite max_rooms for production safety".to_string(),
             );
         }
         if self.admin_phira_ids.is_empty() {

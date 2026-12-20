@@ -1135,7 +1135,9 @@ fn print_startup_guidance(stage: &str, err_text: &str) {
     } else if msg.contains("database_url") || msg.contains("postgres") || msg.contains("连接失败")
     {
         eprintln!("  ─ 解决方案 ─");
-        eprintln!("  1. 安装 PostgreSQL：sudo apt install postgresql && sudo systemctl start postgresql");
+        eprintln!(
+            "  1. 安装 PostgreSQL：sudo apt install postgresql && sudo systemctl start postgresql"
+        );
         eprintln!("  2. 设置 postgres 密码：sudo -u postgres psql -c \"ALTER USER postgres PASSWORD '你的密码';\"");
         eprintln!("  3. 建库：sudo -u postgres createdb phira_mp_plus");
         eprintln!("  4. 启动时指定连接：PM_DATABASE_URL=\"postgres://postgres:你的密码@localhost:5432/phira_mp_plus\" ./pmpd-linux-musl");
@@ -1178,7 +1180,9 @@ fn print_generated_config_guidance(path: &str) {
     eprintln!(
         "  B) 内嵌 PostgreSQL：取消注释 embedded_postgres 并设 enabled: true（需非 root + 系统 PostgreSQL 服务端二进制），或运行 `pmpd --init-config {path} --embedded --force`"
     );
-    eprintln!("然后运行 `pmpd --check-config --config {path}` 校验，再启动 `pmpd --config {path}`。");
+    eprintln!(
+        "然后运行 `pmpd --check-config --config {path}` 校验，再启动 `pmpd --config {path}`。"
+    );
     eprintln!();
 }
 
@@ -1364,12 +1368,7 @@ fn collect_unknown_keys_at(raw: &Value, default: &Value, prefix: &str, unknown: 
     }
 }
 
-fn print_config_report(
-    config: &PlusConfig,
-    args: &Args,
-    raw: Option<&Value>,
-    warnings: &[String],
-) {
+fn print_config_report(config: &PlusConfig, args: &Args, raw: Option<&Value>, warnings: &[String]) {
     let current = serde_json::to_value(config).unwrap_or(Value::Null);
     let default = serde_json::to_value(PlusConfig::default()).unwrap_or(Value::Null);
     let database_url_env = database_url_env_label();
@@ -1388,8 +1387,12 @@ fn print_config_report(
             if *row_tier != tier {
                 continue;
             }
-            let value = lookup_json_path(&current, path).cloned().unwrap_or(Value::Null);
-            let default_value = lookup_json_path(&default, path).cloned().unwrap_or(Value::Null);
+            let value = lookup_json_path(&current, path)
+                .cloned()
+                .unwrap_or(Value::Null);
+            let default_value = lookup_json_path(&default, path)
+                .cloned()
+                .unwrap_or(Value::Null);
             let source = config_value_source(args, path, raw, database_url_env);
             let include = tier == "necessary" || source != "[default]" || value != default_value;
             if !include {
@@ -1680,7 +1683,9 @@ fn render_config_template(embedded: bool) -> String {
     let mut out = String::with_capacity(
         CONFIG_TEMPLATE_HEAD.len()
             + CONFIG_TEMPLATE_TAIL.len()
-            + CONFIG_TEMPLATE_EXTERNAL_DB.len().max(CONFIG_TEMPLATE_EMBEDDED_DB.len()),
+            + CONFIG_TEMPLATE_EXTERNAL_DB
+                .len()
+                .max(CONFIG_TEMPLATE_EMBEDDED_DB.len()),
     );
     out.push_str(CONFIG_TEMPLATE_HEAD);
     out.push_str(if embedded {
@@ -1745,12 +1750,9 @@ fn write_config_template(path: &str, content: &str, force: bool) -> Result<()> {
             target.display()
         )
     })?;
-    parsed.validate().map_err(|e| {
-        anyhow!(
-            "生成的配置文件未通过校验 {}: {e}",
-            target.display()
-        )
-    })?;
+    parsed
+        .validate()
+        .map_err(|e| anyhow!("生成的配置文件未通过校验 {}: {e}", target.display()))?;
     Ok(())
 }
 

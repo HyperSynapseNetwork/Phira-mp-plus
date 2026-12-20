@@ -53,7 +53,8 @@ fn template_from_stdout() -> String {
 fn init_config_stdout_is_a_valid_template() {
     let template = template_from_stdout();
     assert!(
-        template.contains("database_url: \"postgres://pmp:CHANGE_ME@127.0.0.1:5432/phira_mp_plus\""),
+        template
+            .contains("database_url: \"postgres://pmp:CHANGE_ME@127.0.0.1:5432/phira_mp_plus\""),
         "external template must contain the placeholder database URL"
     );
     assert!(
@@ -102,7 +103,12 @@ fn init_config_writes_file_and_refuses_overwrite_without_force() {
 
     let forced = run_pmpd(
         &dir,
-        &["--init-config", "server_config.yml", "--embedded", "--force"],
+        &[
+            "--init-config",
+            "server_config.yml",
+            "--embedded",
+            "--force",
+        ],
     );
     assert!(
         forced.status.success(),
@@ -133,7 +139,10 @@ fn external_template_passes_check_config_and_redacts_secrets() {
         !stdout.contains("CHANGE_ME"),
         "database_url credentials must be redacted, got: {stdout}"
     );
-    assert!(stdout.contains("placeholder"), "placeholder warning expected: {stdout}");
+    assert!(
+        stdout.contains("placeholder"),
+        "placeholder warning expected: {stdout}"
+    );
     assert!(stdout.contains("max_rooms is unlimited"));
     assert!(stdout.contains("admin_phira_ids is empty"));
     assert!(
@@ -217,7 +226,10 @@ fn unknown_keys_warn_without_failing() {
         "unknown configuration key 'welcome.bogus'",
         "table_retention.made_up_table",
     ] {
-        assert!(stdout.contains(expected), "missing warning {expected}: {stdout}");
+        assert!(
+            stdout.contains(expected),
+            "missing warning {expected}: {stdout}"
+        );
     }
     assert!(
         !stdout.contains("welcome.messages.zh-CN"),
@@ -238,7 +250,10 @@ fn invalid_config_exits_non_zero_with_error() {
     let stdout = text(&output.stdout);
     assert!(!output.status.success(), "port=0 must fail validation");
     assert!(stdout.contains("error:"), "expected error line: {stdout}");
-    assert!(stdout.contains("端口"), "expected port validation error: {stdout}");
+    assert!(
+        stdout.contains("端口"),
+        "expected port validation error: {stdout}"
+    );
 }
 
 #[test]
