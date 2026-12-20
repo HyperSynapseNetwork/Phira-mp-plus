@@ -25,6 +25,7 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: write
+      actions: write
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -41,8 +42,10 @@ jobs:
         run: |
           cargo about generate notice.hbs --output-file THIRDPARTY_LICENSES
       - name: Commit if changed
+        id: commit
         run: |
           if git diff --quiet -- THIRDPARTY_LICENSES; then
+            echo "changed=false" >> "$GITHUB_OUTPUT"
             echo "third-party license list is up to date"
             exit 0
           fi
@@ -51,3 +54,12 @@ jobs:
           git add THIRDPARTY_LICENSES
           git commit -m "chore: regenerate third-party licenses [skip ci]"
           git push
+          echo "changed=true" >> "$GITHUB_OUTPUT"
+      # GITHUB_TOKEN 推送的提交不会触发 on: push workflow，显式派发 Build，
+      # 避免 licenses 提交产生没有 Build 证据的 main head。
+      - name: Build new head
+        if: steps.commit.outputs.changed == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: gh workflow run build.yml --ref main
