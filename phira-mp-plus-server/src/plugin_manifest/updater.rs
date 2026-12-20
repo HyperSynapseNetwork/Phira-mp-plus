@@ -5,8 +5,8 @@
 //!
 //! ```text
 //! plugins/
-//!   <id>.wasm
-//!   <id>.manifest.json          (optional manifest v2)
+//!   <id>.wasm                   (may embed a `pmp-manifest` custom section)
+//!   <id>.manifest.json          (optional sibling manifest v2)
 //!   <id>.capabilities.json      (optional legacy capability sidecar)
 //!   <id>.pending.json           (pending approval state)
 //!   .pending/<id>/              (staged files of the version awaiting approval)
@@ -14,11 +14,15 @@
 //!   .versions/<id>/<snapshot>/  (files of one previous version)
 //! ```
 //!
-//! Active files are replaced through a temporary file and rename, and backups
-//! and pending state are restricted to the owner on Unix (0600 files, 0700
-//! directories). The staging and backup directories sit below the plugin
-//! directory so the `*.wasm` scan never treats their files as plugins.
+//! Declarations resolve in one order everywhere: the embedded `pmp-manifest`
+//! section in the wasm binary, then `<id>.manifest.json`, then the legacy
+//! sidecar, then the default grant. Active files are replaced through a
+//! temporary file and rename, and backups and pending state are restricted to
+//! the owner on Unix (0600 files, 0700 directories). The staging and backup
+//! directories sit below the plugin directory so the `*.wasm` scan never
+//! treats their files as plugins.
 
+use super::embedded;
 use super::{parse_legacy_capabilities, PluginManifestV2, CAPABILITIES_FILE_SUFFIX};
 use crate::capabilities;
 use serde::{Deserialize, Serialize};
@@ -184,12 +188,22 @@ pub fn manifest_path_for_wasm(wasm_path: &Path) -> PathBuf {
     wasm_path.with_extension("manifest.json")
 }
 
-/// Read and validate `<stem>.manifest.json` next to a plugin wasm file.
+/// Read the effective manifest for a plugin wasm file.
 ///
-/// Returns `None` when the plugin is a legacy plugin without a manifest. A
-/// present manifest must parse and validate; its optional `entry` must name the
-/// wasm file it sits next to.
+/// An embedded `pmp-manifest` custom section wins over
+/// `<stem>.manifest.json` next to the wasm file. Returns `None` when neither
+/// exists (a legacy plugin); a present declaration must parse and validate.
 pub fn read_manifest_for_wasm(wasm_path: &Path) -> Result<Option<PluginManifestV2>, String> {
+    embedded::load_effective_manifest(wasm_path)
+}
+
+/// Read and validate the sibling `<stem>.manifest.json` of a wasm file.
+///
+/// Returns `None` when the file does not exist. A present manifest must parse
+/// and validate; its optional `entry` must name the wasm file it sits next to.
+pub(super) fn read_sibling_manifest_for_wasm(
+    wasm_path: &Path,
+) -> Result<Option<PluginManifestV2>, String> {
     let manifest_path = manifest_path_for_wasm(wasm_path);
     if !manifest_path.exists() {
         return Ok(None);
@@ -224,8 +238,8 @@ fn legacy_or_default_capabilities(wasm_path: &Path) -> Result<Vec<String>, Strin
 
 /// Capability set declared by the files currently installed for a plugin.
 ///
-/// Manifest v2 wins when present; otherwise the legacy capability sidecar is
-/// used; without either the default grant applies.
+/// Resolution order: embedded `pmp-manifest` → sibling `<stem>.manifest.json`
+/// → legacy `<stem>.capabilities.json` sidecar → default grant.
 pub fn installed_capabilities(plugins_dir: &Path, stable_id: &str) -> Result<Vec<String>, String> {
     let wasm_path = active_wasm_path(plugins_dir, stable_id);
     if !wasm_path.exists() {
@@ -242,7 +256,8 @@ pub fn installed_capabilities(plugins_dir: &Path, stable_id: &str) -> Result<Vec
     legacy_or_default_capabilities(&wasm_path)
 }
 
-/// Manifest version declared by the installed files, if a manifest exists.
+/// Manifest version declared by the installed files, if an embedded or sibling
+/// manifest exists.
 pub fn installed_manifest_version(
     plugins_dir: &Path,
     stable_id: &str,
@@ -300,10 +315,12 @@ pub fn write_active_files(
 
 /// Load and validate a local update asset.
 ///
-/// `asset_wasm_path` is the new wasm payload. The manifest is taken from
-/// `manifest_override` when given, otherwise from `<asset-stem>.manifest.json`
-/// next to the payload. Without a manifest, `<asset-stem>.capabilities.json`
-/// is used when present, and the default grant applies otherwise.
+/// `asset_wasm_path` is the new wasm payload. The manifest is taken from an
+/// embedded `pmp-manifest` custom section when present; otherwise from
+/// `manifest_override` when given; otherwise from
+/// `<asset-stem>.manifest.json` next to the payload. Without any manifest,
+/// `<asset-stem>.capabilities.json` is used when present, and the default grant
+/// applies otherwise.
 pub fn load_update_asset(
     asset_wasm_path: &Path,
     target_stable_id: &str,
@@ -325,6 +342,28 @@ pub fn load_update_asset(
     }
     let sha256 = sha256_hex(&wasm);
     let target_file_name = format!("{target_stable_id}.wasm");
+
+    let embedded_manifest = embedded::read_embedded_manifest(&wasm)
+        .map_err(|error| format!("update asset '{}': {error}", asset_wasm_path.display()))?;
+    if let Some(manifest) = embedded_manifest {
+        // The declaration travels inside the hashed wasm bytes, so an
+        // external manifest file (sibling or explicit override) must not
+        // replace it. `entry` is schema-validated but not matched against the
+        // installed file name: the binary itself is the entry.
+        let mut capabilities = manifest.capabilities().to_vec();
+        capabilities.sort();
+        return Ok(UpdateAsset {
+            files: PluginFiles {
+                wasm,
+                manifest: None,
+                capabilities: None,
+            },
+            version: manifest.version.clone(),
+            manifest: Some(manifest),
+            capabilities,
+            sha256,
+        });
+    }
 
     let manifest_path = match manifest_override {
         Some(path) => Some(path.to_path_buf()),
@@ -508,6 +547,10 @@ pub fn remove_version_backup(
 
 /// Read one backup snapshot and verify its wasm payload against the recorded
 /// SHA256.
+///
+/// The snapshot's effective declaration (embedded `pmp-manifest` → snapshot
+/// manifest → snapshot sidecar → default grant) must be valid before the
+/// snapshot is allowed to replace the active version.
 pub fn read_version_snapshot(
     plugins_dir: &Path,
     stable_id: &str,
@@ -527,6 +570,12 @@ pub fn read_version_snapshot(
     }
     let manifest = read_optional_file(&dir.join(SNAPSHOT_MANIFEST_FILE))?;
     let capabilities = read_optional_file(&dir.join(SNAPSHOT_CAPABILITIES_FILE))?;
+    declared_capabilities(
+        &wasm,
+        manifest.as_deref(),
+        capabilities.as_deref(),
+        "version backup",
+    )?;
     Ok(PluginFiles {
         wasm,
         manifest,
@@ -644,7 +693,12 @@ pub fn read_pending_files(
     }
     let manifest = read_optional_file(&stage_dir.join(SNAPSHOT_MANIFEST_FILE))?;
     let capabilities = read_optional_file(&stage_dir.join(SNAPSHOT_CAPABILITIES_FILE))?;
-    let declared = declared_capabilities(manifest.as_deref(), capabilities.as_deref())?;
+    let declared = declared_capabilities(
+        &wasm,
+        manifest.as_deref(),
+        capabilities.as_deref(),
+        "staged update",
+    )?;
     let mut recorded = pending.new_capabilities.clone();
     recorded.sort();
     if declared != recorded {
@@ -660,21 +714,32 @@ pub fn read_pending_files(
     })
 }
 
+/// Declared capability set of a set of plugin files, in resolution order:
+/// embedded `pmp-manifest` → manifest → legacy sidecar → default grant.
+///
+/// `context` prefixes validation errors so pending updates and backup snapshots
+/// report which artifact was rejected.
 fn declared_capabilities(
+    wasm: &[u8],
     manifest: Option<&[u8]>,
     capabilities: Option<&[u8]>,
+    context: &str,
 ) -> Result<Vec<String>, String> {
-    let mut declared = if let Some(bytes) = manifest {
+    let embedded_declaration = embedded::read_embedded_manifest(wasm)
+        .map_err(|error| format!("{context} embedded manifest is invalid: {error}"))?;
+    let mut declared = if let Some(embedded_manifest) = embedded_declaration {
+        embedded_manifest.capabilities().to_vec()
+    } else if let Some(bytes) = manifest {
         let raw = std::str::from_utf8(bytes)
-            .map_err(|error| format!("staged manifest is not UTF-8: {error}"))?;
+            .map_err(|error| format!("{context} manifest is not UTF-8: {error}"))?;
         let parsed = PluginManifestV2::parse(raw)
-            .map_err(|error| format!("staged manifest is invalid: {error}"))?;
+            .map_err(|error| format!("{context} manifest is invalid: {error}"))?;
         parsed.capabilities().to_vec()
     } else if let Some(bytes) = capabilities {
         let raw = std::str::from_utf8(bytes)
-            .map_err(|error| format!("staged capability sidecar is not UTF-8: {error}"))?;
+            .map_err(|error| format!("{context} capability sidecar is not UTF-8: {error}"))?;
         parse_legacy_capabilities(raw)
-            .map_err(|error| format!("staged capability sidecar is invalid: {error}"))?
+            .map_err(|error| format!("{context} capability sidecar is invalid: {error}"))?
     } else {
         crate::wasm_host_helpers::default_capabilities()
             .into_iter()
@@ -834,6 +899,41 @@ mod tests {
         .to_string()
     }
 
+    fn encode_leb128(mut value: u32) -> Vec<u8> {
+        let mut out = Vec::new();
+        loop {
+            let mut byte = (value & 0x7f) as u8;
+            value >>= 7;
+            if value != 0 {
+                byte |= 0x80;
+            }
+            out.push(byte);
+            if value == 0 {
+                return out;
+            }
+        }
+    }
+
+    fn wasm_with_custom_section(name: &str, payload: &[u8]) -> Vec<u8> {
+        let mut body = encode_leb128(name.len() as u32);
+        body.extend_from_slice(name.as_bytes());
+        body.extend_from_slice(payload);
+        let mut bytes = b"\0asm\x01\0\0\0".to_vec();
+        bytes.push(0);
+        bytes.extend_from_slice(&encode_leb128(body.len() as u32));
+        bytes.extend_from_slice(&body);
+        bytes
+    }
+
+    fn wasm_with_embedded_manifest(manifest: &str) -> Vec<u8> {
+        wasm_with_custom_section("pmp-manifest", manifest.as_bytes())
+    }
+
+    /// Valid minimal core module carrying `tag` in an ignored custom section.
+    fn tagged_wasm(tag: &str) -> Vec<u8> {
+        wasm_with_custom_section("test-tag", tag.as_bytes())
+    }
+
     fn files(wasm: &[u8], manifest: Option<String>) -> PluginFiles {
         PluginFiles {
             wasm: wasm.to_vec(),
@@ -895,6 +995,124 @@ mod tests {
         let error = read_manifest_for_wasm(&wasm).expect_err("entry mismatch");
         assert!(error.contains("does not match"), "{error}");
 
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn manifest_resolution_prefers_embedded_then_sibling_then_sidecar() {
+        let dir = test_dir("resolution");
+        let wasm = dir.join("demo.wasm");
+        let embedded = manifest_json("demo", "3.0.0", &["state.read"]);
+        let sibling = manifest_json("demo", "2.0.0", &["send"]);
+        std::fs::write(dir.join("demo.manifest.json"), &sibling).unwrap();
+        std::fs::write(dir.join("demo.capabilities.json"), r#"["http"]"#).unwrap();
+
+        // Embedded section wins over both the sibling manifest and the sidecar.
+        std::fs::write(&wasm, wasm_with_embedded_manifest(&embedded)).unwrap();
+        let parsed = read_manifest_for_wasm(&wasm).unwrap().expect("embedded");
+        assert_eq!(parsed.version, "3.0.0");
+        assert_eq!(
+            installed_capabilities(&dir, "demo").unwrap(),
+            vec!["state.read".to_string()]
+        );
+        assert_eq!(
+            installed_manifest_version(&dir, "demo").unwrap().as_deref(),
+            Some("3.0.0")
+        );
+
+        // Without the embedded section the sibling manifest wins over the sidecar.
+        std::fs::write(&wasm, b"\0asm\x01\0\0\0").unwrap();
+        let parsed = read_manifest_for_wasm(&wasm).unwrap().expect("sibling");
+        assert_eq!(parsed.version, "2.0.0");
+        assert_eq!(
+            installed_capabilities(&dir, "demo").unwrap(),
+            vec!["send".to_string()]
+        );
+
+        // Without a manifest the legacy sidecar is used.
+        std::fs::remove_file(dir.join("demo.manifest.json")).unwrap();
+        assert!(read_manifest_for_wasm(&wasm).unwrap().is_none());
+        assert_eq!(
+            installed_capabilities(&dir, "demo").unwrap(),
+            vec!["http".to_string()]
+        );
+
+        // Without either declaration the default grant applies.
+        std::fs::remove_file(dir.join("demo.capabilities.json")).unwrap();
+        let mut defaults: Vec<String> = crate::wasm_host_helpers::default_capabilities()
+            .into_iter()
+            .collect();
+        defaults.sort();
+        assert_eq!(installed_capabilities(&dir, "demo").unwrap(), defaults);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn update_asset_prefers_embedded_manifest_over_external_declarations() {
+        let dir = test_dir("asset_embedded");
+        let asset = dir.join("next.wasm");
+        let mut value: serde_json::Value =
+            serde_json::from_str(&manifest_json("demo", "2.0.0", &["send"])).unwrap();
+        value["entry"] = serde_json::json!("release-plugin.wasm");
+        let embedded = value.to_string();
+        std::fs::write(&asset, wasm_with_embedded_manifest(&embedded)).unwrap();
+        // Conflicting sibling manifest, sidecar and explicit override.
+        std::fs::write(
+            dir.join("next.manifest.json"),
+            manifest_json("demo", "9.0.0", &["admin"]),
+        )
+        .unwrap();
+        std::fs::write(dir.join("next.capabilities.json"), r#"["http"]"#).unwrap();
+        let override_path = dir.join("override.json");
+        std::fs::write(&override_path, manifest_json("demo", "8.0.0", &["timer"])).unwrap();
+
+        let loaded = load_update_asset(&asset, "demo", Some(&override_path)).unwrap();
+        assert_eq!(loaded.version, "2.0.0");
+        assert_eq!(loaded.capabilities, vec!["send"]);
+        let parsed = loaded.manifest.as_ref().expect("embedded manifest parsed");
+        assert_eq!(parsed.version, "2.0.0");
+        assert_eq!(parsed.entry.as_deref(), Some("release-plugin.wasm"));
+        assert!(
+            loaded.files.manifest.is_none(),
+            "embedded manifest must not be copied to a sibling file"
+        );
+        assert!(
+            loaded.files.capabilities.is_none(),
+            "embedded manifest must not fall back to a legacy sidecar"
+        );
+        assert_eq!(loaded.files.wasm, wasm_with_embedded_manifest(&embedded));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn update_asset_rejects_malformed_embedded_manifest() {
+        let dir = test_dir("asset_embedded_bad");
+        let asset = dir.join("next.wasm");
+        std::fs::write(
+            &asset,
+            wasm_with_custom_section("pmp-manifest", b"{not json"),
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("next.manifest.json"),
+            manifest_json("demo", "2.0.0", &["send"]),
+        )
+        .unwrap();
+        let error = load_update_asset(&asset, "demo", None).expect_err("malformed embedded");
+        assert!(error.contains("not a valid manifest"), "{error}");
+
+        // A malformed section table is rejected before any sibling fallback.
+        std::fs::write(&asset, b"\0asm\x01\0\0\0\x00\x7f").unwrap();
+        let error = load_update_asset(&asset, "demo", None).expect_err("truncated section");
+        assert!(error.contains("truncated"), "{error}");
+
+        // Unknown capability in the embedded manifest is also rejected.
+        let unknown = manifest_json("demo", "2.0.0", &["root.everything"]);
+        std::fs::write(&asset, wasm_with_embedded_manifest(&unknown)).unwrap();
+        let error = load_update_asset(&asset, "demo", None).expect_err("unknown capability");
+        assert!(error.contains("unknown capability"), "{error}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -979,7 +1197,7 @@ mod tests {
         let dir = test_dir("versions");
         let mut made = Vec::new();
         for number in 1..=5u8 {
-            let payload = vec![0x00, 0x61, 0x73, 0x6d, number];
+            let payload = tagged_wasm(&format!("version-{number}"));
             let record = save_version_backup(
                 &dir,
                 "demo",
@@ -1006,7 +1224,7 @@ mod tests {
         }
         let newest = index.versions.last().unwrap().clone();
         let restored = read_version_snapshot(&dir, "demo", &newest).unwrap();
-        assert_eq!(restored.wasm, vec![0x00, 0x61, 0x73, 0x6d, 5]);
+        assert_eq!(restored.wasm, tagged_wasm("version-5"));
 
         // Corruption is detected through the recorded SHA256.
         std::fs::write(
@@ -1028,9 +1246,10 @@ mod tests {
     fn pending_stage_roundtrip_and_clear_keep_active_files_untouched() {
         let dir = test_dir("pending");
         let active = dir.join("demo.wasm");
-        std::fs::write(&active, b"\0asm active").unwrap();
+        let active_bytes = tagged_wasm("active");
+        std::fs::write(&active, &active_bytes).unwrap();
         let staged = files(
-            b"\0asm staged",
+            &tagged_wasm("staged"),
             Some(manifest_json("demo", "2.0.0", &["admin"])),
         );
         let pending = PendingUpdate {
@@ -1049,7 +1268,7 @@ mod tests {
         stage_pending_update(&dir, &pending, &staged).unwrap();
         assert_eq!(
             std::fs::read(&active).unwrap(),
-            b"\0asm active",
+            active_bytes,
             "staging must not touch the active plugin"
         );
         let loaded = read_pending_update(&dir, "demo").unwrap().unwrap();
@@ -1072,11 +1291,57 @@ mod tests {
         assert_eq!(cleared.stable_id, "demo");
         assert!(read_pending_update(&dir, "demo").unwrap().is_none());
         assert!(!pending_stage_dir(&dir, "demo").exists());
-        assert_eq!(std::fs::read(&active).unwrap(), b"\0asm active");
+        assert_eq!(std::fs::read(&active).unwrap(), active_bytes);
         assert!(
             clear_pending_update(&dir, "demo").unwrap().is_none(),
             "clearing an absent pending update is idempotent"
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn pending_read_prefers_embedded_manifest_over_staged_files() {
+        let dir = test_dir("pending_embedded");
+        let embedded = manifest_json("demo", "2.0.0", &["state.read"]);
+        let staged = PluginFiles {
+            wasm: wasm_with_embedded_manifest(&embedded),
+            manifest: Some(manifest_json("demo", "9.0.0", &["admin"]).into_bytes()),
+            capabilities: Some(br#"["http"]"#.to_vec()),
+        };
+        let pending = PendingUpdate {
+            stable_id: "demo".to_string(),
+            name: "demo".to_string(),
+            old_version: "1.0.0".to_string(),
+            new_version: "2.0.0".to_string(),
+            sensitive_added: Vec::new(),
+            added: Vec::new(),
+            removed: Vec::new(),
+            old_capabilities: Vec::new(),
+            new_capabilities: vec!["state.read".to_string()],
+            sha256: sha256_hex(&staged.wasm),
+            created_at_ms: unix_time_ms(),
+        };
+        stage_pending_update(&dir, &pending, &staged).unwrap();
+        let loaded = read_pending_files(&dir, &pending).unwrap();
+        assert_eq!(loaded.wasm, staged.wasm);
+        assert_eq!(loaded.manifest, staged.manifest);
+        assert_eq!(loaded.capabilities, staged.capabilities);
+
+        // The declared set is still enforced against the pending state.
+        let mut wrong = pending.clone();
+        wrong.new_capabilities = vec!["admin".to_string()];
+        let error = read_pending_files(&dir, &wrong).expect_err("capability mismatch");
+        assert!(error.contains("declares capabilities"), "{error}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn snapshot_read_rejects_malformed_embedded_manifest() {
+        let dir = test_dir("snapshot_embedded_bad");
+        let wasm = wasm_with_custom_section("pmp-manifest", b"{");
+        let record = save_version_backup(&dir, "demo", "1.0.0", &files(&wasm, None)).unwrap();
+        let error = read_version_snapshot(&dir, "demo", &record).expect_err("malformed embedded");
+        assert!(error.contains("embedded manifest"), "{error}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

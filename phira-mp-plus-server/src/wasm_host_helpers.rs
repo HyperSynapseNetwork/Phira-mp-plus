@@ -66,8 +66,11 @@ pub fn default_capabilities() -> HashSet<String> {
 
 /// Load the capability grant for a legacy plugin sidecar.
 ///
-/// A sidecar named `<plugin>.capabilities.json` may contain either a JSON array
-/// or `{ "capabilities": [...] }`. Missing sidecars receive only the default
+/// This is the legacy fallback used after an embedded `pmp-manifest` section
+/// and a sibling `<stem>.manifest.json` were both absent; the plugin manifest
+/// layer resolves those declarations first. A sidecar named
+/// `<plugin>.capabilities.json` may contain either a JSON array or
+/// `{ "capabilities": [...] }`. Missing sidecars receive only the default
 /// read/messaging set. The grantable set comes from the capability catalog:
 /// unknown capability names are rejected rather than silently granted.
 pub fn load_manifest_capabilities(plugin_path: &str) -> Result<HashSet<String>, String> {

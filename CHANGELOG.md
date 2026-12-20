@@ -2,16 +2,21 @@
 
 近期版本摘要如下；更早版本见 GitHub Releases 与对应 tag。
 
-## 2.1.3
+## 2.2.0
+
+### Added
+
+- 插件能力声明内联与内嵌（manifest v2）：`<stem>.manifest.json` 内联 `capabilities`；manifest 可作为 wasm custom section `pmp-manifest` 内嵌进 wasm（核心 module 与 component 二进制均支持）。解析顺序：内嵌 `pmp-manifest` → 同级 `<stem>.manifest.json` → 旧 `<stem>.capabilities.json` sidecar → 默认授予；内嵌优先于同级 manifest / sidecar / `--manifest` 显式覆盖；内嵌损坏（截断、坏 UTF-8/JSON、非法 schema、未知或重复能力、重复 section）fail-closed，不回退；`plugin update` 安装内嵌版本后清理旧同级声明文件，回滚恢复旧布局。HSNPhira v2 插件迁移为 manifest 内联 + wasm 内嵌（同级 `hsnphira-v2-pmp-plugin.manifest.json` 保留用于旧 host 兼容，`capabilities.json` 移除）。
+- OpenUDS 只读命令 `capabilities`（宿主能力目录）与 `commands`（控制台命令目录，来自 daemon 命令注册表）；`pmp capabilities [--json]` 改为经 OpenUDS 查询 daemon（输出契约不变；daemon 不可达时按连接错误失败）；`pmp` TUI 的 `Ctrl-P` 命令面板与 `Tab` 补全改用 daemon 下发的命令目录（移除客户端硬编码命令列表）。
+- 插件管理命令 `plugin approve` / `plugin reject` / `plugin update` / `plugin rollback` / `plugin versions` 登记进命令注册表（出现在 `help all`、补全与命令面板）。
 
 ### Fixed
 
 - 插件能力声明收口到单一源 `phira-mp-plus-server/src/capabilities/mod.rs`：api-call 方法 → 能力规则从 `wasm_host_helpers` 移入能力表，`required_capability` 委托能力表；修正能力目录 / 文档 / 运行时不一致（`phira-crypto.get-node-public-key` 归为公开 API；`phira-handler.list-handlers` 与 `request-capability` 按目录与文档要求强制 `handler` 能力）。
-- `plugin approve` / `plugin reject` / `plugin update` / `plugin rollback` / `plugin versions` 登记进命令注册表（出现在 `help all`、补全与命令面板）。
 
 ### Changed
 
-- 文档：`docs/plugin-dev.md`、`docs/cli.md`、`docs/deployment.md`、`docs/features.md` 补齐 manifest v2 内联能力声明、加载顺序与回退、插件更新/审批/回滚命令；`docs/api.md` 能力表与单一源对齐；`scripts/docgen.sh` 改为从 `docs/api.md` 能力表派生（移除过期重复映射）；`scripts/check-docs.py` 增加能力表 / manifest 文档 drift 校验；`docs/development/testing.md` 补 Windows `persistence::wal` 测试与 `check-windows` 说明；`AGENTS.md` / `docs/versioning.md` 更新。
+- 文档：`docs/plugin-dev.md`、`docs/cli.md`、`docs/deployment.md`、`docs/features.md`、`docs/api.md` 补齐 manifest v2 内联/内嵌声明与解析顺序、更新/审批/回滚命令、OpenUDS `capabilities`/`commands` 与 `pmp capabilities` 内连；`docs/api.md` 能力表与单一源对齐；`scripts/docgen.sh` 改为从 `docs/api.md` 能力表派生（移除过期重复映射）；`scripts/check-docs.py` 增加能力表 / manifest 文档 drift 校验；`docs/development/testing.md` 补 Windows `persistence::wal` 测试与 `check-windows` 说明；`AGENTS.md` / `docs/versioning.md` 更新。
 
 ## 2.1.2
 

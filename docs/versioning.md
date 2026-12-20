@@ -35,4 +35,5 @@ python3 scripts/sync-workspace-version.py --package <package> <version>
 
 - **2.0.0（破坏性）**：产物硬改名（`phira-mp-plus-server` → `pmpd`，新增 `pmp`，`pmp-admin` 保留）；移除内嵌 TUI/控制台、`serve`/`ui` 子命令与 `local_transport` 第二套 RPC；默认配置/数据/日志/服务路径改为 `pmpd`。不保留旧名 symlink 或 `--embedded` 兼容。
 - **2.1.x（向后兼容）**：Windows 本地控制面（Named Pipe / Windows 服务 / `install.ps1`）与 WAL/OpenUDS 修复；wire protocol v1、DB schema `20261129000004`、WIT ABI `0.3.0` 不变；`cli_enabled` 字段保留但不再影响启动；Linux 行为不变（Unix socket 语义保持）。
+- **2.2.0（向后兼容新功能）**：插件 manifest v2 内联/内嵌（wasm custom section `pmp-manifest`；解析顺序：内嵌 → 同级 manifest → 旧 sidecar → 默认授予）；OpenUDS 只读目录 `capabilities`/`commands` 与 `pmp capabilities`、TUI 面板/补全内连；旧 `.capabilities.json` sidecar 继续兼容读取；wire protocol v1、DB schema、WIT ABI 不变。
 - 发布资产：`pmpd-*` / `pmp-*` / `pmp-admin-*`；`auto_update` 只选择 `pmpd-*`，不会误选 `pmp-*` / `pmp-admin-*`。

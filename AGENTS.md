@@ -17,7 +17,7 @@ Phira 多人游戏服务端，Rust workspace；见 `README.md`、`Cargo.toml`。
 | `src/room.rs`、`src/room_actor/` | `Room` 广播总线；per-room mailbox、`RoomCommandGateway`、`RoomActorState`、`test_harness.rs` |
 | `src/persistence/` | `worker.rs`、`wal/`、`high_frequency/`、`queries.rs`、`events.rs`、`rounds.rs`、`users.rs` |
 | `src/db.rs`、`migrations/` | PostgreSQL 连接/迁移；迁移文件按时间戳命名 |
-| `src/plugin*.rs`、`src/plugin_http/`、`src/plugin_tcp/`、`src/openuds/` | 插件注册、HTTP/SSE/WS 与 TCP 扩展、本地控制面（Unix UDS / Windows Named Pipe） |
+| `src/plugin*.rs`、`src/plugin_manifest/`、`src/plugin_http/`、`src/plugin_tcp/`、`src/openuds/` | 插件注册与 manifest v2（内嵌 `pmp-manifest` custom section、更新/审批/回滚/快照）、HTTP/SSE/WS 与 TCP 扩展、本地控制面（Unix UDS / Windows Named Pipe；只读 `capabilities`/`commands` 目录 RPC） |
 | `src/windows_service.rs`、`src/ui_client/`、`src/capabilities/`、`src/core_service/` | Windows 服务托管；OpenUDS 客户端库与 TUI；插件能力单一源（`capabilities/mod.rs`）；只读查询统一入口 |
 | `src/wasm_host.rs`、`src/wit_host/`、`src/plugin_abi/` | wasmtime 组件加载、WIT host、ABI 版本判断 |
 | `src/cli/`、`src/benchmark/` | 管理控制台命令（经 `pmp exec` / TUI 输入）与 benchmark |
@@ -70,7 +70,7 @@ PM_REQUIRE_PG_TESTS=1 \
 cargo test --locked -p phira-mp-plus-server --all-features --test persistence_contracts
 ```
 
-`check-windows` job：`cargo check --locked --workspace --all-targets --all-features --target x86_64-pc-windows-msvc`。
+`check-windows` job：Windows 目标 `cargo check`，并实际运行 `openuds`（Named Pipe）、`ui_client`、`persistence::wal`、`pmp_client_cli` 测试。
 
 ## 测试入口
 
@@ -82,11 +82,18 @@ cargo test --locked -p phira-mp-plus-server --all-features --test persistence_co
 | `auth_concurrency_contracts` | 认证回滚、锁顺序、注册代次（扫描 `src/session.rs` 等源码的结构化断言） |
 | `backup_admin_tests` | `#![cfg(unix)]`；启动 `pmp-admin`，注入 fake `pg_dump` |
 | `command_surface_contracts` | 命令 audience、数量、帮助文本 |
+| `control_plane_contracts` | OpenUDS 单一控制面/headless 守卫；`pmp` 经 daemon 获取目录、无硬编码命令列表 |
+| `core_service_adapters` | OpenUDS 只读方法经 CoreService 分发与 parity（含 `capabilities`/`commands`） |
 | `docs_contracts` | README/docs/server_config/config-schema 契约 |
 | `persistence_contracts` | PG JSONB/迁移/留存、WAL replay/marker |
 | `phira_http_contracts` | 扫描 Phira HTTP 客户端源码路径与禁用模式 |
+| `plugin_timeout_tests` | 插件调用超时/取消语义 |
+| `plugin_updater` | manifest v2/内嵌 `pmp-manifest`、敏感能力审批、更新/回滚/3 版保留 |
+| `pmp_client_cli` | `pmp` 进程级契约（行式/只读/命令/`capabilities` 经 OpenUDS） |
+| `reload_contracts` | 配置热重载契约 |
 | `room_state_machine_tests` | 通过 `room_actor/test_harness.rs` 驱动真实 `RoomCommandHandler` |
 | `sse_tests` | `SseHub` 与 `PluginHttpServer` 的 SSE 广播/注册/卸载 |
+| `supervisor_contracts` | Supervisor 任务回收/失败上报契约 |
 | `wasm_api_tests` | `#[cfg(feature = "wit-bindgen")]`；加载 `test-plugin.component.wasm` |
 | `wasm_lifecycle_tests` | 检查 fixture 存在；`abi-wit-v3` |
 | `wit_abi_contracts` | 校验 `wit/phira-plugin.wit`、`plugin_abi` 与文档一致性 |
@@ -107,10 +114,12 @@ cargo test --locked -p phira-mp-plus-server --all-features --test persistence_co
 
 - `rust-toolchain.toml`：channel `1.96.0`；组件 `rustfmt`、`clippy`、`rust-src`；CI 使用 `Cargo.lock` 与 `--locked`。
 - `db-tests` 使用 `postgres:16` service，数据库 `pmp_test`；`backup_admin_tests` 不需要真实 PostgreSQL。
-- WASM fixture 构建需要 wasm32 target 与 `wasm-tools`（Makefile 注释列出 `cargo install wasm-tools`）。`openuds/` 在 `lib.rs` 中为 `#[cfg(unix)]`。
+- WASM fixture 构建需要 wasm32 target 与 `wasm-tools`（Makefile 注释列出 `cargo install wasm-tools`）。`openuds` 跨平台：`openuds/socket.rs` 按平台分发 Unix UDS（`socket_unix.rs`）/ Windows Named Pipe（`socket_windows.rs`）；`windows_service.rs` 提供 Windows 服务模式。
 
 ## 源码事实索引
 
+- **插件能力**：`src/capabilities/mod.rs` 是唯一声明源（16 项能力、敏感标记、默认授予、WIT 函数与 api-call 方法映射；`wasm_host_helpers::required_capability` 委托该表）。manifest v2 解析顺序：wasm 内嵌 `pmp-manifest` custom section → 同级 `<stem>.manifest.json` → 旧 `<stem>.capabilities.json` sidecar → 默认授予（`plugin_manifest/embedded.rs`、`plugin_manifest/updater.rs`）。
+- **OpenUDS 目录 RPC**：`capabilities`（`capabilities::catalog_json()`）与 `commands`（`CommandRegistry` 命令目录）为只读方法（`core_service::openuds::READONLY_METHODS`）；`pmp capabilities` 与 TUI `Ctrl-P`/`Tab` 补全经 daemon 获取。
 - **wire**：`phira-mp-common/src/lib.rs` 的 `PROTOCOL_VERSION: u8 = 1`；同文件定义 packet 编解码与 `HEARTBEAT_*` 常量。
 - **ABI**：`plugin_abi/mod.rs` 只声明 `abi-wit-v3`；`wit/phira-plugin.wit` 的 package/world 为 `phira:plugin` / `phira-plugin-v3`。
 - **WAL**：`persistence/wal/mod.rs` 模块注释记录 admission fsync、ACK、compact、fail-closed replay、torn-tail 例外、文件权限 `0o600`；`WAL_FORMAT_VERSION` 在同文件。
