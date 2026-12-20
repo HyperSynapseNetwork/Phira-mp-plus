@@ -358,3 +358,21 @@ jobs:
             install.ps1
             SHA256SUMS
           prerelease: false
+
+  benchmark:
+    # release.yml 用 GITHUB_TOKEN 创建 Release，GitHub 会抑制该 Release 的
+    # `release: published` 事件；自动发布链（Bump Version → workflow_dispatch
+    # 触发 Release）产生的 run 也不保证触发 `workflow_run`。这里在发布成功后
+    # 显式 workflow_dispatch 触发 headless Benchmark（workflow_dispatch 是
+    # GITHUB_TOKEN 允许的例外），由它生成 README 性能参考并提交回 main。
+    needs: release
+    runs-on: ubuntu-latest
+    permissions:
+      actions: write
+      contents: read
+    steps:
+      - name: Dispatch headless benchmark on main
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: gh workflow run benchmark.yml --ref main
