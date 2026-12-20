@@ -587,7 +587,12 @@ fn embedded_postgres_is_documented_and_in_config_schema() {
     let schema =
         std::fs::read_to_string(workspace_root().join("docs/operations/config-schema.json"))
             .expect("config-schema.json readable");
-    for needle in ["embedded_postgres", "binaries_dir", "data/postgres", "54329"] {
+    for needle in [
+        "embedded_postgres",
+        "binaries_dir",
+        "data/postgres",
+        "54329",
+    ] {
         assert!(
             config.contains(needle),
             "server_config.yml must document embedded postgres option '{needle}'"
@@ -609,7 +614,11 @@ fn embedded_postgres_is_documented_and_in_config_schema() {
         deployment.contains("非 root"),
         "deployment.md must document the non-root requirement for embedded PostgreSQL"
     );
-    for needle in ["\"embedded_postgres\"", "\"binaries_dir\"", "\"timeout_secs\""] {
+    for needle in [
+        "\"embedded_postgres\"",
+        "\"binaries_dir\"",
+        "\"timeout_secs\"",
+    ] {
         assert!(
             schema.contains(needle),
             "config-schema.json must describe embedded postgres field {needle}"

@@ -217,10 +217,7 @@ async fn check_binary(path: &Path, label: &str) -> Result<(), String> {
         return Err(format!(
             "PostgreSQL {label} --version failed at {}: {}",
             path.display(),
-            tail(
-                String::from_utf8_lossy(&output.stderr).trim(),
-                400
-            )
+            tail(String::from_utf8_lossy(&output.stderr).trim(), 400)
         ));
     }
     Ok(())
@@ -410,7 +407,9 @@ impl EmbeddedPostgres {
                     Ok(())
                 }
                 Ok(true) => Err(error),
-                Err(status_error) => Err(format!("{error}; status re-check failed: {status_error}")),
+                Err(status_error) => {
+                    Err(format!("{error}; status re-check failed: {status_error}"))
+                }
             },
         }
     }
@@ -502,10 +501,7 @@ async fn ensure_database(
         Ok(Ok(output)) => output,
         Ok(Err(error)) => return Err(format!("createdb failed to start: {error}")),
         Err(_) => {
-            return Err(format!(
-                "createdb timed out after {}s",
-                config.timeout_secs
-            ));
+            return Err(format!("createdb timed out after {}s", config.timeout_secs));
         }
     };
     if output.status.success() {
@@ -672,7 +668,11 @@ mod tests {
         let from_path = binary_path(None, "pg_ctl");
         assert_eq!(
             from_path,
-            PathBuf::from(if cfg!(windows) { "pg_ctl.exe" } else { "pg_ctl" })
+            PathBuf::from(if cfg!(windows) {
+                "pg_ctl.exe"
+            } else {
+                "pg_ctl"
+            })
         );
         let from_dir = binary_path(Some(Path::new("/opt/pg/bin")), "initdb");
         assert_eq!(

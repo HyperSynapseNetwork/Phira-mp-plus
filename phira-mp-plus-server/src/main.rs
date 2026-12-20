@@ -1050,7 +1050,8 @@ fn print_startup_guidance(stage: &str, err_text: &str) {
         eprintln!(
             "  内嵌模式需要 PostgreSQL 服务端二进制（initdb/pg_ctl/createdb）：安装发行版 postgresql 服务端包并确保其在 PATH，或设置 embedded_postgres.binaries_dir；也可关闭 embedded_postgres.enabled 并配置外部 database_url"
         );
-    } else if msg.contains("database_url") || msg.contains("postgres") || msg.contains("连接失败") {
+    } else if msg.contains("database_url") || msg.contains("postgres") || msg.contains("连接失败")
+    {
         eprintln!("  ─ 解决方案 ─");
         eprintln!(
             "  1. 安装 PostgreSQL：sudo apt install postgresql && sudo systemctl start postgresql"

@@ -39,7 +39,11 @@ fn find_pg_bin_dir() -> Option<PathBuf> {
         }
     }
     // Common Debian/Ubuntu and source-install layouts (not on PATH by default).
-    for base in ["/usr/lib/postgresql", "/usr/local/pgsql", "/opt/homebrew/opt"] {
+    for base in [
+        "/usr/lib/postgresql",
+        "/usr/local/pgsql",
+        "/opt/homebrew/opt",
+    ] {
         let Ok(entries) = std::fs::read_dir(base) else {
             continue;
         };
@@ -73,10 +77,8 @@ async fn embedded_postgres_starts_migrates_reuses_and_stops() {
         return;
     };
 
-    let root = std::env::temp_dir().join(format!(
-        "pmp_embedded_pg_{}",
-        uuid::Uuid::new_v4().simple()
-    ));
+    let root =
+        std::env::temp_dir().join(format!("pmp_embedded_pg_{}", uuid::Uuid::new_v4().simple()));
     std::fs::create_dir_all(&root).expect("create embedded PG test root");
     let data_dir = root.join("pgdata");
     let port = free_loopback_port();
@@ -151,7 +153,10 @@ async fn embedded_postgres_starts_migrates_reuses_and_stops() {
     drop(custom_db);
 
     // Stop through the reused handle first; the original stop stays idempotent.
-    reused.stop().await.expect("stop reused embedded PostgreSQL");
+    reused
+        .stop()
+        .await
+        .expect("stop reused embedded PostgreSQL");
     cluster.stop().await.expect("stop embedded PostgreSQL");
     custom_cluster
         .stop()

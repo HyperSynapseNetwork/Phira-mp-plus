@@ -822,7 +822,8 @@ impl PlusConfig {
                 .map_err(AppError::ConfigValidation)?;
         } else if self.database_url.trim().is_empty() {
             return Err(AppError::ConfigValidation(
-                "database_url 不能为空；必须指定 PostgreSQL 连接地址（或启用 embedded_postgres）".into(),
+                "database_url 不能为空；必须指定 PostgreSQL 连接地址（或启用 embedded_postgres）"
+                    .into(),
             ));
         }
         // 数据库连接池与会话超时。0 表示禁用对应 PostgreSQL 超时；连接数与
