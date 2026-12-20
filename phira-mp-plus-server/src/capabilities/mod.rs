@@ -633,10 +633,7 @@ mod tests {
                 lookup(capability).is_some(),
                 "exact api-call rule '{method}' references undeclared capability '{capability}'"
             );
-            assert!(
-                exact.insert(*method),
-                "duplicate exact api-call rule for '{method}'"
-            );
+            assert!(exact.insert(*method), "duplicate exact api-call rule for '{method}'");
         }
         let mut prefixes = BTreeSet::new();
         for (prefix, capability) in PREFIX_API_METHODS {
@@ -644,14 +641,8 @@ mod tests {
                 lookup(capability).is_some(),
                 "prefix api-call rule '{prefix}' references undeclared capability '{capability}'"
             );
-            assert!(
-                prefixes.insert(*prefix),
-                "duplicate prefix api-call rule for '{prefix}'"
-            );
-            assert!(
-                prefix.ends_with('.'),
-                "prefix rule '{prefix}' must end with a dot"
-            );
+            assert!(prefixes.insert(*prefix), "duplicate prefix api-call rule for '{prefix}'");
+            assert!(prefix.ends_with('.'), "prefix rule '{prefix}' must end with a dot");
         }
         for method in UNGATED_API_METHODS {
             assert!(
@@ -659,9 +650,7 @@ mod tests {
                 "ungated method '{method}' must not have an exact rule"
             );
             assert!(
-                !PREFIX_API_METHODS
-                    .iter()
-                    .any(|(prefix, _)| method.starts_with(*prefix)),
+                !PREFIX_API_METHODS.iter().any(|(prefix, _)| method.starts_with(*prefix)),
                 "ungated method '{method}' must not be covered by a prefix rule"
             );
         }
@@ -688,17 +677,11 @@ mod tests {
         assert_eq!(required_capability("send_room_chat"), Some("send"));
         assert_eq!(required_capability("send.room"), Some("send"));
         assert_eq!(required_capability("plugin.api_call"), Some("plugin.call"));
-        assert_eq!(
-            required_capability("plugin.api_register"),
-            Some("plugin.register")
-        );
+        assert_eq!(required_capability("plugin.api_register"), Some("plugin.register"));
         assert_eq!(required_capability("file.write"), Some("file.write"));
         assert_eq!(required_capability("tcp.connect"), Some("tcp"));
         assert_eq!(required_capability("sse.subscribe"), Some("http"));
         // Unknown methods fail closed with a sentinel that can never be granted.
-        assert_eq!(
-            required_capability("not.a.real.method"),
-            Some(UNSUPPORTED_CAPABILITY)
-        );
+        assert_eq!(required_capability("not.a.real.method"), Some(UNSUPPORTED_CAPABILITY));
     }
 }
