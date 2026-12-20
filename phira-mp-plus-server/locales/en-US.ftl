@@ -102,6 +102,7 @@ chart-updated =     Chart updated: { $date }
 room-ban-notice = You have been banned from this room
 room-ban-notice-reason = You have been banned from this room: { $reason }
 room-progress-notice = Progress: [{ $bar }] { $percent }%    { $remaining } min left
+room-progress-pending = Chart duration is still loading; progress will update shortly
 room-progress-unavailable = Chart duration unavailable
 
 

@@ -9,7 +9,7 @@
 //! Production code does not use this module; it is `#[doc(hidden)]` and only
 //! referenced by `tests/room_state_machine_tests.rs`.
 
-use super::actor::{RoomActorState, RoomMembers, RoomState, RoundInfo};
+use super::actor::{ChartDurationState, RoomActorState, RoomMembers, RoomState, RoundInfo};
 use super::command::RoomActorCommand;
 use super::context::RoomCommandContext;
 use super::handler::{force_start_playing, RoomCommandHandler};
@@ -359,6 +359,17 @@ pub enum TestRoomCommand {
     SetHost {
         target_id: Option<i32>,
     },
+    SetChart {
+        chart_id: i32,
+        chart_name: String,
+    },
+    SetChartDuration {
+        duration: Option<f64>,
+        expected_chart_id: Option<i32>,
+    },
+    RegisterProgress {
+        user_id: i32,
+    },
     SubmitResult {
         user_id: i32,
         round_id: Option<Uuid>,
@@ -439,8 +450,10 @@ impl RoomHarness {
                 ready_countdown_started_at: None,
                 playing_timeout_deadline: None,
                 chart_duration: None,
+                chart_duration_state: ChartDurationState::Pending,
                 playing_started_at: None,
                 progress_subscribers: Default::default(),
+                progress_notice_state: Default::default(),
                 room_event_seq: 0,
             },
             0,
@@ -558,6 +571,7 @@ impl RoomHarness {
         let deadline = Instant::now() + Duration::from_secs(30);
         let origin = None;
         let room_id = self.actor.room_id.clone();
+        let host_id = self.actor.state.control.host_id.unwrap_or(1);
         let cmd = match command {
             TestRoomCommand::SetReady { user_id } => RoomActorCommand::SetReady {
                 room_id,
@@ -619,6 +633,32 @@ impl RoomHarness {
                 target_id,
                 reply: reply_sender(),
             },
+            TestRoomCommand::SetChart {
+                chart_id,
+                chart_name,
+            } => RoomActorCommand::SetChart {
+                room_id,
+                chart_id,
+                chart_name,
+                actor_user_id: host_id,
+                deadline,
+                origin,
+                reply: reply_sender(),
+            },
+            TestRoomCommand::SetChartDuration {
+                duration,
+                expected_chart_id,
+            } => RoomActorCommand::SetChartDuration {
+                room_id,
+                duration,
+                expected_chart_id,
+                reply: reply_sender(),
+            },
+            TestRoomCommand::RegisterProgress { user_id } => RoomActorCommand::RegisterProgress {
+                room_id,
+                user_id,
+                reply: reply_sender(),
+            },
             TestRoomCommand::SubmitResult { user_id, round_id } => RoomActorCommand::SubmitResult {
                 room_id,
                 user_id,
@@ -657,6 +697,12 @@ impl RoomHarness {
         };
         let ctx = RoomCommandContext::new(&self.lifecycle, &mut self.actor);
         RoomCommandHandler::execute_with_actor(ctx, &cmd).await
+    }
+
+    /// Drive the same periodic progress push used by the mailbox lifecycle tick.
+    pub async fn tick_progress(&mut self, now_ms: i64) {
+        super::handler::tick_progress_notices(&self.lifecycle, &mut self.actor.state, now_ms)
+            .await;
     }
 
     /// Drive the same force-start entry point used by the ready countdown.
