@@ -55,30 +55,7 @@ jobs:
       - name: Check (release)
         run: cargo check --locked --workspace --release
       - name: Tests
-        shell: bash
-        run: |
-          set -o pipefail
-          cargo test --locked --workspace --all-features 2>&1 | tee /tmp/pmp-tests.log
-      - name: Report test failures
-        if: failure()
-        shell: bash
-        run: |
-          python3 - <<'PY'
-          from pathlib import Path
-
-          p = Path("/tmp/pmp-tests.log")
-          if not p.exists():
-              raise SystemExit(0)
-          lines = p.read_text(errors="replace").splitlines()
-          selected = [
-              line
-              for line in lines
-              if ("FAILED" in line or "panicked at" in line or "assertion" in line or line.startswith("---- "))
-          ][:40]
-          for line in selected:
-              msg = line.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
-              print(f"::error::{msg}")
-          PY
+        run: cargo test --locked --workspace --all-features
       - name: Headless benchmark smoke
         shell: bash
         run: |
