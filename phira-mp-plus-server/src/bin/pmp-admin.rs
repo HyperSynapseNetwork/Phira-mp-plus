@@ -585,7 +585,7 @@ fn resolve_database_url(config: &backup::ConfigPaths) -> Result<String, String> 
     });
     let Some(database_url) = candidate else {
         return Err(
-            "database URL is required for the PostgreSQL dump; set database_url in the config, PM_DATABASE_URL, or PM_DATABASE_URL_FILE"
+            "database URL is required for the PostgreSQL dump; set database_url in the config, PM_DATABASE_URL/PM_DATABASE_URL_FILE, or keep embedded_postgres enabled (the default)"
                 .to_string(),
         );
     };
@@ -614,7 +614,7 @@ fn resolve_restore_database_url(target_config: &Path, backup_dir: &Path) -> Resu
         }
     }
     Err(
-        "database URL is required for pg_restore; set database_url in the target or backup config, PM_DATABASE_URL, or PM_DATABASE_URL_FILE"
+        "database URL is required for pg_restore; set database_url in the target or backup config, PM_DATABASE_URL/PM_DATABASE_URL_FILE, or keep embedded_postgres enabled (the default)"
             .to_string(),
     )
 }

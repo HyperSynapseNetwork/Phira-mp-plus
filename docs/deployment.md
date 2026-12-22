@@ -15,7 +15,12 @@ sudo sh install.sh
 
 下载通过 HTTPS 完成，并用 Release 的 `SHA256SUMS` 校验每个二进制；缺失或不匹配时退出 `4`。
 
-默认 `install` 未指定 `--db-url`/`--db-url-file` 时会自动准备本机 PostgreSQL：识别 `apt-get`/`dnf`/`yum`/`apk`，安装缺失的 `curl`、`ca-certificates` 与 PostgreSQL，启动数据库，创建角色 `pmp` 和数据库 `phira_mp_plus`，并把随机密码写入 `/etc/pmpd/database_url`（`0600`）。使用外部数据库传 `--db-url`/`--db-url-file`；完全跳过自动依赖传 `--no-deps`（此时必须自备数据库）。`--dry-run` 只打印将执行的包与建库动作，不改系统。
+> [!NOTE]
+> **服务端默认为内嵌 PostgreSQL**：直接运行 `pmpd`（或使用其配置模板生成命令）时，若未配置外部 `database_url`/`PM_DATABASE_URL`，会自动使用内嵌 PG 子进程；外部 PostgreSQL 为可选/大服方案（见下文「一、环境配置」）。
+>
+> 一键安装脚本当前默认行为保持不变：未指定 `--db-url`/`--db-url-file` 时仍自动准备本机**外部** PostgreSQL（安装 PostgreSQL 服务端包、启动数据库、创建角色 `pmp` 与数据库 `phira_mp_plus`，随机密码写入 `/etc/pmpd/database_url`）。安装器改为默认内嵌模式（仅安装 PostgreSQL 服务端二进制、写入内嵌配置，不创建系统角色/数据库）将在后续版本提供；在此之前，升级/已有安装继续使用现有外部 PostgreSQL 路径，不会破坏 `--db-url` 与既有配置。
+
+安装器自动准备的数据库细节：识别 `apt-get`/`dnf`/`yum`/`apk`，安装缺失的 `curl`、`ca-certificates` 与 PostgreSQL，启动数据库，创建角色 `pmp` 和数据库 `phira_mp_plus`，并把随机密码写入 `/etc/pmpd/database_url`（`0600`）。使用外部数据库传 `--db-url`/`--db-url-file`；完全跳过自动依赖传 `--no-deps`（此时必须自备数据库，或手动配置内嵌 PG）。`--dry-run` 只打印将执行的包与建库动作，不改系统。
 
 用户级安装（无需 root，不创建 systemd，也不会安装依赖或 PostgreSQL）：
 
@@ -23,7 +28,7 @@ sudo sh install.sh
 sh install.sh --user --db-url 'postgres://user:password@host:5432/phira_mp_plus'
 ```
 
-默认目录：`PREFIX=~/.local`（二进制在 `~/.local/bin`）、`ETC_DIR=~/.config/pmpd`、`DATA_DIR=~/.local/share/pmpd`、`LOG_DIR=~/.local/state/pmpd/log`、`BACKUP_DIR=~/.local/state/pmpd/backups`；可用 `--prefix`/`--etc-dir`/`--data-dir`/`--log-dir`/`--backup-dir` 覆盖。未提供 `--db-url`/`--db-url-file` 时退出 `5`。安装会把 `$PREFIX/bin` 幂等写入当前 shell 的 rc（bash/zsh/fish/sh/ash，带 `# pmpd` 标记），`--no-modify-path` 关闭；GitHub Actions 写入 `$GITHUB_PATH`。`install`/`upgrade`/`rollback`/`uninstall`/`doctor` 均支持 `--user`；升级保留 `.bak`，卸载默认保留 data/config。
+默认目录：`PREFIX=~/.local`（二进制在 `~/.local/bin`）、`ETC_DIR=~/.config/pmpd`、`DATA_DIR=~/.local/share/pmpd`、`LOG_DIR=~/.local/state/pmpd/log`、`BACKUP_DIR=~/.local/state/pmpd/backups`；可用 `--prefix`/`--etc-dir`/`--data-dir`/`--log-dir`/`--backup-dir` 覆盖。未提供 `--db-url`/`--db-url-file` 时退出 `5`（安装器内嵌默认的后续 PR 会允许 `--user` 直接使用已安装的内嵌 PG 二进制）。安装会把 `$PREFIX/bin` 幂等写入当前 shell 的 rc（bash/zsh/fish/sh/ash，带 `# pmpd` 标记），`--no-modify-path` 关闭；GitHub Actions 写入 `$GITHUB_PATH`。`install`/`upgrade`/`rollback`/`uninstall`/`doctor` 均支持 `--user`；升级保留 `.bak`，卸载默认保留 data/config。
 
 | 命令 | 说明 |
 |---|---|
@@ -45,6 +50,8 @@ sh install.sh --user --db-url 'postgres://user:password@host:5432/phira_mp_plus'
 ## Windows 安装与 Windows 服务
 
 Windows x86_64 使用发布页的 `install.ps1`（PowerShell 5.1+；Windows 10/11 或 Server 2019+）。安装器**不会**自动安装 PostgreSQL：请先准备可访问的 PostgreSQL，并用 `-DbUrl` 或 `-DbUrlFile` 传入连接串（首次安装必填）；注册/启动 Windows 服务需要管理员 PowerShell。
+
+> Windows 说明：`pmpd` 服务端默认数据库模式同样是内嵌 PostgreSQL（`embedded_postgres.enabled` 默认 `true`），但 Windows 下需要自备 PostgreSQL 服务端二进制（`initdb.exe`/`pg_ctl.exe`/`createdb.exe`，在 PATH 或 `embedded_postgres.binaries_dir` 中）且服务账号需有权限；当前 CI 仅验证 Linux 内嵌模式。`install.ps1` 目前仍要求 `-DbUrl` 外部 PostgreSQL（安装器默认内嵌为后续计划）；Windows 上优先使用外部 PostgreSQL。
 
 ```powershell
 Invoke-WebRequest https://github.com/HyperSynapseNetwork/Phira-mp-plus/releases/latest/download/install.ps1 -OutFile install.ps1
@@ -68,41 +75,72 @@ Invoke-WebRequest https://github.com/HyperSynapseNetwork/Phira-mp-plus/releases/
 
 ## 一、环境配置
 
-PMP 需要 **PostgreSQL**。外部模式下 `database_url` **必填**（留空会启动失败），也可通过环境变量 `PM_DATABASE_URL` 指定；也可以启用 `embedded_postgres` 由 `pmpd` 管理本机 PostgreSQL 子进程（见下文「内嵌 PostgreSQL 子进程」）。
+PMP 使用 **PostgreSQL** 作为唯一持久化权威。数据库连接有两种方式：
 
-### 安装 PostgreSQL（Ubuntu/Debian）
+- **内嵌 PostgreSQL 子进程（默认与推荐）**：无需手工建库/建角色。`pmpd` 通过系统 PostgreSQL 服务端二进制（`initdb`/`pg_ctl`/`postgres`/`createdb`）管理一个仅监听 `127.0.0.1` 的本地集群（数据目录默认 `data/postgres`）。需要以**非 root** 用户运行，并安装发行版 PostgreSQL 服务端包；不新增 Rust 依赖。
+- **外部 PostgreSQL（可选；大服/托管数据库/已有实例）**：设置 `database_url`（或 `PM_DATABASE_URL`/`PM_DATABASE_URL_FILE`）即自动优先使用外部数据库；旧配置无需改动继续工作。数据库需预先创建，PMP 只执行迁移、不会建库。
+
+选择规则：显式外部 URL **优先于**内嵌默认；无外部 URL 时若 `embedded_postgres.enabled` 为 `true`（默认）使用内嵌 PG；`embedded_postgres.enabled: false` 且无外部 URL 则启动失败（fail-closed）。
+
+### 默认：内嵌 PostgreSQL（推荐）
+
+安装 PostgreSQL 服务端二进制（仅需服务端包，无需 systemd 启动系统数据库；内嵌模式会启动自己的本地集群）：
+
+```bash
+sudo apt update && sudo apt install -y postgresql
+# 二进制通常在 /usr/lib/postgresql/<ver>/bin，不在 PATH 时在配置里设置
+# embedded_postgres.binaries_dir: /usr/lib/postgresql/16/bin
+```
+
+生成默认模板（内嵌 PG 已启用、`database_url` 为空），或直接使用仓库根 `server_config.yml`：
+
+```bash
+# 以普通用户（非 root）运行；输出/写入默认内嵌模板
+pmpd --init-config server_config.yml
+pmpd --check-config --config server_config.yml   # database_mode = embedded
+pmpd --config server_config.yml                  # 首次启动自动 initdb/createdb 并启动本地集群
+```
+
+数据目录默认 `data/postgres`（Unix 权限收紧为 `0700`，首次启动自动 `initdb --auth=trust --encoding=UTF8 --no-locale`，随后 `pg_ctl start` 仅监听 `127.0.0.1` 并创建应用数据库）。日志写入 `<data_dir>/pmpd-postgres.log`。详见下文「内嵌 PostgreSQL 子进程」。
+
+> 系统级 systemd 部署请让服务以普通用户（如 `pmp`）运行，而不是 root；PostgreSQL 服务端拒绝 root。
+
+### 可选：外部 PostgreSQL（大服/托管数据库/已有实例）
 
 ```bash
 sudo apt update && sudo apt install -y postgresql
 sudo systemctl start postgresql
-```
-
-### 配置数据库
-
-```bash
-# 外部模式：database_url 必填，不能留空；内嵌模式见 embedded_postgres
 sudo -u postgres psql -c "ALTER USER postgres PASSWORD 'your_password';"
 sudo -u postgres createdb phira_mp_plus
 ```
 
-> 外部模式下 `database_url` **必填**（留空会启动失败）：PMP 需要 PostgreSQL 连接。
-> 仓库根 `server_config.yml` 的 `database_url` 是占位符样例（`CHANGE_ME`）；复制用于部署时请先替换为真实连接串（或设置 `PM_DATABASE_URL` 覆盖），否则 `--check-config` 会给出占位符警告、启动会在连接数据库时失败。
+然后设置 `database_url`（或 `PM_DATABASE_URL`/`PM_DATABASE_URL_FILE`）；生成外部模板：
+
+```bash
+pmpd --init-config server_config.yml --external --force
+# 把模板中的 CHANGE_ME 占位符替换为真实连接串（或设置 PM_DATABASE_URL 覆盖）
+```
+
+> 外部 URL 非空时外部 PostgreSQL 优先于内嵌默认，`embedded_postgres` 配置被忽略且不参与校验；可同时设置 `embedded_postgres.enabled: false` 显式声明外部模式。仓库根 `server_config.yml` 默认是内嵌模式样例，外部占位连接串以注释形式给出（不要直接取消注释后不替换就启动）。
 > 数据库需先创建（`createdb`），PMP 启动后自动 sqlx 迁移建表。
 > 以非 postgres 用户运行时，`localhost` 走密码认证，需先设置 postgres 密码（`ALTER USER`）。
-> 不想手工准备 PostgreSQL 时，可改用下方 `embedded_postgres` 内嵌子进程模式。
 
-### 启动（环境变量方式）
+### 启动
 
 ```bash
 # 启动前可离线校验（不启动服务/不连 DB/不写文件）：0=合法，1=非法
+# 首行 database_mode 会显示 embedded / external / none
 pmpd --check-config --config server_config.yml
 
+# 默认内嵌模式（非 root；使用默认模板或仓库 server_config.yml）
+./pmpd-linux-musl --config server_config.yml
+
+# 或外部 PostgreSQL：环境变量优先于内嵌默认
 PM_DATABASE_URL="postgres://postgres:your_password@localhost:5432/phira_mp_plus" ./pmpd-linux-musl
-# （如需自定义其它配置，可用 --config 指定 server_config.yml）
-# 首次启动若 --config 文件不存在：会生成模板并打印下一步后以非零退出，编辑后再启动
+# 首次启动若 --config 文件不存在：会生成默认内嵌模板并打印下一步后以非零退出，按提示校验/启动
 ```
 
-配置加载优先级：**YAML < 环境变量（`PM_DATABASE_URL`）< CLI 参数**。
+配置加载优先级：**YAML < 环境变量（`PM_DATABASE_URL`/`PM_DATABASE_URL_FILE`）< CLI 参数**；数据库选择优先级：**外部 `database_url`（含环境变量）> 内嵌 PG 默认**。
 
 ---
 
@@ -199,35 +237,43 @@ config reload
 
 该机制保证“进程仍正常运行且依赖可响应”条件下已接收队列项按顺序 drain，并把 Flush/Shutdown 的真实失败返回给调用方。权威事件只有在 PostgreSQL 事务提交成功后才向调用方确认；提交失败会返回错误并使就绪探针降级。非权威审计/统计事件为 best-effort：队列满或写入失败时丢弃并计数，不影响就绪状态。进程被 `kill -9` 或主机掉电时，尚未完成 PostgreSQL 提交的权威写入不会确认成功，一致性由 PostgreSQL 事务保证。
 
-### 内嵌 PostgreSQL 子进程（`embedded_postgres`）
+### 内嵌 PostgreSQL 子进程（`embedded_postgres`，默认与推荐）
 
-不想手工部署 PostgreSQL 时，可让 `pmpd` 通过**系统已安装的 PostgreSQL 服务端二进制**（`initdb`、`pg_ctl`、`postgres`、`createdb`）管理一个仅监听 `127.0.0.1` 的本地集群；不新增 Rust 依赖，也不需要更新 `Cargo.lock`。
+`pmpd` 通过**系统已安装的 PostgreSQL 服务端二进制**（`initdb`、`pg_ctl`、`postgres`、`createdb`）管理一个仅监听 `127.0.0.1` 的本地集群；不新增 Rust 依赖，也不需要更新 `Cargo.lock`。**这是默认与推荐的数据库模式**：没有外部 `database_url` 时自动启用；外部 PostgreSQL 为可选方案。
 
 ```yaml
-database_url: ""            # 必须留空（且不要设置 PM_DATABASE_URL）
+# 默认（enabled 可省略，默认 true）：无外部 database_url 时使用内嵌 PG
 embedded_postgres:
-  enabled: true
+  enabled: true              # 默认 true；false 表示只允许外部 PostgreSQL（无外部 URL 时 fail-closed）
   data_dir: data/postgres   # 不能含空白或引号；Unix 下权限收紧为 0700
   port: 54329               # 1024..=65535；仅监听 127.0.0.1
   user: pmp                 # [A-Za-z_][A-Za-z0-9_]*（initdb 创建的超级用户）
   database: pmp             # [A-Za-z_][A-Za-z0-9_]*（首次启动自动 createdb）
   # binaries_dir: /usr/lib/postgresql/16/bin   # 默认从 PATH 查找
   timeout_secs: 30          # initdb / pg_ctl 就绪与停止等待（1..=300）
+
+# 外部 PostgreSQL（可选/大服方案）：设置 database_url 后外部 URL 优先于内嵌默认，
+# 内嵌配置被忽略；可同时设置 embedded_postgres.enabled: false 显式声明外部模式。
+# database_url: "postgres://user:password@host:5432/phira_mp_plus"
 ```
 
 行为与约束：
 
+- **默认与优先级**：`embedded_postgres.enabled` 默认 `true`，无外部 `database_url`/`PM_DATABASE_URL`/`PM_DATABASE_URL_FILE` 时自动使用内嵌 PG；显式外部 URL 优先（旧外部 PostgreSQL 配置无需改动继续工作）；`embedded_postgres.enabled: false` 且无外部 URL 时启动前 fail-closed。内嵌字段仅在内嵌模式生效时校验；外部 URL 存在时忽略内嵌字段且不校验。
 - **依赖**：需要 PostgreSQL 服务端包（Debian/Ubuntu：`postgresql`；RHEL 系：`postgresql-server`）。二进制不在 PATH 时用 `binaries_dir` 指定（如 `/usr/lib/postgresql/16/bin`）。找不到 `initdb`/`pg_ctl`/`createdb` 时启动 **fail-closed** 并提示安装或设置 `binaries_dir`。
 - **非 root**：PostgreSQL 服务端拒绝以 root 运行；`pmpd` 以 root 启动内嵌模式会在启动前 fail-closed，请改用普通用户运行（或外部 `database_url`）。系统级安装建议使用专用服务账号。
 - **首次启动**：`data_dir` 不存在或无 `PG_VERSION` 时自动执行 `initdb --auth=trust --encoding=UTF8 --no-locale`；随后 `pg_ctl start` 以 `-h 127.0.0.1 -p <port>`（Unix 额外 `-k <data_dir>` 放置 Unix socket）启动，等待 TCP ready 后创建应用数据库。`initdb` 输出与 `pg_ctl` 启动日志写入 `<data_dir>/pmpd-postgres.log`；失败时错误信息带日志尾部。
 - **认证/监听面**：仅 TCP `127.0.0.1` 与数据目录内 Unix socket；本地 `trust` 认证且连接串带 `sslmode=disable`——不要把 `data_dir` 暴露给不可信用户，也不要改监听地址。
-- **与外部模式互斥**：`embedded_postgres.enabled: true` 与 `database_url`/`PM_DATABASE_URL` 只能二选一，配置校验失败即拒绝启动；外部 PostgreSQL 模式行为不受影响。
 - **崩溃/复用**：上次进程异常退出遗留的集群会在下次启动时通过 `pg_ctl status` 检测并复用；优雅停机时在持久化 worker、心跳与受监督任务全部结束后执行 `pg_ctl stop -m fast`（失败会使停机非零退出且不视为干净重启）。`kill -9` 后可能残留 PostgreSQL 进程，下次启动会复用并在停机时停止。
-- **备份/恢复**：`pmp-admin` 会从配置中的 `embedded_postgres` 推导同一 loopback URL，仍使用 `pg_dump`/`pg_restore`。由于 `pmpd` 停机时会停止内嵌集群：备份请在 `pmpd` 运行期间执行（在线 `pg_dump`），或先手动启动集群；恢复必须先停 `pmpd`，内嵌模式下请手动启动集群后再运行 `pmp-admin backup restore`，完成后再停止 PG（或临时改用外部 PostgreSQL 执行恢复）。手动启动示例：`pg_ctl -D <data_dir> -l <data_dir>/pmpd-postgres.log -o "-p <port> -h 127.0.0.1" -w start`（Unix 可加 `-k <data_dir>`）。`pmp-admin` 不会自动拉起/停止内嵌集群。
-- **Windows**：代码路径按平台处理 `.exe` 与参数差异，但 PostgreSQL 服务端在 Windows 下对服务账号/权限敏感；当前 CI 仅验证 Linux 内嵌启动/迁移/停止，Windows 建议使用外部 PostgreSQL（或手动验证后启用）。
+- **备份/恢复**：`pmp-admin` 会从配置推导同一 loopback URL（默认内嵌模式无需 `embedded_postgres` 块即可推导默认端口/库；显式块则按其 `port`/`user`/`database`；外部 URL 优先），仍使用 `pg_dump`/`pg_restore`。由于 `pmpd` 停机时会停止内嵌集群：备份请在 `pmpd` 运行期间执行（在线 `pg_dump`），或先手动启动集群；恢复必须先停 `pmpd`，内嵌模式下请手动启动集群后再运行 `pmp-admin backup restore`，完成后再停止 PG（或临时改用外部 PostgreSQL 执行恢复）。手动启动示例：`pg_ctl -D <data_dir> -l <data_dir>/pmpd-postgres.log -o "-p <port> -h 127.0.0.1" -w start`（Unix 可加 `-k <data_dir>`）。`pmp-admin` 不会自动拉起/停止内嵌集群。
+- **Windows**：代码路径按平台处理 `.exe` 与参数差异，但 PostgreSQL 服务端在 Windows 下对服务账号/权限敏感；当前 CI 仅验证 Linux 内嵌启动/迁移/停止，Windows 建议使用外部 PostgreSQL（或手动验证后启用）。Windows 服务/一键安装器当前仍要求外部 PostgreSQL。
 - **已有外部数据**：内嵌模式首次会创建空集群，不会自动迁移外部数据库数据；切换前请用 `pmp-admin backup create` + `pmp-admin backup restore` 或逻辑导出导入。
 
-**切换注意**：从旧版本升级时先按「从旧版本升级（遗留 WAL/DLQ）」清空旧 WAL/DLQ；切换到内嵌模式前确认 `database_url` 已清空且 `PM_DATABASE_URL`/`PM_DATABASE_URL_FILE` 未设置。
+**切换与升级兼容**：
+- 已有 `database_url`/`PM_DATABASE_URL` 的部署升级后仍走外部 PostgreSQL，无需修改配置；`embedded_postgres.enabled: false` + 外部 URL 同样有效。
+- 旧版本中无数据库配置（`database_url` 为空、未启用 embedded）会启动失败；升级后同一配置会默认使用内嵌 PG（这是新默认）。如需外部 PostgreSQL，请设置 `database_url` 或 `embedded_postgres.enabled: false` + 外部 URL。
+- 从旧版本升级时先按「从旧版本升级（遗留 WAL/DLQ）」清空旧 WAL/DLQ；显式切到内嵌模式前确认 `database_url` 已清空且 `PM_DATABASE_URL`/`PM_DATABASE_URL_FILE` 未设置。
+- 使用一键安装脚本的现有部署升级时，`/etc/pmpd/server_config.yml` 与 `/etc/pmpd/database_url` 中已有的外部 PostgreSQL 配置会被保留，继续走外部模式。
 
 ### PostgreSQL 事务权威（无本地 WAL/DLQ）
 

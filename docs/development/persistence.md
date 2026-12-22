@@ -4,7 +4,7 @@
 
 ## 统一 PostgreSQL 持久化
 
-PMP 需要 PostgreSQL：外部模式下 `database_url` 必填（也可通过 `PM_DATABASE_URL` 提供），空串/未设置启动失败，数据库需预先创建（PMP 只执行迁移，不会建库）；也可以启用 `embedded_postgres` 由 `pmpd` 管理本地子进程集群（与 `database_url` 互斥，详见[部署与运维](../deployment.md)的「内嵌 PostgreSQL 子进程」）。所有结构化数据统一写入 PostgreSQL。
+PMP 使用 PostgreSQL 作为唯一持久化权威。默认使用内嵌 PostgreSQL 子进程：未配置外部 `database_url`（或 `PM_DATABASE_URL`/`PM_DATABASE_URL_FILE`）时，由 `pmpd` 管理仅监听 `127.0.0.1` 的本地集群（系统 PostgreSQL 服务端二进制；首次自动 initdb/createdb；需非 root，详见[部署与运维](../deployment.md)的「内嵌 PostgreSQL 子进程」）。外部 PostgreSQL 为可选/大服方案：设置外部 `database_url` 即优先使用，数据库需预先创建（PMP 只执行迁移，不会建库）；`embedded_postgres.enabled: false` 且无外部 URL 时启动失败。所有结构化数据统一写入 PostgreSQL。
 
 连接池大小由 `db_max_connections` 控制（默认 10），获取连接最长等待 `db_acquire_timeout_ms`（默认 5000ms）。每条新建池连接都会执行会话级 `SET statement_timeout` / `SET lock_timeout` / `SET idle_in_transaction_session_timeout`，对应默认值 15000ms / 5000ms / 30000ms；三项均可设为 0 表示禁用。这些预算防止单条慢语句、长期等锁或遗留空闲事务耗尽连接池，数据库侧超时后相应操作返回错误而不会无限挂起。
 
@@ -23,7 +23,16 @@ Touches/Judges 在 PG 中按 `round_uuid + player_id` 聚合到 `mp_round_player
 保留时间由 `table_retention` 按表配置（`days` 或 `max_rows`）。默认（DEC-08）仅对事件流与运行遥测生效：`mp_events`、`mp_runtime_telemetry_batches`、`mp_runtime_telemetry_items` 保留 30 天；核心用户/游玩/轮次数据永久保留。显式配置按表覆盖默认值（`days: 0` 关闭该表默认清理）。Touches/Judges 明细与其他表一样按表名配置窗口。
 
 ```yaml
-database_url: "postgres://user:password@localhost:5432/phira_mp_plus"
+# 默认：内嵌 PostgreSQL 子进程（enabled 默认 true；无外部 URL 时使用）
+embedded_postgres:
+  enabled: true
+  data_dir: data/postgres
+  port: 54329
+  user: pmp
+  database: pmp
+# 外部 PostgreSQL（可选/大服方案）：设置 database_url 后外部 URL 优先于内嵌默认：
+# database_url: "postgres://user:password@localhost:5432/phira_mp_plus"
+
 # 默认已启用事件/遥测 30 天保留；此处仅演示按表覆盖：
 table_retention:
   mp_events: { days: 7, time_col: created_at }

@@ -55,7 +55,30 @@ jobs:
       - name: Check (release)
         run: cargo check --locked --workspace --release
       - name: Tests
-        run: cargo test --locked --workspace --all-features
+        shell: bash
+        run: |
+          set -o pipefail
+          cargo test --locked --workspace --all-features 2>&1 | tee /tmp/pmp-tests.log
+      - name: Report test failures
+        if: failure()
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+
+          p = Path("/tmp/pmp-tests.log")
+          if not p.exists():
+              raise SystemExit(0)
+          lines = p.read_text(errors="replace").splitlines()
+          selected = [
+              line
+              for line in lines
+              if ("FAILED" in line or "panicked at" in line or "assertion" in line or line.startswith("---- "))
+          ][:40]
+          for line in selected:
+              msg = line.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+              print(f"::error::{msg}")
+          PY
       - name: Headless benchmark smoke
         shell: bash
         run: |
@@ -284,3 +307,30 @@ jobs:
           name: ${{ matrix.artifact }}
           path: ${{ matrix.artifact-path }}
           if-no-files-found: error
+
+  # Temporary CI-only formatter for feat/embedded-pg-default.
+  auto-format:
+    if: github.event_name == 'pull_request' && github.head_ref == 'feat/embedded-pg-default'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.head_ref }}
+          fetch-depth: 0
+      - uses: actions-rust-lang/setup-rust-toolchain@166cdcfd11aee3cb47222f9ddb555ce30ddb9659 # v1
+      - name: Format and push if changed
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo fmt --all
+          if git diff --quiet; then
+            echo "already formatted"
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git commit -m "style: apply rustfmt"
+          git push origin "HEAD:${GITHUB_HEAD_REF}"

@@ -162,29 +162,33 @@ fn yaml_string(map: &serde_yaml::Mapping, key: &str) -> Option<String> {
 }
 
 /// Derive the managed embedded PostgreSQL loopback URL from the config file,
-/// mirroring `EmbeddedPostgresConfig::database_url`.
+/// mirroring `EmbeddedPostgresConfig` defaults and `uses_embedded_postgres`:
+/// embedded mode is the default (enabled unless set to false) and applies when
+/// no explicit external `database_url` is present.
 fn embedded_database_url(root: &serde_yaml::Mapping) -> Option<String> {
     let embedded = root
         .get(Value::String("embedded_postgres".to_string()))
-        .and_then(Value::as_mapping)?;
+        .and_then(Value::as_mapping);
     let enabled = embedded
-        .get(Value::String("enabled".to_string()))
+        .and_then(|map| map.get(Value::String("enabled".to_string())))
         .and_then(Value::as_bool)
-        .unwrap_or(false);
+        .unwrap_or(true);
     if !enabled {
         return None;
     }
     let port = embedded
-        .get(Value::String("port".to_string()))
+        .and_then(|map| map.get(Value::String("port".to_string())))
         .and_then(Value::as_u64)
         .unwrap_or(u64::from(EMBEDDED_POSTGRES_DEFAULT_PORT));
     if !(1024..=65535).contains(&port) {
         return None;
     }
-    let user = yaml_string(embedded, "user")
+    let user = embedded
+        .and_then(|map| yaml_string(map, "user"))
         .filter(|value| !value.trim().is_empty())
         .unwrap_or_else(|| EMBEDDED_POSTGRES_DEFAULT_USER.to_string());
-    let database = yaml_string(embedded, "database")
+    let database = embedded
+        .and_then(|map| yaml_string(map, "database"))
         .filter(|value| !value.trim().is_empty())
         .unwrap_or_else(|| EMBEDDED_POSTGRES_DEFAULT_DATABASE.to_string());
     if !is_simple_identifier(&user) || !is_simple_identifier(&database) {
@@ -1275,6 +1279,15 @@ mod tests {
     fn embedded_config_derives_loopback_database_url() {
         let root = temp_dir("embedded-config");
         let config = root.join("server_config.yml");
+
+        // Embedded mode is the default even when the embedded block is absent
+        // and database_url is empty.
+        fs::write(&config, b"port: 12346\n").unwrap();
+        assert_eq!(
+            read_config_file(&config).unwrap().database_url.as_deref(),
+            Some("postgres://pmp@127.0.0.1:54329/pmp?sslmode=disable")
+        );
+
         fs::write(
             &config,
             b"port: 12346\ndatabase_url: \"\"\nembedded_postgres:\n  enabled: true\n  port: 54329\n  user: pmp\n  database: pmp\n",
@@ -1286,6 +1299,8 @@ mod tests {
             Some("postgres://pmp@127.0.0.1:54329/pmp?sslmode=disable")
         );
 
+        // Explicitly disabled embedded mode without an external URL yields no
+        // derived URL (mirrors the server failing closed).
         fs::write(
             &config,
             b"port: 12346\nembedded_postgres:\n  enabled: false\n",
@@ -1293,6 +1308,7 @@ mod tests {
         .unwrap();
         assert_eq!(read_config_file(&config).unwrap().database_url, None);
 
+        // Explicit external URL takes precedence over the embedded default.
         fs::write(
             &config,
             b"port: 12346\ndatabase_url: postgres://explicit/db\nembedded_postgres:\n  enabled: true\n",

@@ -19,7 +19,7 @@
 | CLI / 客户端 | [cli.md](../cli.md) | `pmpd`/`pmp` 选项、管理控制台命令、benchmark、update |
 | 版本与兼容 | [versioning.md](../versioning.md) | 六轴版本、兼容/弃用记录 |
 | 架构与实现 | [architecture.md](architecture.md) | 系统边界、代码地图、调用链、不变量 |
-| 测试 | [testing.md](testing.md) | 20 个集成 target、PG/内嵌 PG、CI job（测试入口的唯一维护点） |
+| 测试 | [testing.md](testing.md) | 23 个集成 target、PG/内嵌 PG、CI job（测试入口的唯一维护点） |
 | 错误码/退出码参考 | [error-codes.en.md](error-codes.en.md) | 二进制/安装器退出码、错误消息格式（英文）；命令语法统一链到 `cli.md` |
 | 隐私与安全 | [privacy-policy.md](../privacy-policy.md)、[SECURITY](../../SECURITY.md) | 数据收集/保留/共享、漏洞报告 |
 

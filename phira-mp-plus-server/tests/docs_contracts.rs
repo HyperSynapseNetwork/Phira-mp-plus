@@ -599,21 +599,34 @@ fn embedded_postgres_is_documented_and_in_config_schema() {
             .expect("config-schema.json readable");
     for needle in [
         "embedded_postgres",
+        "enabled: true",
         "binaries_dir",
         "data/postgres",
         "54329",
+        "外部 PostgreSQL",
+        "可选",
     ] {
         assert!(
             config.contains(needle),
-            "server_config.yml must document embedded postgres option '{needle}'"
+            "server_config.yml must document embedded postgres default/option '{needle}'"
         );
     }
+    assert!(
+        !config
+            .lines()
+            .any(|line| line.trim_start().starts_with("database_url: \"postgres://pmp:CHANGE_ME")),
+        "server_config.yml must not ship an active external placeholder database_url"
+    );
     for needle in [
         "embedded_postgres",
         "binaries_dir",
         "127.0.0.1",
         "pg_ctl stop -m fast",
         "sslmode=disable",
+        "默认",
+        "推荐",
+        "--external",
+        "安装器",
     ] {
         assert!(
             deployment.contains(needle),
@@ -628,12 +641,74 @@ fn embedded_postgres_is_documented_and_in_config_schema() {
         "\"embedded_postgres\"",
         "\"binaries_dir\"",
         "\"timeout_secs\"",
+        "\"default\": true",
+        "takes precedence",
     ] {
         assert!(
             schema.contains(needle),
-            "config-schema.json must describe embedded postgres field {needle}"
+            "config-schema.json must describe embedded postgres default/precedence '{needle}'"
         );
     }
+}
+
+#[test]
+fn embedded_postgres_is_default_in_templates_and_reference_docs() {
+    let readme = readme_path();
+    let readme = std::fs::read_to_string(&readme).expect("README readable");
+    assert!(
+        readme.contains("内嵌 PostgreSQL（默认）"),
+        "README must present embedded PostgreSQL as the default database mode"
+    );
+    assert!(
+        readme.contains("一键安装脚本") && readme.contains("后续版本"),
+        "README must state the installer's current external behavior and embedded follow-up"
+    );
+    let config_ref = read_doc_required("reference/config.md");
+    for needle in [
+        "默认内嵌 PostgreSQL",
+        "database_mode",
+        "--external",
+        "外部 URL",
+        "enabled: false",
+    ] {
+        assert!(
+            config_ref.contains(needle),
+            "reference/config.md must document embedded default/precedence '{needle}'"
+        );
+    }
+    let cli = read_doc_required("cli.md");
+    for needle in ["--external", "默认内嵌", "database_mode"] {
+        assert!(
+            cli.contains(needle),
+            "cli.md must document embedded default/--external '{needle}'"
+        );
+    }
+    let troubleshooting = read_doc_required("operations/troubleshooting.md");
+    assert!(
+        troubleshooting.contains("database_mode"),
+        "troubleshooting.md must reference database_mode"
+    );
+    let persistence = read_doc_required("development/persistence.md");
+    assert!(
+        persistence.contains("默认使用内嵌 PostgreSQL"),
+        "persistence.md must describe embedded PostgreSQL as the default"
+    );
+    let features = read_doc_required("features.md");
+    assert!(
+        features.contains("内嵌 PostgreSQL（默认）"),
+        "features.md must present embedded PostgreSQL as the default"
+    );
+    let privacy = read_doc_required("privacy-policy.md");
+    assert!(
+        privacy.contains("默认数据库模式"),
+        "privacy-policy.md must describe the embedded data directory as the default"
+    );
+    let changelog = std::fs::read_to_string(workspace_root().join("CHANGELOG.md"))
+        .expect("CHANGELOG readable");
+    assert!(
+        changelog.contains("默认与推荐数据库模式"),
+        "CHANGELOG must record embedded PostgreSQL as the default/recommended mode"
+    );
 }
 
 #[test]

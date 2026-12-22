@@ -11,7 +11,7 @@ TCP 客户端 ──► pmpd（游戏协议 / 房间 Actor / HTTP·SSE·WS / 插
 
 - **pmpd**（Phira-mp+ 服务端守护进程）：TCP 游戏协议、房间状态机、WASM 插件执行、PostgreSQL 持久化、HTTP/SSE/WS 与 OpenUDS 本地控制面。
 - **pmp**（独立客户端）：TUI/行式 CLI，只经 OpenUDS 连接 `pmpd`，不进入 daemon 进程。
-- **PostgreSQL**：唯一持久化权威（外部实例或由 `pmpd` 管理的 `embedded_postgres` 子进程）；崩溃一致性由数据库事务保证。
+- **PostgreSQL**：唯一持久化权威（默认由 `pmpd` 管理的 `embedded_postgres` 子进程；也可使用外部实例，显式外部 `database_url` 优先）；崩溃一致性由数据库事务保证。
 
 ## 仓库结构与构建产物
 
@@ -101,7 +101,7 @@ Event → PersistenceWorker（有界 FIFO 队列）
           └─ Touch/Judge 用户数据 → HighFrequencyWriter → PostgreSQL 批量 COPY/事务写入
 ```
 
-PostgreSQL 是唯一持久化权威，崩溃一致性由数据库事务保证。数据库可以外部部署（`database_url`），也可以由 `pmpd` 通过系统 `initdb`/`pg_ctl`/`createdb` 管理 loopback-only 的内嵌子进程（`embedded_postgres`，见 `src/embedded_postgres.rs`；两者互斥）。权威事件只有在 PostgreSQL 事务提交成功后才向调用方确认；提交失败会返回错误并使就绪探针降级，直到后续权威写入成功。非权威事件 best-effort 写入，队列满或写入失败时丢弃并通过指标/日志观测。旧版本遗留的本地 WAL/dead-letter 文件不会被重放：启动恢复会 fail-closed 拒绝（除非显式传 `--ignore-legacy-wal`）。Touch/Judge 数据继续批量写入 `mp_round_player_data` 与 `mp_runtime_telemetry_*`。
+PostgreSQL 是唯一持久化权威，崩溃一致性由数据库事务保证。默认由 `pmpd` 通过系统 `initdb`/`pg_ctl`/`createdb` 管理 loopback-only 的内嵌子进程（`embedded_postgres`，见 `src/embedded_postgres.rs`，`enabled` 默认 `true`）；显式外部 `database_url`（含环境变量）优先于内嵌默认，`embedded_postgres.enabled: false` 且无外部 URL 时 fail-closed。权威事件只有在 PostgreSQL 事务提交成功后才向调用方确认；提交失败会返回错误并使就绪探针降级，直到后续权威写入成功。非权威事件 best-effort 写入，队列满或写入失败时丢弃并通过指标/日志观测。旧版本遗留的本地 WAL/dead-letter 文件不会被重放：启动恢复会 fail-closed 拒绝（除非显式传 `--ignore-legacy-wal`）。Touch/Judge 数据继续批量写入 `mp_round_player_data` 与 `mp_runtime_telemetry_*`。
 
 ### 插件系统
 
@@ -120,7 +120,7 @@ PMP → wasmtime (component model)
 - **房间命令**：`session_room.rs` → `RoomCommandGateway` / per-room mailbox → `room_actor/handler.rs` 修改 `RoomActorState` → 刷新快照 → 广播；权威房间状态只经 mailbox 变更。
 - **只读查询**：`pmp` 客户端、HTTP、WIT host 或 CLI → `core_service`（`state_query`/`openuds` 只读注册表）或 `server/query.rs` 同步查询引擎 → 快照/数据库只读视图。
 - **持久化**：`PersistenceWorker` 有界 FIFO → `persistence/pipeline.rs` → `DbManager`：权威事件（认证/离线/断连/轮次结算/房间快照）提交成功后才 ACK，非权威事件 best-effort 并计数；Touch/Judge 经 `HighFrequencyWriter` 批量写入 `mp_round_player_data` 与 `mp_runtime_telemetry_*`；轮次开闭经 `RoundStore` → `persistence/rounds.rs`。
-- **启动/停机**：`main.rs` 按需先启动内嵌 PostgreSQL → 初始化日志与配置 → `PlusServer::new` → 启动受监督任务；收到 SIGTERM/Ctrl+C 后在 `graceful_shutdown_timeout_secs` 共享 deadline 内依次处理会话、插件、扩展持久化、高频写入与 `PersistenceWorker`，最后停止内嵌 PostgreSQL。
+- **启动/停机**：`main.rs` 在默认内嵌模式下先启动内嵌 PostgreSQL（外部 URL 优先时跳过）→ 初始化日志与配置 → `PlusServer::new` → 启动受监督任务；收到 SIGTERM/Ctrl+C 后在 `graceful_shutdown_timeout_secs` 共享 deadline 内依次处理会话、插件、扩展持久化、高频写入与 `PersistenceWorker`，最后停止内嵌 PostgreSQL。
 
 ## 关键不变量
 

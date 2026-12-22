@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "Phira-mp+ Configuration",
-  "description": "Schema for server_config.yml. Unknown fields are ignored; database_url may be supplied through PM_DATABASE_URL instead.",
+  "description": "Schema for server_config.yml. Unknown fields are ignored. PostgreSQL defaults to the managed embedded_postgres subprocess; an explicit database_url (or PM_DATABASE_URL/PM_DATABASE_URL_FILE) takes precedence and selects external PostgreSQL.",
   "type": "object",
   "properties": {
     "profile": { "type": "string", "enum": ["development", "staging", "production"], "default": "development" },
@@ -25,13 +25,13 @@
     "log_retention_days": { "type": "integer", "minimum": 0, "default": 7 },
     "connection_rate_limit": { "type": "integer", "minimum": 1, "maximum": 10000, "default": 30 },
     "connection_rate_window": { "type": "integer", "minimum": 1, "maximum": 3600, "default": 10 },
-    "database_url": { "type": "string", "description": "External PostgreSQL connection string; required unless PM_DATABASE_URL is set or embedded_postgres.enabled is true. Mutually exclusive with embedded mode." },
+    "database_url": { "type": "string", "default": "", "description": "External PostgreSQL connection string (optional; large/managed deployments). An explicit value (or PM_DATABASE_URL/PM_DATABASE_URL_FILE) takes precedence over embedded PostgreSQL and leaves embedded settings unused. Leave empty to use the default embedded_postgres subprocess." },
     "embedded_postgres": {
       "type": "object",
-      "description": "Managed local PostgreSQL subprocess using system PostgreSQL server binaries (initdb/pg_ctl/createdb); loopback-only, trust auth, non-root only.",
+      "description": "Managed local PostgreSQL subprocess using system PostgreSQL server binaries (initdb/pg_ctl/createdb); loopback-only, trust auth, non-root only. Enabled by default and used whenever database_url is empty; set enabled: false to require external PostgreSQL explicitly (fails closed without database_url).",
       "properties": {
-        "enabled": { "type": "boolean", "default": false },
-        "data_dir": { "type": "string", "minLength": 1, "default": "data/postgres", "description": "No whitespace or quotes." },
+        "enabled": { "type": "boolean", "default": true, "description": "Use the managed cluster when database_url is empty; false requires an explicit external database_url." },
+        "data_dir": { "type": "string", "minLength": 1, "default": "data/postgres", "description": "No whitespace or quotes; Unix permissions tightened to 0700." },
         "port": { "type": "integer", "minimum": 1024, "maximum": 65535, "default": 54329 },
         "user": { "type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_]{0,62}$", "default": "pmp" },
         "database": { "type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_]{0,62}$", "default": "pmp" },

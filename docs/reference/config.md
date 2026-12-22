@@ -3,13 +3,15 @@
 > 本页是 `server_config.yml` 的完整参考：加载规则、最小/完整示例、全部配置项与默认值，以及 `compatibility`/`welcome`/`wasm_runtime`/`runtime`/`idle` 等分组与运行期行为说明。部署/升级/备份/排障步骤见[部署与运维](../deployment.md)；机器可读字段定义见 [`operations/config-schema.json`](../operations/config-schema.json)。
 >
 > 优先级：CLI 参数 > 环境变量（`PM_DATABASE_URL`/`PM_DATABASE_URL_FILE`）> YAML；未知字段被忽略（便于升级后旧字段共存）。
+>
+> 数据库选择优先级：显式外部 `database_url`（含 `PM_DATABASE_URL`/`PM_DATABASE_URL_FILE` 提供的值）> 内嵌 PostgreSQL 子进程（`embedded_postgres.enabled` 默认 `true`）。即：**默认使用内嵌 PG**；只要配置了外部 URL 就自动走外部 PostgreSQL（向后兼容旧配置）；`embedded_postgres.enabled: false` 且无外部 URL 时启动失败（fail-closed）。内嵌字段仅在内嵌模式生效时校验。
 
 ## 配置加载规则
 
 - 默认读取项目当前工作目录下的 `server_config.yml`。
 - 可用 `--config <FILE>` 指定其他 YAML 配置文件。
-- 仓库根 `server_config.yml` 是外部 PostgreSQL 模式样例：`database_url` 使用占位连接串（`CHANGE_ME`），`pmpd --check-config --config server_config.yml` 可通过并给出占位符警告；直接启动会在连接数据库时失败，请先替换为真实连接串或设置 `PM_DATABASE_URL`/`PM_DATABASE_URL_FILE`。
-- 配置文件不存在时：首次启动会生成完整模板并打印下一步，然后**以非零退出**（不会带着空 `database_url` 继续启动）；编辑并校验后再启动。生成需要创建父目录并写盘；父目录不可创建、目标不可写、写盘后被截断或生成内容无法通过校验时直接失败并返回非零退出码，错误信息包含具体路径与权限提示；不会静默降级为默认配置。
+- 仓库根 `server_config.yml` 是**默认内嵌 PostgreSQL 模式**样例（`embedded_postgres.enabled: true`、`database_url` 为空），`pmpd --check-config --config server_config.yml` 可直接通过且无占位符警告；直接启动会使用系统 PostgreSQL 服务端二进制启动本地内嵌集群。外部 PostgreSQL 为可选方案：设置 `database_url`（或 `PM_DATABASE_URL`/`PM_DATABASE_URL_FILE`）即优先走外部数据库；仓库样例在注释中给出外部占位连接串示例。
+- 配置文件不存在时：首次启动会生成**默认内嵌 PostgreSQL 模板**并打印下一步，然后**以非零退出**（不会带着未校验的默认配置继续启动）；按提示校验并启动即可。生成需要创建父目录并写盘；父目录不可创建、目标不可写、写盘后被截断或生成内容无法通过校验时直接失败并返回非零退出码，错误信息包含具体路径与权限提示；不会静默降级为默认配置。
 - 配置文件存在但 YAML 解析失败或校验不通过时直接拒绝启动。
 - YAML 可以只写需要覆盖的字段，其余字段使用结构体默认值；未知字段会被忽略。
 - 只有显式提供的命令行参数才覆盖 YAML：`--port`、`--http-port`、`--forwarded-http-port`、`--monitor`、`--plugins-dir`、`--ext-file`。未提供的 CLI 参数不会再用其默认值覆盖 YAML。
@@ -26,10 +28,10 @@
 
 不启动服务、不连接数据库、不写文件；按与启动相同的加载/覆盖/校验流程输出**脱敏**生效摘要与警告后退出：
 
-- 生效摘要按 `necessary`（总是显示）/ `main`（非默认或显式配置才显示）/ `side`（仅非默认值）分组；每项标注来源：`[default]`、`[yaml]`、`[env:PM_DATABASE_URL]`/`[env:PM_DATABASE_URL_FILE]`、`[cli:--port]` 等；凭据值脱敏。
+- 生效摘要按 `necessary`（总是显示）/ `main`（非默认或显式配置才显示）/ `side`（仅非默认值）分组；每项标注来源：`[default]`、`[yaml]`、`[env:PM_DATABASE_URL]`/`[env:PM_DATABASE_URL_FILE]`、`[cli:--port]` 等；凭据值脱敏。`necessary` 首行给出 `database_mode = embedded | external | none  [effective]`，直接说明本次生效的是内嵌还是外部 PostgreSQL。
 - 支持 `--config <FILE>` 与 `--port`、`--http-port`、`--forwarded-http-port`、`--monitor`、`--plugins-dir`、`--ext-file` 等 CLI 覆盖，以及 `PM_DATABASE_URL`/`PM_DATABASE_URL_FILE`。
 - 退出码：`0` 合法；`1` 非法/文件不存在/读取或解析失败；与 `--init-config` 同时给出为用法错误（退出码 `2`）。
-- 仓库根 `server_config.yml` 与 `--init-config` 生成的外部模板均使用占位连接串，因此 `--check-config` 会通过并给出占位符警告（启动前必须替换）。
+- 仓库根 `server_config.yml` 与默认 `--init-config` 模板是内嵌模式（无占位符、无占位符警告）；`--init-config --external` 生成的外部模板使用占位连接串，因此 `--check-config` 会通过并给出占位符警告（启动前必须替换）。
 - 警告不阻塞启动，但 `--check-config` 会列出（正常启动时以 `configuration warning` 写入日志）：
   - 未知 YAML 键（被忽略，提示拼写/移除）；
   - `profile=development` 且 `http_bind_address=0.0.0.0`；
@@ -41,29 +43,32 @@
 
 ### `pmpd --init-config [PATH]`
 
-生成**可通过 `--check-config`** 的配置模板（`necessary`/`main`/`side` 三段，数据库二选一；外部模板使用占位连接串，不含真实凭据）：
+生成**可通过 `--check-config`** 的配置模板（`necessary`/`main`/`side` 三段；默认内嵌 PostgreSQL，外部模板使用占位连接串，不含真实凭据）：
 
-- 省略 `PATH`：打印模板到 stdout（默认外部 PostgreSQL 模板；加 `--embedded` 打印内嵌 PostgreSQL 模板）。
+- 省略 `PATH`：打印模板到 stdout（**默认内嵌 PostgreSQL 模板**；加 `--external` 打印外部 PostgreSQL 模板）。
 - 给出 `PATH`：创建父目录并写入，写入后读回解析/校验；Unix 下收紧为 `0600`；目标已存在时必须加 `--force` 才覆盖；失败不会留下“看起来可用”的配置。
-- `--embedded`：生成内嵌 PostgreSQL 模板（`database_url: ""` + `embedded_postgres.enabled: true` 等）；`--force`：仅与 `--init-config PATH` 连用。
-- **参数顺序**：`PATH` 必须紧跟 `--init-config`，如 `pmpd --init-config server_config.yml --embedded`；`pmpd --init-config --embedded` 会把内嵌模板打印到 stdout。
-- 退出码：成功 `0`；写盘/校验失败或拒绝覆盖（未加 `--force`）`1`；`--embedded`/`--force` 未与 `--init-config` 连用为用法错误。
+- `--external`（可选）：生成外部 PostgreSQL 模板（占位 `database_url` + 显式 `embedded_postgres.enabled: false`）；适用于大服、托管数据库或已有 PostgreSQL 实例。
+- `--embedded`：生成内嵌 PostgreSQL 模板（`database_url: ""` + `embedded_postgres.enabled: true` 等）；由于内嵌已是默认，该参数保留用于兼容旧脚本，可省略；与 `--external` 互斥。
+- `--force`：仅与 `--init-config PATH` 连用。
+- **参数顺序**：`PATH` 必须紧跟 `--init-config`，如 `pmpd --init-config server_config.yml --external`；`pmpd --init-config --external` 会把外部模板打印到 stdout。
+- 退出码：成功 `0`；写盘/校验失败或拒绝覆盖（未加 `--force`）`1`；`--embedded`/`--external`/`--force` 未与 `--init-config` 连用（或 `--embedded` 与 `--external` 同时给出）为用法错误。
 
 ## 最小可用配置
 
-数据库二选一（外部 PostgreSQL 或内嵌 PostgreSQL）；其余字段可省略并使用默认值。推荐直接生成模板：`pmpd --init-config server_config.yml`（外部）或 `pmpd --init-config server_config.yml --embedded`（内嵌），再替换占位连接串；启动前用 `pmpd --check-config --config server_config.yml` 预检。仓库根 `server_config.yml` 即外部模式样例（占位 URL，`--check-config` 可通过但会提示占位符，启动前必须替换）；以下为等价的最小示例；若配置有误，`--check-config` 与启动校验会指出字段与范围，修正后重启即可。
+**默认使用内嵌 PostgreSQL 子进程**（需以非 root 用户运行并安装 PostgreSQL 服务端二进制 `initdb`/`pg_ctl`/`createdb`）；外部 PostgreSQL 为可选方案。其余字段可省略并使用默认值。推荐直接生成模板：`pmpd --init-config server_config.yml`（默认内嵌）或 `pmpd --init-config server_config.yml --external`（外部 PostgreSQL，再替换占位连接串）；启动前用 `pmpd --check-config --config server_config.yml` 预检。仓库根 `server_config.yml` 即内嵌模式样例；以下为等价的最小示例；若配置有误，`--check-config` 与启动校验会指出字段与范围，修正后重启即可。
 
 ```yaml
-# 1) 数据库：二选一（外部模式必填）
-database_url: "postgres://pmp:CHANGE_ME@127.0.0.1:5432/phira_mp_plus"
-# 或内嵌模式（需系统 PostgreSQL 服务端二进制；以非 root 用户运行）：
-# database_url: ""
-# embedded_postgres:
-#   enabled: true
-#   data_dir: data/postgres
-#   port: 54329
-#   user: pmp
-#   database: pmp
+# 1) 数据库：默认内嵌 PostgreSQL 子进程（可省略本段直接使用默认值；显式写出便于阅读）
+embedded_postgres:
+  enabled: true
+  data_dir: data/postgres
+  port: 54329
+  user: pmp
+  database: pmp
+
+# 外部 PostgreSQL（可选/大服方案）：设置 database_url 后外部 URL 优先于内嵌默认，
+# 可同时设 embedded_postgres.enabled: false 显式声明外部模式：
+# database_url: "postgres://pmp:CHANGE_ME@127.0.0.1:5432/phira_mp_plus"
 
 # 2) 监听与对外地址（默认值已可用；对外部署请确认 http_bind_address）
 port: 12346
@@ -83,16 +88,18 @@ phira_api_endpoint: "https://phira.5wyxi.com"
 # ---- 安全配置 ----
 # profile: production          # production 额外要求 http_bind_address 非 0.0.0.0 且 max_rooms 有限
 
-# ---- 数据库（外部或内嵌，二选一） ----
-database_url: "postgres://user:password@localhost:5432/phira_mp_plus"
-# 或内嵌模式：清空 database_url 并启用：
-# embedded_postgres:
-#   enabled: true
-#   data_dir: data/postgres
-#   port: 54329
-#   user: pmp
-#   database: pmp
-#   timeout_secs: 30
+# ---- 数据库（默认内嵌 PostgreSQL；外部 PostgreSQL 可选） ----
+# 默认与推荐：内嵌 PostgreSQL 子进程（需非 root + 系统 PostgreSQL 服务端二进制）：
+embedded_postgres:
+  enabled: true
+  data_dir: data/postgres
+  port: 54329
+  user: pmp
+  database: pmp
+  timeout_secs: 30
+# 外部 PostgreSQL（可选/大服方案）：设置 database_url 后外部 URL 优先于内嵌默认；
+# 显式声明外部模式可同时设 embedded_postgres.enabled: false：
+# database_url: "postgres://user:password@localhost:5432/phira_mp_plus"
 
 # ---- 网络 ----
 port: 12346
@@ -187,8 +194,8 @@ wasm_runtime:
 | `log_retention_days` | `u32` | `7` | `log/` 日志保留天数（已完成日打包成 tar.gz，超保留期的明文/归档删除；0 = 不清理），默认 7 天。 |
 | `connection_rate_limit` | `u32` | `30` | 每个统计窗口内允许的连接次数。 |
 | `connection_rate_window` | `u32` | `10` | 连接限速窗口，单位秒。 |
-| `database_url` | `String` | 无（外部模式必填） | 外部 PostgreSQL 连接串，格式 `postgres://user:password@host:port/dbname`。与 `embedded_postgres.enabled: true` 互斥；外部模式下空串/未设置启动失败，也可通过 `PM_DATABASE_URL` 提供；数据库需预先创建（PMP 只执行迁移，不会建库）。 |
-| `embedded_postgres` | `object` | 关闭 | 内嵌 PostgreSQL 子进程配置：`{ enabled, data_dir, port, user, database, binaries_dir?, timeout_secs }`。启用后 `database_url`/`PM_DATABASE_URL` 必须留空；由 `pmpd` 调用系统 `initdb`/`pg_ctl`/`createdb` 管理 loopback-only 本地集群（非 root 运行）。详见「内嵌 PostgreSQL 子进程」。 |
+| `database_url` | `String` | `""`（空） | 外部 PostgreSQL 连接串（可选；大服/托管数据库/已有实例），格式 `postgres://user:password@host:port/dbname`。非空时**优先于内嵌默认**并忽略 `embedded_postgres` 配置（旧外部配置无需改动仍可工作）；也可通过 `PM_DATABASE_URL`/`PM_DATABASE_URL_FILE` 提供。留空且 `embedded_postgres.enabled: true` 时使用默认内嵌 PG；留空且 `enabled: false` 时启动失败。外部模式数据库需预先创建（PMP 只执行迁移，不会建库）。 |
+| `embedded_postgres` | `object` | 开启（`enabled: true`） | 内嵌 PostgreSQL 子进程配置：`{ enabled, data_dir, port, user, database, binaries_dir?, timeout_secs }`。默认在无外部 `database_url`/`PM_DATABASE_URL` 时启用，由 `pmpd` 调用系统 `initdb`/`pg_ctl`/`createdb` 管理 loopback-only 本地集群（非 root 运行，Unix 数据目录 `0700`，首次自动 initdb/createdb，停机 `pg_ctl stop -m fast`）；与外部 URL 同时存在时外部 URL 优先、内嵌配置被忽略且不参与校验；`enabled: false` 表示只允许外部 PostgreSQL（无外部 URL 则 fail-closed）。详见「内嵌 PostgreSQL 子进程」。 |
 | `db_max_connections` | `u32` | `10` | PostgreSQL 连接池上限，范围 1..=1000。高并发部署按实际连接需求提高。 |
 | `db_acquire_timeout_ms` | `u64` | `5000` | 从连接池获取连接的最长等待时间（毫秒），范围 1..=60000。 |
 | `db_statement_timeout_ms` | `u64` | `15000` | 每条池连接生效的 PostgreSQL `statement_timeout`（毫秒）；0 表示禁用。单条语句超过该预算会报错而不是无限占用连接。 |
@@ -472,7 +479,7 @@ MALLOC_CONF=background_thread:true,dirty_decay_ms:3000,muzzy_decay_ms:3000,stats
 | 路径 | 说明 |
 |---|---|
 | `data/extensions.json` | 扩展数据持久化文件，受 `extensions_file` 影响。 |
-| `data/postgres/` | 内嵌 PostgreSQL 数据目录（启用 `embedded_postgres` 时；`embedded_postgres.data_dir` 可改）。 |
+| `data/postgres/` | 内嵌 PostgreSQL 数据目录（默认模式；外部 URL 优先时不创建/不使用；`embedded_postgres.data_dir` 可改）。 |
 | `data/plugins/<plugin>/` | 插件私有持久化文件目录。 |
 | `data/update/` | 自动更新下载的临时/待替换二进制与 `updated-version` 标记。 |
 | `log/` | 运行日志目录（按 `log_retention_days` 清理）。 |

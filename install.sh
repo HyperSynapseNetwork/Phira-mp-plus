@@ -232,6 +232,11 @@ usage() {
 $ETC_DIR/database_url（0600，默认 /etc/pmpd/database_url）。
 --no-deps 可完全关闭自动依赖；--dry-run 只打印计划。
 
+说明：pmpd 服务端默认使用内嵌 PostgreSQL（未配置外部 database_url 时自动管理
+本地集群）；本安装器当前在未指定 --db-url/--db-url-file 时仍自动准备上述本机
+外部 PostgreSQL，以兼容现有部署与升级路径。安装器默认切换为内嵌模式（仅安装
+PostgreSQL 服务端二进制并写入内嵌配置，不创建系统角色/数据库）将在后续版本提供。
+
 --user 模式不会执行上述自动依赖/建库步骤；缺少数据库 URL 时直接退出 5。
 安装完成后会把 $PREFIX/bin 写入当前 shell 的 rc（bash/zsh/fish/sh/ash，
 带 # pmpd 标记；GitHub Actions 写入 $GITHUB_PATH），并打印

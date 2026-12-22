@@ -119,9 +119,10 @@
 ## 八、持久化（`persistence/`）
 
 - **PostgreSQL 事务权威**：权威事件（认证/离线/断连/轮次结算/房间快照）在单个 PostgreSQL 事务提交成功后才 ACK 调用方；失败返回错误并使就绪探针降级；非权威审计/统计事件 best-effort，队列满/失败时丢弃并计数。无本地 WAL/DLQ（遗留工件 fail-closed，除非 `--ignore-legacy-wal`）。
+- **内嵌 PostgreSQL（默认）**：未配置外部 `database_url`/`PM_DATABASE_URL` 时，由 `pmpd` 通过系统 PostgreSQL 服务端二进制（`initdb`/`pg_ctl`/`createdb`）管理仅监听 `127.0.0.1` 的本地集群（默认 `data/postgres`、Unix `0700`、非 root、首次自动 initdb/createdb、停机 `pg_ctl stop -m fast`）；显式外部 URL 优先并兼容已有外部部署；`embedded_postgres.enabled: false` + 无外部 URL 时 fail-closed。不新增 Rust 依赖。
 - **Touch/Judge 用户数据**：`HighFrequencyWriter` 批量写入 `mp_round_player_data` 与 `mp_runtime_telemetry_*`（保留、不停写；停机 flush 并核对 accepted/committed/dropped/pending）。
 - **保留与恢复**：`table_retention` 按表白名单清理；启动恢复依次做 Schema 校验、遗留工件检查、未完成轮次 abort、持久房间恢复、playtime 清理。
-- 写入顺序/确认语义、内嵌 PostgreSQL、启动恢复步骤与 22 张表清单见[持久化与数据一致性](development/persistence.md)与[数据存储总览](development/data-model.md)；内嵌 PG 与升级步骤见[部署与运维](deployment.md)。
+- 写入顺序/确认语义、默认内嵌 PostgreSQL 与启动恢复步骤、22 张表清单见[持久化与数据一致性](development/persistence.md)与[数据存储总览](development/data-model.md)；内嵌 PG 的默认行为、外部 PostgreSQL 可选方案与升级步骤见[部署与运维](deployment.md)。
 
 ---
 
@@ -187,8 +188,8 @@
 
 | 项 | 官方 | PMP |
 |---|---|---|
-| 数据库 | 无 | PostgreSQL 必填（外部 `database_url`/`PM_DATABASE_URL`，或可选 `embedded_postgres` 内嵌子进程） |
+| 数据库 | 无 | PostgreSQL（默认内嵌 `embedded_postgres` 子进程；外部 `database_url`/`PM_DATABASE_URL` 可选且优先） |
 | 持久化文件 | 无 | `data/`（扩展数据、管理员/更新/插件辅助文件；权威数据在 PostgreSQL） |
 | 插件 | 无 | `plugins/`（WASM） |
 | 端口 | 游戏端口 | 游戏 + HTTP 双端口 + OpenUDS |
-| 依赖 | 仅 Rust | PostgreSQL |
+| 依赖 | 仅 Rust | PostgreSQL（默认内嵌模式使用系统 PostgreSQL 服务端二进制，无需单独建库） |

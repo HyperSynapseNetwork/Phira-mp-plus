@@ -82,15 +82,17 @@ async fn embedded_postgres_starts_migrates_reuses_and_stops() {
     std::fs::create_dir_all(&root).expect("create embedded PG test root");
     let data_dir = root.join("pgdata");
     let port = free_loopback_port();
+    // No explicit `enabled`: the default must be enabled so a config without
+    // any external database URL uses embedded PostgreSQL.
     let config = EmbeddedPostgresConfig {
-        enabled: true,
         data_dir: data_dir.to_string_lossy().to_string(),
         port,
         user: "pmp".to_string(),
         database: "pmp".to_string(),
         binaries_dir: Some(binaries_dir.to_string_lossy().to_string()),
-        timeout_secs: 30,
+        ..Default::default()
     };
+    assert!(config.enabled, "embedded PostgreSQL must be enabled by default");
     assert!(config.validate().is_ok(), "embedded config must validate");
     let expected_url = format!("postgres://pmp@127.0.0.1:{port}/pmp?sslmode=disable");
     assert_eq!(config.database_url(), expected_url);
@@ -129,13 +131,12 @@ async fn embedded_postgres_starts_migrates_reuses_and_stops() {
     let custom_port = free_loopback_port();
     let custom_data_dir = root.join("pgdata-custom");
     let custom_config = EmbeddedPostgresConfig {
-        enabled: true,
         data_dir: custom_data_dir.to_string_lossy().to_string(),
         port: custom_port,
         user: "pmp_custom".to_string(),
         database: "pmp_custom_db".to_string(),
         binaries_dir: Some(binaries_dir.to_string_lossy().to_string()),
-        timeout_secs: 30,
+        ..Default::default()
     };
     let mut custom_cluster = EmbeddedPostgres::start(&custom_config)
         .await

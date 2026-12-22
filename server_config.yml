@@ -1,10 +1,11 @@
 # Phira-mp+ 服务端配置文件
-# 除数据库二选一（database_url 或 embedded_postgres）外，所有选项均有默认值，可按需覆盖。
+# 除数据库外，所有选项均有默认值，可按需覆盖。
 # 默认读取当前工作目录的 server_config.yml，也可通过 --config <FILE> 指定。
 # 只有显式提供的命令行参数才覆盖同名 YAML 字段；RUST_LOG/NO_COLOR 只影响日志或终端显示。
-# 外部 PostgreSQL 模式需把下方 database_url 占位符替换为真实连接串（或设置 PM_DATABASE_URL）；内嵌模式见下方 embedded_postgres。
+# 默认与推荐：内嵌 PostgreSQL 子进程（embedded_postgres；仅监听 127.0.0.1，需以非 root 用户运行并安装 PostgreSQL 服务端二进制）。
+# 外部 PostgreSQL 为可选方案（大服/托管数据库/已有实例）：设置 database_url 或 PM_DATABASE_URL 即优先使用外部数据库。
 # 完整说明见 docs/reference/config.md、docs/deployment.md 与 docs/operations/config-schema.json。
-# 离线校验样例：`pmpd --check-config --config server_config.yml`（占位符会给出警告，可通过）。
+# 离线校验样例：`pmpd --check-config --config server_config.yml`（默认内嵌配置可直接通过，无需占位符）。
 
 # ---- 安全配置 ----
 
@@ -70,26 +71,26 @@ plugins_dir: plugins
 # 扩展数据持久化 JSON 文件路径
 # extensions_file: data/extensions.json
 
-# ---- 数据库（外部 PostgreSQL 或内嵌 PostgreSQL，二选一）----
+# ---- 数据库（默认：内嵌 PostgreSQL 子进程；外部 PostgreSQL 可选）----
 
-# 外部模式：把下方占位连接串替换为真实 PostgreSQL 地址（或设置 PM_DATABASE_URL / PM_DATABASE_URL_FILE 覆盖）。
-# 仓库样例使用占位 URL：`pmpd --check-config --config server_config.yml` 可通过并给出占位符警告；
-# 不替换就启动会在连接数据库时失败。
-# 内嵌模式：将 database_url 清空（且不要设置 PM_DATABASE_URL），再启用下方 embedded_postgres。
-database_url: "postgres://pmp:CHANGE_ME@127.0.0.1:5432/phira_mp_plus"
+# 默认与推荐：内嵌 PostgreSQL 子进程。由 pmpd 通过系统 PostgreSQL 服务端二进制（initdb/pg_ctl/createdb，
+# 需以非 root 用户运行）管理仅监听 127.0.0.1 的本地集群；首次启动自动 initdb 并创建应用数据库，
+# 停机时优雅停止。二进制不在 PATH 时用 binaries_dir 指定（例如 /usr/lib/postgresql/16/bin）。
+embedded_postgres:
+  enabled: true
+  data_dir: data/postgres
+  port: 54329
+  user: pmp
+  database: pmp
+  # binaries_dir: /usr/lib/postgresql/16/bin   # 可选；不设置时从 PATH 查找
+  timeout_secs: 30
 
-# 内嵌 PostgreSQL 子进程（默认关闭）。启用后由 pmpd 通过系统 PostgreSQL 服务端二进制
-# （initdb/pg_ctl/createdb，需以非 root 用户运行）管理一个仅监听 127.0.0.1 的本地集群，
-# 首次启动自动 initdb 并创建应用数据库，停机时优雅停止；与 database_url 互斥
-# （启用前请先清空 database_url，且不要设置 PM_DATABASE_URL）。
-# embedded_postgres:
-#   enabled: false
-#   data_dir: data/postgres
-#   port: 54329
-#   user: pmp
-#   database: pmp
-#   binaries_dir: /usr/lib/postgresql/16/bin   # 可选；不设置时从 PATH 查找
-#   timeout_secs: 30
+# 外部 PostgreSQL（可选；适用于大服、托管数据库或已有 PostgreSQL 实例）：
+# 设置 database_url（或 PM_DATABASE_URL / PM_DATABASE_URL_FILE）后外部 URL 优先于内嵌默认，
+# 内嵌配置被忽略；显式声明外部模式可同时设置 embedded_postgres.enabled: false。
+# 把占位连接串替换为真实地址；不替换就启动会在连接数据库时失败。
+# 如改回默认内嵌模式，请保持 database_url 为空（或删除该行）且不要设置 PM_DATABASE_URL。
+# database_url: "postgres://pmp:CHANGE_ME@127.0.0.1:5432/phira_mp_plus"
 
 # PostgreSQL 连接池与每条连接的会话超时（毫秒）。
 # 三个超时设为 0 表示禁用对应 PostgreSQL 限制；连接数与获取超时必须为正。
