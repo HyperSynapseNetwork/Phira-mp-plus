@@ -185,6 +185,44 @@ fn external_template_passes_check_config_and_redacts_secrets() {
 }
 
 #[test]
+fn repository_sample_config_passes_check_config_with_placeholder_warning() {
+    // The repo-root sample must be offline-checkable as shipped: it carries a
+    // placeholder database_url that --check-config reports as a warning (not a
+    // validation error), with credentials redacted.
+    let sample = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .expect("workspace root")
+        .join("server_config.yml");
+    let dir = temp_dir("repo-sample");
+    let output = run_pmpd(
+        &dir,
+        &[
+            "--check-config",
+            "--config",
+            sample.to_str().expect("utf-8 path"),
+        ],
+    );
+    let stdout = text(&output.stdout);
+    let stderr = text(&output.stderr);
+    assert!(
+        output.status.success(),
+        "repository server_config.yml must pass --check-config; stdout: {stdout}\nstderr: {stderr}"
+    );
+    assert!(
+        stdout.contains("placeholder"),
+        "sample placeholder database_url must produce a warning: {stdout}"
+    );
+    assert!(
+        stdout.contains("database_url = postgres://***@"),
+        "sample database_url must be reported redacted: {stdout}"
+    );
+    assert!(
+        !stdout.contains("CHANGE_ME"),
+        "placeholder password must not leak into --check-config output: {stdout}"
+    );
+}
+
+#[test]
 fn embedded_template_passes_check_config() {
     let dir = temp_dir("check-embedded");
     let init = run_pmpd(&dir, &["--init-config", "server_config.yml", "--embedded"]);
