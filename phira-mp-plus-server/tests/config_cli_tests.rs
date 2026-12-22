@@ -163,7 +163,11 @@ fn repository_sample_config_passes_check_config_with_placeholder_warning() {
     let dir = temp_dir("repo-sample");
     let output = run_pmpd(
         &dir,
-        &["--check-config", "--config", sample.to_str().expect("utf-8 path")],
+        &[
+            "--check-config",
+            "--config",
+            sample.to_str().expect("utf-8 path"),
+        ],
     );
     let stdout = text(&output.stdout);
     let stderr = text(&output.stderr);
