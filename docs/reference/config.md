@@ -198,7 +198,7 @@ wasm_runtime:
 | `server_name` | `String?` | 未设置 | 服务器展示名称，可用于欢迎语等场景。 |
 | `admin_phira_ids` | `Vec<i32>` | `[]` | 游戏内管理员 Phira ID。管理员可在创建房间弹窗输入 `_命令` 执行 CLI 命令。 |
 | `filtered_player_ids` | `Vec<i32>` | `[]` | 全局过滤玩家（如测试站 Bot）：不计游玩时长/排行榜/房间历史/领域事件，只计入在线数与访问人次；自动更新空闲判定剔除；已有数据启动时自动清除。 |
-| `welcome` | `object` | 内置国际化默认 | 欢迎语配置（`messages`/`show_time`/`time_format`）；缺省回落内置国际化并随版本更新；见下文「欢迎语」。 |
+| `welcome` | `object` | 内置国际化默认 | 欢迎语配置（`messages`/`show_time`/`time_format`/`humanize`/`random_messages`）；缺省回落内置国际化并随版本更新；`humanize` 默认开；见下文「欢迎语」。 |
 | `compatibility` | `object` | 见下文 | 官方客户端兼容时序参数（最低响应延迟、命令/认证 deadline、认证屏障等）；见下文「官方客户端兼容」。 |
 | `openuds` | `object` | 默认启用 | 本地控制面（Unix 域套接字 / Windows 命名管道）：`enabled`/`socket_path`/`auth_token`/`max_connections`/`event_buffer_size`/`heartbeat_interval_secs`；见下文「TUI / 终端相关配置」与 [OpenUDS 本地控制 API 参考](openuds.md)。 |
 | `wasm_runtime` | `object` | 见下文「WASM 运行时限制」 | WASM 插件运行时资源限制。 |
@@ -228,13 +228,17 @@ PMP 以未修改的官方 Phira 客户端为兼容目标；`compatibility.*` 控
 
 ## 欢迎语（`welcome`）
 
-欢迎语在 `server_config.yml` 的 `welcome` 段配置（单文件，按用户语言渲染）。优先级：`welcome.messages[lang]` > 内置国际化 `welcome-message`（三语默认模板，随版本更新，并使用 `[server_name]`）> 内置默认文本；`messages` 中该语言的列表为空或未配置时回落内置国际化。`welcome` 下字段均可省略：例如只配置 `messages` 时，`show_time`/`time_format` 回落到默认值（`true` / `%Y-%m-%d %H:%M`）。
+欢迎语在 `server_config.yml` 的 `welcome` 段配置（单文件，按用户语言渲染）。优先级：`welcome.messages[lang]` > 内置国际化 `welcome-message`（三语默认模板，随版本更新，并使用 `[server_name]`）> 内置默认文本；`messages` 中该语言的列表为空或未配置时回落内置国际化。`welcome` 下字段均可省略：例如只配置 `messages` 时，`show_time`/`time_format`/`humanize`/`random_messages` 回落到默认值（`true` / `%Y-%m-%d %H:%M` / `true` / 内置三语）。
+
+**人文化（`humanize`，默认 `true`）**：未配置 `messages`（使用内置默认欢迎语）时，发送的模板自动在首条前插入一条 `[greeting]`（按本地时段的内置问候），并在末尾追加一条 `[random]`（每次连接随机取一句）；配置了 `welcome.messages[lang]` 时**不会自动增删**模板，但模板里可显式写 `[greeting]`/`[random]`。`humanize: false` 完全恢复旧输出：不自动加句，`[greeting]`/`[random]` 按普通文本原样保留（`[server_name]`/`[time]` 的修复仍生效）。内置欢迎语、问候与随机句均为纯文本，不含 ANSI/控制字符；欢迎语/聊天不做动画（TUI 动画/`--no-anim`/`PMP_REDUCED_MOTION` 属于客户端 CFG-3/UX-4，不影响 daemon 欢迎语）。
 
 | 配置项 | 默认值 | 说明 |
 |---|---:|---|
 | `welcome.messages` | 内置国际化默认 | `语言 → 模板列表`；占位符见下表；自定义模板按用户语言匹配，未命中回落内置国际化。 |
 | `welcome.show_time` | `true` | 是否启用 `[time]` 占位符；为 `false` 时不解析 `[time]`（原样保留为文本）。内置默认模板不依赖 `[time]`。 |
 | `welcome.time_format` | `%Y-%m-%d %H:%M` | `[time]` 的 strftime 格式；按**本地时间**渲染；无效格式串回退默认格式（不会 panic）。 |
+| `welcome.humanize` | `true` | 人文化开关：内置默认欢迎语自动加 `[greeting]` 与末尾 `[random]`；自定义 `messages` 不自动装饰；`false` 恢复旧输出并让 `[greeting]`/`[random]` 按字面保留。 |
+| `welcome.random_messages` | `{}`（内置三语） | `语言 → 随机句列表`；仅 `humanize=true` 且模板/内置默认使用 `[random]` 时生效；该语言未配置或列表为空时回落内置三语随机句（zh-CN/en-US/zh-TW 各 3 条）。 |
 
 ### 占位符
 
@@ -249,8 +253,11 @@ PMP 以未修改的官方 Phira 客户端为兼容目标；`compatibility.*` 控
 | `[top_playtime]` | 游玩时长排行 **Top 10**（按总时长降序；用户名取自在线用户/玩家追踪缓存，缺名后台预取）。 |
 | `[active_rooms]` | 活跃房间列表（**最多 10 个**、跳过隐藏房间；含房主/人数/上限及锁定/循环标记；无房间时输出本地化“暂无房间”）。 |
 | `[time]` | 当前**本地时间**，按 `welcome.time_format` 格式化；仅当 `welcome.show_time=true` 时解析；无效格式回退默认 `%Y-%m-%d %H:%M`（不输出 Unix 时间戳）。 |
+| `[greeting]` | 按本地时段的内置问候：深夜 23–4、早上 5–10、中午 11–12、下午 13–17、晚上 18–22；仅 `humanize=true` 时解析（`false` 时按普通文本保留）。 |
+| `[random]` | 从 `welcome.random_messages[lang]`（缺省/为空时用内置三语随机句）随机取一条；每次连接只取一次，同一条欢迎语中重复出现也输出同一句；仅 `humanize=true` 时解析。 |
 
-- 未知的 `[xxx]` 按普通文本保留，不会报错。
+- 未知的 `[xxx]` 按普通文本保留，不会报错；`humanize=false` 时 `[greeting]`/`[random]` 也按未知占位符处理（原样保留）。
+- 内置三语新增键：`welcome-greeting-{night,morning,noon,afternoon,evening}`（5 档时段）与 `welcome-random-{1,2,3}`（随机句）；`welcome-config` 会列出内置默认标题/占位符/人文化说明。
 - 在控制台执行 `welcome-config` 可查看内置默认欢迎语（zh-CN 示例）与完整占位符说明（该命令由内置功能在启动时注册，见[CLI 手册](../cli.md)的“命令约定”）。
 - 修改欢迎语后重启服务生效（`welcome` 不在 `config reload` 即时生效字段内；见[部署与运维](../deployment.md)的「运行时重载」）。
 
