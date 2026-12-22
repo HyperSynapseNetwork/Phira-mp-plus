@@ -1229,6 +1229,7 @@ const CONFIG_SUMMARY_ROWS: &[(&str, &str)] = &[
     ("ready_countdown_secs", "main"),
     ("playing_timeout_offset_secs", "main"),
     ("log_retention_days", "main"),
+    ("welcome.humanize", "main"),
     ("auto_update.enabled", "main"),
     ("plugins_dir", "main"),
     ("profile", "side"),
@@ -1618,13 +1619,21 @@ chat_enabled: true
 # connection_rate_window: 10
 
 # 欢迎语（单文件配置；缺省使用内置三语）。messages 为 lang → 模板列表；
-# 占位符见 `welcome-config` 命令（[user_name]、[player-count]、[active_rooms] 等）。
+# 占位符见 `welcome-config` 命令（[user_name]、[server_name]、[player-count]、
+# [active_rooms]、[time]、[greeting]、[random] 等）。
+# 人文化（humanize，默认 true）：未配置 messages 时内置默认欢迎语自动加
+# [greeting]（按本地时段）与末尾 [random]（随机一句）；自定义 messages 不自动加句，
+# 但可显式使用 [greeting]/[random]；humanize=false 恢复旧输出。
 # welcome:
 #   messages:
 #     zh-CN: ["欢迎 [user_name] 来到本服！当前在线 [player-count] 人。", "活跃房间：[active_rooms]"]
 #     en-US: ["Welcome [user_name]! [player-count] online.", "Active rooms: [active_rooms]"]
 #   show_time: true
 #   time_format: "%Y-%m-%d %H:%M"
+#   humanize: true
+#   random_messages:
+#     zh-CN: ["今天也要开心地打歌哦～"]
+#     en-US: ["Have a lovely chart today~"]
 
 # 自动更新默认关闭。开启后检查 GitHub Release，下载校验并替换可执行文件；
 # 替换后进程以退出码 10 退出，不会自行拉起新进程（需由操作者或外部 supervisor 重启）；

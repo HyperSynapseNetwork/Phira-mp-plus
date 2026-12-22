@@ -224,6 +224,20 @@ fn clear_supervisor(generation: u64) {
 /// recreated in the same process, which keeps integration tests and embedded
 /// lifecycle restarts from inheriting a permanently closed sender.
 pub fn init() {
+    init_supervisor(true);
+}
+
+/// Recreate a supervisor whose channel just turned out to be stale (the runtime
+/// that owned its receiver ended between `init()` and registration). Process
+/// degradation/shutdown flags belong to the process, not to the stale runtime;
+/// do not reset them here. In particular, if shutdown started concurrently, it
+/// must remain observable so the registration retry aborts instead of
+/// resurrecting work.
+fn reinit_supervisor() {
+    init_supervisor(false);
+}
+
+fn init_supervisor(reset_process_state: bool) {
     let mut guard = SUPERVISOR
         .write()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -241,12 +255,14 @@ pub fn init() {
         generation,
         tx: tx.clone(),
     });
-    SHUTDOWN_PHASE.store(false, Ordering::Release);
-    CRITICAL_FAILURES.store(0, Ordering::Release);
-    RECOVERABLE_DEGRADATIONS
-        .write()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .clear();
+    if reset_process_state {
+        SHUTDOWN_PHASE.store(false, Ordering::Release);
+        CRITICAL_FAILURES.store(0, Ordering::Release);
+        RECOVERABLE_DEGRADATIONS
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clear();
+    }
     drop(guard);
 
     tokio::spawn(async move {
@@ -259,6 +275,10 @@ pub fn init() {
 /// that finish after this point are treated as expected shutdown completion.
 pub fn begin_shutdown() {
     SHUTDOWN_PHASE.store(true, Ordering::Release);
+}
+
+fn shutdown_phase() -> bool {
+    SHUTDOWN_PHASE.load(Ordering::Acquire)
 }
 
 /// Number of unexpected critical task exits observed in this process.
@@ -576,6 +596,142 @@ async fn abort_and_join(
     report
 }
 
+/// Upper bound on registration retries when the supervisor handle turns out to
+/// be stale. Under a process-lifetime runtime a fresh supervisor is created on
+/// the first retry; the bound only prevents an unbounded loop if the runtime
+/// itself is being torn down.
+const MAX_REGISTRATION_ATTEMPTS: usize = 8;
+
+/// Abort a freshly spawned task that could not be registered. Only used when
+/// the process is actually shutting down.
+fn abort_unregistered_task(command: SupervisorCmd) {
+    if let SupervisorCmd::Register { handle, .. } = command {
+        handle.abort();
+    }
+}
+
+/// Leave a spawned task running without supervision if registration still fails
+/// outside the shutdown phase. Aborting a live room actor / persistence task
+/// here would surface as opaque "reply channel closed" errors; keeping the task
+/// running and logging is the observable failure mode instead.
+fn detach_unregistered_task(command: SupervisorCmd) {
+    if let SupervisorCmd::Register { name, .. } = command {
+        error!(
+            task = %name,
+            "supervisor unavailable after registration retries; leaving task unsupervised"
+        );
+    }
+}
+
+/// Register a spawned task with the supervisor without ever aborting it merely
+/// because the supervisor handle was stale.
+///
+/// A supervisor is process-wide, but tests (and same-process restarts) can run
+/// several Tokio runtimes in one process. A handle observed as open by `init()`
+/// can be closed when the runtime that owned its receiver exits before
+/// registration. Treating `TrySendError::Closed` as fatal and calling
+/// `handle.abort()` kills freshly spawned room mailbox workers before their
+/// first command, which surfaces as
+/// `room command reply channel closed after enqueue`. Here a closed channel is
+/// treated as a stale handle: recreate the supervisor and retry. Aborting is
+/// reserved for the real shutdown phase.
+fn register_spawned_task<GetSender, Reinit, Shutdown>(
+    mut command: SupervisorCmd,
+    get_sender: GetSender,
+    reinit: Reinit,
+    shutdown: Shutdown,
+) where
+    GetSender: Fn() -> Option<mpsc::Sender<SupervisorCmd>> + Clone + Send + Sync + 'static,
+    Reinit: Fn() + Clone + Send + Sync + 'static,
+    Shutdown: Fn() -> bool + Clone + Send + Sync + 'static,
+{
+    for _ in 0..MAX_REGISTRATION_ATTEMPTS {
+        if shutdown() {
+            abort_unregistered_task(command);
+            return;
+        }
+        let Some(tx) = get_sender() else {
+            reinit();
+            continue;
+        };
+        match tx.try_send(command) {
+            Ok(()) => return,
+            Err(mpsc::error::TrySendError::Closed(returned)) => {
+                if shutdown() {
+                    abort_unregistered_task(returned);
+                    return;
+                }
+                command = returned;
+                reinit();
+            }
+            Err(mpsc::error::TrySendError::Full(returned)) => {
+                let get_sender = get_sender.clone();
+                let reinit = reinit.clone();
+                let shutdown = shutdown.clone();
+                tokio::spawn(async move {
+                    register_spawned_task_with_backpressure(returned, get_sender, reinit, shutdown)
+                        .await;
+                });
+                return;
+            }
+        }
+    }
+    if shutdown() {
+        abort_unregistered_task(command);
+    } else {
+        detach_unregistered_task(command);
+    }
+}
+
+async fn register_spawned_task_with_backpressure<GetSender, Reinit, Shutdown>(
+    mut command: SupervisorCmd,
+    get_sender: GetSender,
+    reinit: Reinit,
+    shutdown: Shutdown,
+) where
+    GetSender: Fn() -> Option<mpsc::Sender<SupervisorCmd>> + Clone + Send + Sync + 'static,
+    Reinit: Fn() + Clone + Send + Sync + 'static,
+    Shutdown: Fn() -> bool + Clone + Send + Sync + 'static,
+{
+    for _ in 0..MAX_REGISTRATION_ATTEMPTS {
+        if shutdown() {
+            abort_unregistered_task(command);
+            return;
+        }
+        let Some(tx) = get_sender() else {
+            reinit();
+            continue;
+        };
+        match tx.try_send(command) {
+            Ok(()) => return,
+            Err(mpsc::error::TrySendError::Full(returned)) => match tx.send(returned).await {
+                Ok(()) => return,
+                Err(mpsc::error::SendError(returned)) => {
+                    if shutdown() {
+                        abort_unregistered_task(returned);
+                        return;
+                    }
+                    command = returned;
+                    reinit();
+                }
+            },
+            Err(mpsc::error::TrySendError::Closed(returned)) => {
+                if shutdown() {
+                    abort_unregistered_task(returned);
+                    return;
+                }
+                command = returned;
+                reinit();
+            }
+        }
+    }
+    if shutdown() {
+        abort_unregistered_task(command);
+    } else {
+        detach_unregistered_task(command);
+    }
+}
+
 fn spawn_with_criticality<F>(name: impl Into<String>, criticality: TaskCriticality, future: F)
 where
     F: std::future::Future<Output = ()> + Send + 'static,
@@ -584,14 +740,10 @@ where
     let name = name.into();
     let id = NEXT_TASK_ID.fetch_add(1, Ordering::Relaxed);
     let handle = tokio::spawn(future);
-    if SHUTDOWN_PHASE.load(Ordering::Acquire) {
+    if shutdown_phase() {
         handle.abort();
         return;
     }
-    let Some(tx) = current_sender() else {
-        handle.abort();
-        return;
-    };
     let command = SupervisorCmd::Register {
         id,
         name,
@@ -599,23 +751,7 @@ where
         shutdown_order: ShutdownOrder::Unordered,
         handle,
     };
-    match tx.try_send(command) {
-        Ok(()) => {}
-        Err(mpsc::error::TrySendError::Full(command)) => {
-            tokio::spawn(async move {
-                if let Err(err) = tx.send(command).await {
-                    if let SupervisorCmd::Register { handle, .. } = err.0 {
-                        handle.abort();
-                    }
-                }
-            });
-        }
-        Err(mpsc::error::TrySendError::Closed(command)) => {
-            if let SupervisorCmd::Register { handle, .. } = command {
-                handle.abort();
-            }
-        }
-    }
+    register_spawned_task(command, current_sender, reinit_supervisor, shutdown_phase);
 }
 
 /// Spawn and register a best-effort named task.
@@ -631,6 +767,7 @@ pub fn spawn_with_order<F>(name: impl Into<String>, shutdown_order: ShutdownOrde
 where
     F: std::future::Future<Output = ()> + Send + 'static,
 {
+    init();
     let name = name.into();
     let criticality = TaskCriticality::BestEffort;
     let id = NEXT_TASK_ID.fetch_add(1, Ordering::SeqCst);
@@ -641,34 +778,18 @@ where
             info!(task = %n, "supervisor registered task completed");
         }
     });
+    if shutdown_phase() {
+        handle.abort();
+        return;
+    }
     let command = SupervisorCmd::Register {
         id,
-        name: name.clone(),
+        name,
         criticality,
         shutdown_order,
         handle,
     };
-    let Some(tx) = current_sender() else {
-        warn!("supervisor not initialized; task '{name}' is unregistered");
-        return;
-    };
-    match tx.try_send(command) {
-        Ok(()) => {}
-        Err(mpsc::error::TrySendError::Full(command)) => {
-            tokio::spawn(async move {
-                if let Err(err) = tx.send(command).await {
-                    if let SupervisorCmd::Register { handle, .. } = err.0 {
-                        handle.abort();
-                    }
-                }
-            });
-        }
-        Err(mpsc::error::TrySendError::Closed(command)) => {
-            if let SupervisorCmd::Register { handle, .. } = command {
-                handle.abort();
-            }
-        }
-    }
+    register_spawned_task(command, current_sender, reinit_supervisor, shutdown_phase);
 }
 
 /// Spawn and register a process-critical named task. Unexpected completion
@@ -876,5 +997,217 @@ mod tests {
         let unavailable = ShutdownReport::unavailable("test");
         assert!(!unavailable.is_clean());
         assert!(unavailable.failure_summary().contains("supervisor error"));
+    }
+
+    /// Minimal stand-in for the process-wide supervisor slot used by the
+    /// registration-retry regression tests. Keeping it local means these tests
+    /// never race the real global supervisor or other tests' runtimes.
+    struct LocalSupervisor {
+        sender: std::sync::Mutex<Option<mpsc::Sender<SupervisorCmd>>>,
+        receiver: std::sync::Mutex<Option<mpsc::Receiver<SupervisorCmd>>>,
+    }
+
+    impl LocalSupervisor {
+        fn new() -> Arc<Self> {
+            Arc::new(Self {
+                sender: std::sync::Mutex::new(None),
+                receiver: std::sync::Mutex::new(None),
+            })
+        }
+
+        /// Simulate the post-`init()` race: a sender whose receiver was dropped
+        /// when the owning runtime shut down before registration.
+        fn install_closed(&self) {
+            let (tx, rx) = mpsc::channel(8);
+            drop(rx);
+            *self.sender.lock().expect("local supervisor sender lock") = Some(tx);
+            *self
+                .receiver
+                .lock()
+                .expect("local supervisor receiver lock") = None;
+        }
+
+        /// Fill a capacity-1 channel so registration takes the backpressure path.
+        fn install_full(&self) {
+            let (tx, rx) = mpsc::channel(1);
+            tx.try_send(SupervisorCmd::ReportFailure {
+                task: "occupied".to_string(),
+                critical: false,
+                outcome: "occupied".to_string(),
+            })
+            .expect("prefill local supervisor channel");
+            *self.sender.lock().expect("local supervisor sender lock") = Some(tx);
+            *self
+                .receiver
+                .lock()
+                .expect("local supervisor receiver lock") = Some(rx);
+        }
+
+        fn get_sender(&self) -> Option<mpsc::Sender<SupervisorCmd>> {
+            self.sender
+                .lock()
+                .expect("local supervisor sender lock")
+                .clone()
+        }
+
+        fn reinit(&self) {
+            let (tx, rx) = mpsc::channel(8);
+            *self.sender.lock().expect("local supervisor sender lock") = Some(tx);
+            *self
+                .receiver
+                .lock()
+                .expect("local supervisor receiver lock") = Some(rx);
+        }
+
+        fn drop_receiver(&self) {
+            self.receiver
+                .lock()
+                .expect("local supervisor receiver lock")
+                .take();
+        }
+
+        fn has_receiver(&self) -> bool {
+            self.receiver
+                .lock()
+                .expect("local supervisor receiver lock")
+                .is_some()
+        }
+
+        fn try_recv(&self) -> Option<SupervisorCmd> {
+            let mut guard = self
+                .receiver
+                .lock()
+                .expect("local supervisor receiver lock");
+            guard.as_mut().and_then(|rx| rx.try_recv().ok())
+        }
+    }
+
+    fn never_shutdown() -> bool {
+        false
+    }
+
+    fn always_shutdown() -> bool {
+        true
+    }
+
+    fn register_command(name: &str, handle: tokio::task::JoinHandle<()>) -> SupervisorCmd {
+        SupervisorCmd::Register {
+            id: NEXT_TASK_ID.fetch_add(1, Ordering::Relaxed),
+            name: name.to_string(),
+            criticality: TaskCriticality::BestEffort,
+            shutdown_order: ShutdownOrder::Unordered,
+            handle,
+        }
+    }
+
+    fn assert_register_name(command: SupervisorCmd, expected: &str) {
+        match command {
+            SupervisorCmd::Register { name, .. } => assert_eq!(name, expected),
+            _ => panic!("expected a supervisor registration command"),
+        }
+    }
+
+    /// Regression guard for the room-init flake: `init()` can observe a
+    /// supervisor handle as open, then the runtime owning its receiver exits
+    /// before the new task is registered. The old code aborted the freshly
+    /// spawned task on `TrySendError::Closed`, killing a room mailbox worker
+    /// after enqueue and surfacing as
+    /// `room command reply channel closed after enqueue`. A closed handle must
+    /// be recreated and registration retried instead.
+    #[tokio::test]
+    async fn stale_closed_supervisor_handle_does_not_abort_spawned_task() {
+        let local = LocalSupervisor::new();
+        local.install_closed();
+
+        let (done_tx, done_rx) = oneshot::channel();
+        let handle = tokio::spawn(async move {
+            let _ = done_tx.send(());
+        });
+        let command = register_command("stale-supervisor-regression", handle);
+
+        let slot = Arc::clone(&local);
+        let get_sender = move || slot.get_sender();
+        let slot = Arc::clone(&local);
+        let reinit = move || slot.reinit();
+        register_spawned_task(command, get_sender, reinit, never_shutdown);
+
+        let registered = local
+            .try_recv()
+            .expect("task must be registered with the fresh supervisor");
+        assert_register_name(registered, "stale-supervisor-regression");
+        tokio::time::timeout(Duration::from_secs(1), done_rx)
+            .await
+            .expect("spawned task was not scheduled")
+            .expect("task spawned through a stale supervisor handle must run, not be aborted");
+        assert!(local.has_receiver(), "supervisor handle must be recreated");
+        assert!(
+            !local.get_sender().expect("fresh sender").is_closed(),
+            "fresh supervisor sender must stay open"
+        );
+    }
+
+    /// Backpressure path: a full control channel must not make a closing old
+    /// supervisor abort the already-spawned task while registration waits.
+    #[tokio::test]
+    async fn backpressured_registration_recovers_after_old_supervisor_closes() {
+        let local = LocalSupervisor::new();
+        local.install_full();
+
+        let (done_tx, done_rx) = oneshot::channel();
+        let handle = tokio::spawn(async move {
+            let _ = done_tx.send(());
+        });
+        let command = register_command("backpressured-registration", handle);
+
+        let slot = Arc::clone(&local);
+        let get_sender = move || slot.get_sender();
+        let slot = Arc::clone(&local);
+        let reinit = move || slot.reinit();
+        register_spawned_task(command, get_sender, reinit, never_shutdown);
+
+        // Closing the full old channel wakes the async waiter; it must retry
+        // against a fresh supervisor rather than aborting the spawned task.
+        local.drop_receiver();
+        let registered = tokio::time::timeout(Duration::from_secs(1), async {
+            loop {
+                if let Some(command) = local.try_recv() {
+                    return command;
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("backpressured registration must retry against a fresh supervisor");
+        assert_register_name(registered, "backpressured-registration");
+        tokio::time::timeout(Duration::from_secs(1), done_rx)
+            .await
+            .expect("spawned task was not scheduled")
+            .expect("backpressured registration must not abort the spawned task");
+        assert!(local.has_receiver(), "supervisor handle must be recreated");
+    }
+
+    /// Fail-closed side of the contract: during the real shutdown phase an
+    /// unregistered task is still aborted.
+    #[tokio::test]
+    async fn shutdown_phase_aborts_unregistered_task() {
+        let local = LocalSupervisor::new();
+        local.install_closed();
+
+        let (done_tx, done_rx) = oneshot::channel();
+        let handle = tokio::spawn(async move {
+            let _ = done_tx.send(());
+        });
+        let command = register_command("shutdown-registration", handle);
+
+        let slot = Arc::clone(&local);
+        let get_sender = move || slot.get_sender();
+        let slot = Arc::clone(&local);
+        let reinit = move || slot.reinit();
+        register_spawned_task(command, get_sender, reinit, always_shutdown);
+
+        assert!(
+            done_rx.await.is_err(),
+            "shutdown phase must abort a task that could not be registered"
+        );
     }
 }

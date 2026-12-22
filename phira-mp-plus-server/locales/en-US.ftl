@@ -90,6 +90,14 @@ welcome-cycling = cycling
 welcome-room-line = { $room }{ $flags }(Host:{ $host } [{ $players }/{ $max }])
 welcome-playtime-value = { $hours }h
 welcome-rank-line = #{ $rank } { $name }  { $hours }h
+welcome-greeting-night = It's late — take care and get some rest soon~
+welcome-greeting-morning = Good morning! Hope today treats you well~
+welcome-greeting-noon = Good day — don't forget to have lunch~
+welcome-greeting-afternoon = Good afternoon! Time to relax with a few charts~
+welcome-greeting-evening = Good evening, welcome back~
+welcome-random-1 = Have a lovely chart today~
+welcome-random-2 = Charts are loading, fingers crossed...
+welcome-random-3 = Wishing you a great run every round~
 
 # ── Chart info ──
 

@@ -74,7 +74,9 @@
       "properties": {
         "messages": { "type": "object", "additionalProperties": { "type": "array", "items": { "type": "string" } }, "default": {} },
         "show_time": { "type": "boolean", "default": true },
-        "time_format": { "type": "string", "default": "%Y-%m-%d %H:%M" }
+        "time_format": { "type": "string", "default": "%Y-%m-%d %H:%M" },
+        "humanize": { "type": "boolean", "default": true, "description": "Default on. With no welcome.messages configured, the built-in welcome gets [greeting] prepended and [random] appended; custom messages are not auto-decorated. false restores the previous output and treats [greeting]/[random] literally." },
+        "random_messages": { "type": "object", "additionalProperties": { "type": "array", "items": { "type": "string" } }, "default": {}, "description": "Per-language candidates for [random]; empty/missing falls back to built-in zh-CN/en-US/zh-TW lines." }
       }
     },
     "wasm_runtime": {

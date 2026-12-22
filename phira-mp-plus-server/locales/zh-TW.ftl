@@ -91,6 +91,14 @@ welcome-cycling = 循環
 welcome-room-line = { $room }{ $flags }(房主:{ $host } [{ $players }/{ $max }])
 welcome-playtime-value = { $hours }h
 welcome-rank-line = #{ $rank } { $name }  { $hours }h
+welcome-greeting-night = 夜深了，記得早點休息喔～
+welcome-greeting-morning = 早安，今天也要元氣滿滿～
+welcome-greeting-noon = 午安，記得好好吃飯～
+welcome-greeting-afternoon = 下午好，來打幾首歌放鬆一下吧～
+welcome-greeting-evening = 晚上好，歡迎回來～
+welcome-random-1 = 今天也要開心地打歌喔～
+welcome-random-2 = 譜面載入中，少女祈禱中…
+welcome-random-3 = 願你的每一局都打出好成績～
 
 # ── 譜面資訊 ──
 
