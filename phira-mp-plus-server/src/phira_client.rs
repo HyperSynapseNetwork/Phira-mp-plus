@@ -30,9 +30,7 @@ const MAX_CHART_AUDIO_BYTES: usize = 32 * 1024 * 1024;
 /// `.aac`-only chart falls back to the 10000s + unavailable path instead of
 /// risking a plausible-but-wrong MP3-scan duration. M4A (ftyp) stays lofty-only
 /// and is not backed by a real fixture yet.
-const CHART_AUDIO_EXTS: [&str; 7] = [
-    ".mp3", ".flac", ".wav", ".ogg", ".oga", ".opus", ".m4a",
-];
+const CHART_AUDIO_EXTS: [&str; 7] = [".mp3", ".flac", ".wav", ".ogg", ".oga", ".opus", ".m4a"];
 
 pub const PHIRA_RETRY_NOTICE: &str = "Phira服务器太烂了，我们正在重试以保证你的流畅体验";
 pub const PHIRA_LEGACY_502_MARKER: &str = "认证失败 502错误";
