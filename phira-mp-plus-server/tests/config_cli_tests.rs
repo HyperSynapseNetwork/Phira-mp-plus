@@ -412,10 +412,14 @@ fn pm_database_url_env_selects_external_over_embedded_default() {
         "environment URL must select external mode: {stdout}"
     );
     assert!(
-        stdout.contains("database_url = postgres://***@env.example:5432/pmp  [env:PM_DATABASE_URL]"),
+        stdout
+            .contains("database_url = postgres://***@env.example:5432/pmp  [env:PM_DATABASE_URL]"),
         "environment source must be reported redacted: {stdout}"
     );
-    assert!(!stdout.contains("envsecret"), "env password leaked: {stdout}");
+    assert!(
+        !stdout.contains("envsecret"),
+        "env password leaked: {stdout}"
+    );
 }
 
 #[test]

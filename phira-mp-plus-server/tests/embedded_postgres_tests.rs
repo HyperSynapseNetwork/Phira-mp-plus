@@ -92,7 +92,10 @@ async fn embedded_postgres_starts_migrates_reuses_and_stops() {
         binaries_dir: Some(binaries_dir.to_string_lossy().to_string()),
         ..Default::default()
     };
-    assert!(config.enabled, "embedded PostgreSQL must be enabled by default");
+    assert!(
+        config.enabled,
+        "embedded PostgreSQL must be enabled by default"
+    );
     assert!(config.validate().is_ok(), "embedded config must validate");
     let expected_url = format!("postgres://pmp@127.0.0.1:{port}/pmp?sslmode=disable");
     assert_eq!(config.database_url(), expected_url);

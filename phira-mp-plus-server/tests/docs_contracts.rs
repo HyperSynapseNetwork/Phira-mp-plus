@@ -612,9 +612,9 @@ fn embedded_postgres_is_documented_and_in_config_schema() {
         );
     }
     assert!(
-        !config
-            .lines()
-            .any(|line| line.trim_start().starts_with("database_url: \"postgres://pmp:CHANGE_ME")),
+        !config.lines().any(|line| line
+            .trim_start()
+            .starts_with("database_url: \"postgres://pmp:CHANGE_ME")),
         "server_config.yml must not ship an active external placeholder database_url"
     );
     for needle in [
@@ -703,8 +703,8 @@ fn embedded_postgres_is_default_in_templates_and_reference_docs() {
         privacy.contains("默认数据库模式"),
         "privacy-policy.md must describe the embedded data directory as the default"
     );
-    let changelog = std::fs::read_to_string(workspace_root().join("CHANGELOG.md"))
-        .expect("CHANGELOG readable");
+    let changelog =
+        std::fs::read_to_string(workspace_root().join("CHANGELOG.md")).expect("CHANGELOG readable");
     assert!(
         changelog.contains("默认与推荐数据库模式"),
         "CHANGELOG must record embedded PostgreSQL as the default/recommended mode"
