@@ -125,8 +125,8 @@ Windows 客户端（`pmp`）与服务端（`pmpd`）使用同一解析规则。�
 | `room.rounds` | `{room_id}` | 房间轮次列表（`round_id`/`chart_id`/`chart_name`） |
 | `room.round` | `{room_id, round_id}` | 按轮次 UUID 查单轮详情（含结算结果列表） |
 | `room.uuid` | `{room_id}` | 房间 UUID（`room_id` 为房间名） |
-| `room.info` | `{room_id}` | 房间详情 |
-| `room.list` | `{filters?}` | 房间列表；每项含 `room_id/uuid/host_id/chart_id/chart_name/state/max_users/player_count` 及控制状态 |
+| `room.info` | `{room_id}` | 房间详情；含只读运行时字段 `chart_duration_secs`（仅 `ready` 时为数字，否则 `null`）与 `chart_duration_state`（`pending`/`ready`/`unavailable`）；不进入持久化快照 |
+| `room.list` | `{filters?}` | 房间列表；每项含 `room_id/uuid/host_id/chart_id/chart_name/chart_duration_secs/chart_duration_state/state/max_users/player_count` 及控制状态 |
 | `room.history` | `{room_id}` | 房间游玩历史（rounds + 完整记录，上限 `play_history_cache_size`） |
 | `room.chat_history` | `{room_id}` | 房间聊天历史（最近 `chat_history_limit` 条 Chat 消息） |
 | `room.chat_send` | `{room_id, user_id, content}` | 以房间内**真实在线玩家**身份发送聊天（复用 `Room::send_as`）；`user_id` 必须是该房间当前在线玩家，禁止跨房/离线伪造 |

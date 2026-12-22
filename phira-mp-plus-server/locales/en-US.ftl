@@ -109,9 +109,9 @@ chart-updated =     Chart updated: { $date }
 
 room-ban-notice = You have been banned from this room
 room-ban-notice-reason = You have been banned from this room: { $reason }
-room-progress-notice = Progress: [{ $bar }] { $percent }%    { $remaining } min left
-room-progress-pending = Chart duration is still loading; progress will update shortly
-room-progress-unavailable = Chart duration unavailable
+room-progress-notice = [Progress] [{ $bar }] { $percent }%    { $remaining } min left
+room-progress-pending = [Progress] Chart duration is still loading; progress will update shortly
+room-progress-unavailable = [Progress] Chart duration unavailable; progress is temporarily unavailable (you can still play)
 
 
 # ── Phira retry notice ──

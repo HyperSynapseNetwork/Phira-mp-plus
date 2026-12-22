@@ -103,6 +103,28 @@ struct RoomRow {
     state: String,
     players: u64,
     chart: String,
+    duration: String,
+}
+
+/// Compact chart-duration indicator for the Rooms panel: plausible seconds,
+/// `…` while the probe is pending, `?` when it failed/was implausible, or `-`
+/// when no chart is selected (or an older daemon does not report the fields).
+fn room_duration_label(room: &Value) -> String {
+    let state = room
+        .get("chart_duration_state")
+        .and_then(Value::as_str)
+        .unwrap_or("unknown");
+    let has_chart = room.get("chart_id").is_some_and(|value| !value.is_null());
+    match state {
+        "ready" => room
+            .get("chart_duration_secs")
+            .and_then(Value::as_f64)
+            .map(|secs| format!("{secs:.1}s"))
+            .unwrap_or_else(|| "?".to_string()),
+        "pending" if has_chart => "…".to_string(),
+        "unavailable" if has_chart => "?".to_string(),
+        _ => "-".to_string(),
+    }
 }
 
 /// One key press outcome for the TUI loop.
@@ -204,6 +226,7 @@ impl TuiState {
                     .and_then(Value::as_str)
                     .unwrap_or("-")
                     .to_string(),
+                duration: room_duration_label(room),
             })
             .collect();
     }
@@ -499,8 +522,8 @@ impl TuiState {
             .iter()
             .map(|room| {
                 let row = format!(
-                    "{}  {}  {}p  {}",
-                    room.room_id, room.state, room.players, room.chart
+                    "{}  {}  {}p  {}  {}",
+                    room.room_id, room.state, room.players, room.chart, room.duration
                 );
                 truncate_display(&row, width)
             })
@@ -1359,6 +1382,34 @@ mod tests {
         assert!(width <= 10);
         assert_eq!(truncate_display("abc", 0), "");
         assert_eq!(truncate_display("abc", 10), "abc");
+    }
+
+    #[test]
+    fn room_rows_show_runtime_chart_duration_state() {
+        let mut state = TuiState::new(false, false, false);
+        state.apply_rooms(&json!({"rooms": [
+            {
+                "room_id": "a", "state": "playing", "player_count": 2,
+                "chart_id": 7, "chart_name": "A",
+                "chart_duration_state": "ready", "chart_duration_secs": 276.4
+            },
+            {
+                "room_id": "b", "state": "playing", "player_count": 2,
+                "chart_id": 8, "chart_name": "B",
+                "chart_duration_state": "pending"
+            },
+            {
+                "room_id": "c", "state": "playing", "player_count": 2,
+                "chart_id": 9, "chart_name": "C",
+                "chart_duration_state": "unavailable"
+            },
+            {"room_id": "d", "state": "selecting", "player_count": 0, "chart_name": null}
+        ]}));
+        let rows = state.room_rows(120);
+        assert!(rows[0].contains("276.4s"), "ready row: {}", rows[0]);
+        assert!(rows[1].ends_with("…"), "pending row: {}", rows[1]);
+        assert!(rows[2].ends_with('?'), "unavailable row: {}", rows[2]);
+        assert!(rows[3].ends_with('-'), "no-chart/legacy row: {}", rows[3]);
     }
 
     #[test]

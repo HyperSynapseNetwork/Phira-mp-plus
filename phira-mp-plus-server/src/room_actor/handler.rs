@@ -19,6 +19,7 @@ use super::{
     BindAndSnapshotData, BindAndSnapshotUser, RoomCommandDelivery, RoomCommandPayload,
     RoomCommandResult,
 };
+use crate::chart_duration::chart_duration_is_plausible;
 use crate::official_client_compat::protocol_trace::ProtocolTrace;
 use crate::plugin::PluginEvent;
 use crate::room::InternalRoomState;
@@ -33,19 +34,9 @@ use tracing::{debug, info, warn};
 const DEFAULT_CHART_DURATION: f64 = 10000.0;
 
 /// 探测得到的谱面时长必须落在合理区间内。损坏的音频或下载错位可能让扫描
-/// 得到极小值（甚至 0），会误导进度显示并让对局超时提前触发；宁可不采用
-/// 这个值，走 10000s 兜底 + “解析失败”提示。
-const MIN_PLAUSIBLE_CHART_DURATION_SECS: f64 = 5.0;
-const MAX_PLAUSIBLE_CHART_DURATION_SECS: f64 = 3600.0;
-
-/// 判断探测得到的谱面时长是否合理。仅用于探测路径（`expected_chart_id`
-/// 存在）；内部调用（例如压测注入超大时长）不经过该闸门。
-fn chart_duration_is_plausible(seconds: f64) -> bool {
-    seconds.is_finite()
-        && (MIN_PLAUSIBLE_CHART_DURATION_SECS..=MAX_PLAUSIBLE_CHART_DURATION_SECS)
-            .contains(&seconds)
-}
-
+// 得到极小值（甚至 0），会误导进度显示并让对局超时提前触发；宁可不采用
+// 这个值，走 10000s 兜底 + “解析失败”提示。闸门与网络探测共用
+// `crate::chart_duration` 的边界，避免两处阈值漂移。
 /// Calculate and set the playing timeout deadline based on chart duration + offset.
 /// Falls back to a default if no cached duration is available.
 fn set_playing_deadline(

@@ -588,6 +588,19 @@ impl CliHandler {
             Some(cid) => format!("id={}", cid),
             None => "未选择".to_string(),
         };
+        let duration_info = match snap.as_ref() {
+            Some(snapshot) => match snapshot.chart_duration_state {
+                crate::room_actor::actor::ChartDurationState::Ready => snapshot
+                    .chart_duration_secs
+                    .map(|secs| format!("{secs:.1}s"))
+                    .unwrap_or_else(|| "解析中".to_string()),
+                crate::room_actor::actor::ChartDurationState::Pending => "解析中".to_string(),
+                crate::room_actor::actor::ChartDurationState::Unavailable => {
+                    "解析失败（兜底 10000s）".to_string()
+                }
+            },
+            None => "未知".to_string(),
+        };
         let endpoint_override = control.phira_api_endpoint.clone();
         let endpoint_info =
             endpoint_override.unwrap_or_else(|| self.state.config.phira_api_endpoint.clone());
@@ -625,6 +638,7 @@ impl CliHandler {
         ));
         self.out(format!("  {} 房主: {}", c::dim("│"), host_name));
         self.out(format!("  {} 谱面: {}", c::dim("│"), chart_info));
+        self.out(format!("  {} 谱面时长: {}", c::dim("│"), duration_info));
         self.out(format!(
             "  {} Phira API: {} ({})",
             c::dim("│"),

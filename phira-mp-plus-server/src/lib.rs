@@ -40,6 +40,7 @@ pub mod auto_update;
 pub mod ban;
 pub mod benchmark;
 pub mod capabilities;
+pub(crate) mod chart_duration;
 pub mod cli;
 pub mod cli_status;
 pub mod command_registry;

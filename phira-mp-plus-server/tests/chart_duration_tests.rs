@@ -12,6 +12,7 @@ use phira_mp_common::{Message, ServerCommand};
 use phira_mp_plus_server::room::InternalRoomState;
 use phira_mp_plus_server::room_actor::actor::ChartDurationState;
 use phira_mp_plus_server::room_actor::test_harness::{RoomHarness, TestRoomCommand};
+use phira_mp_plus_server::room_actor::RoomSnapshot;
 
 const CHART_ID: i32 = 7;
 const NEXT_CHART_ID: i32 = 8;
@@ -216,20 +217,29 @@ async fn progress_reports_pending_once_then_resumes_when_ready() {
     let base = now_ms();
     let after_register = chat_contents(&harness);
     assert_eq!(
-        count_containing(&after_register, "Chart duration is still loading"),
+        count_containing(
+            &after_register,
+            "[Progress] Chart duration is still loading",
+        ),
         1,
         "registering during Pending must send one pending notice"
     );
 
     harness.tick_progress(base + 1_000).await;
     assert_eq!(
-        count_containing(&chat_contents(&harness), "Chart duration is still loading"),
+        count_containing(
+            &chat_contents(&harness),
+            "[Progress] Chart duration is still loading",
+        ),
         1,
         "a tick 1s after registration must not duplicate the pending notice"
     );
     harness.tick_progress(base + 31_000).await;
     assert_eq!(
-        count_containing(&chat_contents(&harness), "Chart duration is still loading"),
+        count_containing(
+            &chat_contents(&harness),
+            "[Progress] Chart duration is still loading",
+        ),
         1,
         "pending must be reported at most once"
     );
@@ -237,14 +247,14 @@ async fn progress_reports_pending_once_then_resumes_when_ready() {
     // A plausible probe result switches to Ready and immediately pushes progress.
     set_duration(&mut harness, Some(120.0), Some(CHART_ID)).await;
     assert_eq!(
-        count_containing(&chat_contents(&harness), "Progress:"),
+        count_containing(&chat_contents(&harness), "[Progress] ["),
         1,
         "Ready must push progress to the waiting subscriber immediately"
     );
 
     harness.tick_progress(base + 62_000).await;
     assert_eq!(
-        count_containing(&chat_contents(&harness), "Progress:"),
+        count_containing(&chat_contents(&harness), "[Progress] ["),
         2,
         "subsequent 30s ticks resume normal progress updates"
     );
@@ -258,20 +268,34 @@ async fn progress_reports_unavailable_once_then_resumes_when_ready() {
         .await;
     let base = now_ms();
     assert_eq!(
-        count_containing(&chat_contents(&harness), "Chart duration is still loading"),
+        count_containing(
+            &chat_contents(&harness),
+            "[Progress] Chart duration is still loading",
+        ),
         1
     );
 
     // Probe failure transitions Pending -> Unavailable: notify once.
     set_duration(&mut harness, None, Some(CHART_ID)).await;
     assert_eq!(
-        count_containing(&chat_contents(&harness), "Chart duration unavailable"),
+        count_containing(
+            &chat_contents(&harness),
+            "[Progress] Chart duration unavailable",
+        ),
         1,
         "a failed probe must notify the waiting subscriber once"
     );
+    assert_eq!(
+        count_containing(&chat_contents(&harness), "you can still play"),
+        1,
+        "unavailable wording must say the game is still playable"
+    );
     harness.tick_progress(base + 31_000).await;
     assert_eq!(
-        count_containing(&chat_contents(&harness), "Chart duration unavailable"),
+        count_containing(
+            &chat_contents(&harness),
+            "[Progress] Chart duration unavailable",
+        ),
         1,
         "unavailable must not repeat on every 30s tick"
     );
@@ -279,12 +303,15 @@ async fn progress_reports_unavailable_once_then_resumes_when_ready() {
     // Recovery to Ready: progress resumes immediately and on later ticks.
     set_duration(&mut harness, Some(200.0), Some(CHART_ID)).await;
     assert_eq!(
-        count_containing(&chat_contents(&harness), "Progress:"),
+        count_containing(&chat_contents(&harness), "[Progress] ["),
         1,
         "a later Ready state must resume progress updates"
     );
     harness.tick_progress(base + 62_000).await;
-    assert_eq!(count_containing(&chat_contents(&harness), "Progress:"), 2);
+    assert_eq!(
+        count_containing(&chat_contents(&harness), "[Progress] ["),
+        2
+    );
 }
 
 #[tokio::test]
@@ -337,4 +364,26 @@ async fn round_end_clears_duration_and_progress_notice_state() {
     );
     assert!(harness.actor.state.progress_subscribers.is_empty());
     assert!(harness.actor.state.progress_notice_state.is_empty());
+}
+
+#[tokio::test]
+async fn runtime_duration_is_not_persisted_in_room_snapshot() {
+    let mut harness = playing_room("t-snap-duration").await;
+    set_duration(&mut harness, Some(200.0), Some(CHART_ID)).await;
+    let snapshot = RoomSnapshot::from_actor_state(&harness.actor);
+    assert_eq!(snapshot.chart_duration_state.as_str(), "ready");
+    assert_eq!(snapshot.chart_duration_secs, Some(200.0));
+
+    let encoded = serde_json::to_string(&snapshot).expect("snapshot serializes");
+    assert!(
+        !encoded.contains("chart_duration"),
+        "runtime chart duration must never enter the persisted snapshot payload: {encoded}"
+    );
+    let round_trip: RoomSnapshot = serde_json::from_str(&encoded).expect("snapshot round-trips");
+    assert_eq!(
+        round_trip.chart_duration_state,
+        ChartDurationState::Pending,
+        "persisted/restored snapshots start without runtime duration"
+    );
+    assert_eq!(round_trip.chart_duration_secs, None);
 }
