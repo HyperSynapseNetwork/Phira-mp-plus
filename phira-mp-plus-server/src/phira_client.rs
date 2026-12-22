@@ -48,6 +48,14 @@ struct ZipEntry {
     local_offset: u32,
 }
 
+/// Whether a zip entry name has one of the supported chart-audio extensions
+/// (case-insensitive, matching `CHART_AUDIO_EXTS`; `.aac` is intentionally not
+/// selected).
+fn is_chart_audio_entry_name(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    CHART_AUDIO_EXTS.iter().any(|ext| lower.ends_with(ext))
+}
+
 /// Preview/demo entries are not the playable chart audio when a full entry
 /// exists; names are matched case-insensitively.
 fn is_preview_audio_name(name: &str) -> bool {
@@ -1475,10 +1483,7 @@ impl PhiraRetryClient {
             pos = name_end
                 .checked_add(entry.extra_len as usize)?
                 .checked_add(u16::from_le_bytes([header[32], header[33]]) as usize)?;
-            if !CHART_AUDIO_EXTS
-                .iter()
-                .any(|e| filename.to_ascii_lowercase().ends_with(e))
-            {
+            if !is_chart_audio_entry_name(&filename) {
                 continue;
             }
             candidates.push((entry, filename.into_owned()));
@@ -2200,14 +2205,16 @@ mod tests {
             probe.scan_secs, None,
             "AAC/ADTS must not be scanned as MP3 frames: {probe:?}"
         );
-        // Entries: `.aac` is excluded; M4A stays lofty-only.
+        // Entries: `.aac` is excluded by the selection predicate; M4A stays
+        // lofty-only. (`select_audio_entry` only ranks already-filtered audio
+        // candidates; an `.aac`-only chart yields no candidates and therefore
+        // falls back to Unavailable/10000s.)
         assert!(!CHART_AUDIO_EXTS.contains(&".aac"));
         assert!(CHART_AUDIO_EXTS.contains(&".m4a"));
-        let entries = vec![(zip_entry(5_000, 0), "chart.aac".to_string())];
-        assert!(
-            select_audio_entry(&entries).is_none(),
-            ".aac-only chart must fall back to Unavailable/10000s"
-        );
+        assert!(!is_chart_audio_entry_name("chart.aac"));
+        assert!(!is_chart_audio_entry_name("CHART.AAC"));
+        assert!(is_chart_audio_entry_name("chart.mp3"));
+        assert!(is_chart_audio_entry_name("audio/chart.M4A"));
     }
 
     fn zip_entry(uncompressed_size: u32, local_offset: u32) -> ZipEntry {
