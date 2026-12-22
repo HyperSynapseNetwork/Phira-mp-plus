@@ -1021,7 +1021,10 @@ mod tests {
             let (tx, rx) = mpsc::channel(8);
             drop(rx);
             *self.sender.lock().expect("local supervisor sender lock") = Some(tx);
-            *self.receiver.lock().expect("local supervisor receiver lock") = None;
+            *self
+                .receiver
+                .lock()
+                .expect("local supervisor receiver lock") = None;
         }
 
         /// Fill a capacity-1 channel so registration takes the backpressure path.
@@ -1034,7 +1037,10 @@ mod tests {
             })
             .expect("prefill local supervisor channel");
             *self.sender.lock().expect("local supervisor sender lock") = Some(tx);
-            *self.receiver.lock().expect("local supervisor receiver lock") = Some(rx);
+            *self
+                .receiver
+                .lock()
+                .expect("local supervisor receiver lock") = Some(rx);
         }
 
         fn get_sender(&self) -> Option<mpsc::Sender<SupervisorCmd>> {
@@ -1047,7 +1053,10 @@ mod tests {
         fn reinit(&self) {
             let (tx, rx) = mpsc::channel(8);
             *self.sender.lock().expect("local supervisor sender lock") = Some(tx);
-            *self.receiver.lock().expect("local supervisor receiver lock") = Some(rx);
+            *self
+                .receiver
+                .lock()
+                .expect("local supervisor receiver lock") = Some(rx);
         }
 
         fn drop_receiver(&self) {
@@ -1065,7 +1074,10 @@ mod tests {
         }
 
         fn try_recv(&self) -> Option<SupervisorCmd> {
-            let mut guard = self.receiver.lock().expect("local supervisor receiver lock");
+            let mut guard = self
+                .receiver
+                .lock()
+                .expect("local supervisor receiver lock");
             guard.as_mut().and_then(|rx| rx.try_recv().ok())
         }
     }
