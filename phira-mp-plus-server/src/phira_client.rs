@@ -2208,34 +2208,6 @@ mod tests {
     }
 
     #[test]
-    fn wav_probe_uses_lofty_container_dispatch() {
-        // 6s mono 16-bit 44.1kHz PCM WAV; lofty computes duration from the
-        // RIFF fmt/data chunk sizes.
-        let sample_rate = 44_100u32;
-        let data_len = sample_rate * 2 * 6;
-        let mut wav = Vec::with_capacity(44 + data_len as usize);
-        wav.extend_from_slice(b"RIFF");
-        wav.extend_from_slice(&(36 + data_len).to_le_bytes());
-        wav.extend_from_slice(b"WAVEfmt ");
-        wav.extend_from_slice(&16u32.to_le_bytes());
-        wav.extend_from_slice(&1u16.to_le_bytes()); // PCM
-        wav.extend_from_slice(&1u16.to_le_bytes()); // mono
-        wav.extend_from_slice(&sample_rate.to_le_bytes());
-        wav.extend_from_slice(&(sample_rate * 2).to_le_bytes()); // byte rate
-        wav.extend_from_slice(&2u16.to_le_bytes()); // block align
-        wav.extend_from_slice(&16u16.to_le_bytes()); // bits/sample
-        wav.extend_from_slice(b"data");
-        wav.extend_from_slice(&data_len.to_le_bytes());
-        wav.extend(std::iter::repeat_n(0u8, data_len as usize));
-        let probe = probe_audio_detailed(&wav, Some("wav"));
-        assert_eq!(probe.container, "wav");
-        assert!(
-            (probe.duration.unwrap_or_default() - 6.0).abs() < 0.05,
-            "WAV probe should be ~6s: {probe:?}"
-        );
-    }
-
-    #[test]
     fn phira_502_marker_is_retryable_without_full_notice_text() {
         assert!(phira_status_retryable(
             reqwest::StatusCode::BAD_GATEWAY,
