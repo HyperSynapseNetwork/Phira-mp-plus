@@ -69,6 +69,39 @@ fn init_config_stdout_is_a_valid_template() {
         !template.contains("cli_enabled: true\n"),
         "deprecated cli_enabled must not be active in a fresh template"
     );
+    assert!(
+        template.contains("#   humanize: true"),
+        "template must document the default-on humanize switch"
+    );
+    assert!(
+        template.contains("#   random_messages:"),
+        "template must document random_messages"
+    );
+}
+
+#[test]
+fn check_config_reports_welcome_humanize_override() {
+    let dir = temp_dir("humanize");
+    write_config(
+        &dir,
+        "server_config.yml",
+        "port: 12346\nhttp_port: 12347\ndatabase_url: \"postgres://user:pass@db.example:5432/pmp\"\nwelcome:\n  humanize: false\n",
+    );
+    let output = run_pmpd(&dir, &["--check-config", "--config", "server_config.yml"]);
+    let stdout = text(&output.stdout);
+    assert!(
+        output.status.success(),
+        "config should validate, stdout: {stdout}\nstderr: {}",
+        text(&output.stderr)
+    );
+    assert!(
+        stdout.contains("welcome.humanize = false  [yaml]"),
+        "humanize override must appear in the effective summary: {stdout}"
+    );
+    assert!(
+        !stdout.contains("supersecret"),
+        "database password must stay redacted: {stdout}"
+    );
 }
 
 #[test]
@@ -148,6 +181,44 @@ fn external_template_passes_check_config_and_redacts_secrets() {
     assert!(
         !dir.join("log").exists() && !dir.join("data").exists(),
         "--check-config must not create runtime directories"
+    );
+}
+
+#[test]
+fn repository_sample_config_passes_check_config_with_placeholder_warning() {
+    // The repo-root sample must be offline-checkable as shipped: it carries a
+    // placeholder database_url that --check-config reports as a warning (not a
+    // validation error), with credentials redacted.
+    let sample = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .expect("workspace root")
+        .join("server_config.yml");
+    let dir = temp_dir("repo-sample");
+    let output = run_pmpd(
+        &dir,
+        &[
+            "--check-config",
+            "--config",
+            sample.to_str().expect("utf-8 path"),
+        ],
+    );
+    let stdout = text(&output.stdout);
+    let stderr = text(&output.stderr);
+    assert!(
+        output.status.success(),
+        "repository server_config.yml must pass --check-config; stdout: {stdout}\nstderr: {stderr}"
+    );
+    assert!(
+        stdout.contains("placeholder"),
+        "sample placeholder database_url must produce a warning: {stdout}"
+    );
+    assert!(
+        stdout.contains("database_url = postgres://***@"),
+        "sample database_url must be reported redacted: {stdout}"
+    );
+    assert!(
+        !stdout.contains("CHANGE_ME"),
+        "placeholder password must not leak into --check-config output: {stdout}"
     );
 }
 
