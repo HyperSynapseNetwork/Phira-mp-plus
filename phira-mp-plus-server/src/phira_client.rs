@@ -337,12 +337,14 @@ fn ogg_scan(data: &[u8]) -> Option<OggScanInfo> {
         let body = &data[seg_end..body_end];
 
         let is_bos = header_type & 0x02 != 0;
-        if !streams.contains_key(&serial) {
-            order.push(serial);
-            streams.insert(serial, OggStreamScan::default());
-        } else if is_bos {
+        if is_bos {
             // A new BOS page on an existing serial starts a new chain generation.
-            streams.insert(serial, OggStreamScan::default());
+            if streams.insert(serial, OggStreamScan::default()).is_none() {
+                order.push(serial);
+            }
+        } else if let std::collections::hash_map::Entry::Vacant(slot) = streams.entry(serial) {
+            order.push(serial);
+            slot.insert(OggStreamScan::default());
         }
         let entry = streams.get_mut(&serial)?;
 
