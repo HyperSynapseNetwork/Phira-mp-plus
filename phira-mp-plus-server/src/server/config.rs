@@ -310,7 +310,7 @@ pub struct WelcomeConfig {
     pub show_time: bool,
     /// 时间格式（strftime）。
     pub time_format: String,
-    /// 人文化开关（默认开）：未配置 `messages` 时，内置默认欢迎语自动前置
+    /// 人文化开关（默认开）：该用户语言未配置 `messages`（回落内置默认欢迎语）时，内置默认欢迎语自动前置
     /// `[greeting]`（按本地时段）并在末尾追加 `[random]`（每次连接随机一条）；
     /// 自定义 `messages` 不受自动装饰影响，但可在模板里显式使用 `[greeting]`
     /// 与 `[random]`。`false` 完全恢复旧输出：不自动加句，`[greeting]`/

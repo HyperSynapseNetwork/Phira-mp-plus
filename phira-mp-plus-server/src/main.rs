@@ -1605,8 +1605,8 @@ chat_enabled: true
 # 欢迎语（单文件配置；缺省使用内置三语）。messages 为 lang → 模板列表；
 # 占位符见 `welcome-config` 命令（[user_name]、[server_name]、[player-count]、
 # [active_rooms]、[time]、[greeting]、[random] 等）。
-# 人文化（humanize，默认 true）：未配置 messages 时内置默认欢迎语自动加
-# [greeting]（按本地时段）与末尾 [random]（随机一句）；自定义 messages 不自动加句，
+# 人文化（humanize，默认 true）：该语言未配置 messages（回落内置）时内置默认欢迎语自动加
+# [greeting]（按本地时段）与末尾 [random]（随机一句）；该语言自定义 messages 不自动加句，
 # 但可显式使用 [greeting]/[random]；humanize=false 恢复旧输出。
 # welcome:
 #   messages:

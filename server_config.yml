@@ -273,7 +273,7 @@ table_retention:
 
 # 欢迎语（单文件配置）。缺省 = 内置国际化默认（随版本更新，按用户语言渲染）。
 # messages 为 lang → 模板列表；可用占位符如 [user_name]、[player-count]、[active_rooms]。
-# 人文化（humanize，默认 true）：未配置 messages 时，内置默认欢迎语自动加
+# 人文化（humanize，默认 true）：该用户语言未配置 messages（回落内置）时，内置默认欢迎语自动加
 # [greeting]（按本地时段）与末尾 [random]（随机一句）；自定义 messages 不自动加句，
 # 但可显式使用 [greeting]/[random]；humanize=false 恢复旧输出（按字面保留新占位符）。
 # random_messages 可自定义 [random] 候选；缺省使用内置三语（zh-CN/en-US/zh-TW）。
