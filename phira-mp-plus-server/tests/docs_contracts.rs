@@ -637,6 +637,23 @@ fn embedded_postgres_is_documented_and_in_config_schema() {
 }
 
 #[test]
+fn config_schema_describes_welcome_humanize_switches() {
+    let schema =
+        std::fs::read_to_string(workspace_root().join("docs/operations/config-schema.json"))
+            .expect("config-schema.json readable");
+    for key in ["humanize", "random_messages"] {
+        assert!(
+            schema.contains(&format!("\"{key}\"")),
+            "config-schema.json must describe welcome.{key}"
+        );
+    }
+    assert!(
+        schema.contains("\"humanize\": { \"type\": \"boolean\", \"default\": true"),
+        "welcome.humanize must default to true in config-schema.json"
+    );
+}
+
+#[test]
 fn config_schema_drops_invented_fields() {
     let schema =
         std::fs::read_to_string(workspace_root().join("docs/operations/config-schema.json"))
