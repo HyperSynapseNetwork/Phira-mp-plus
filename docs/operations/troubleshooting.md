@@ -42,7 +42,7 @@ journalctl -u pmpd -n 100 --no-pager
 ```
 
 - 首次启动且 `--config` 指向的文件不存在：进程会生成**默认内嵌 PostgreSQL 模板**并打印下一步，然后以非零退出；确保以非 root 运行且已安装 PostgreSQL 服务端二进制（`initdb`/`pg_ctl`/`createdb`），`--check-config` 通过后直接启动；如需外部 PostgreSQL，用 `pmpd --init-config <path> --external --force` 重新生成模板并替换 `database_url` 占位符。
-- `--check-config` 输出首行 `database_mode` 说明生效模式（`embedded`/`external`/`none`）；警告优先核对：`max_rooms` 未设上限、`admin_phira_ids` 为空、外部模式下 `database_url` 仍为占位值、`profile=development` 且 `http_bind_address=0.0.0.0`、`auto_update.enabled` 在容器/systemd/只读目录被拒、`table_retention` 引用未知表/列，以及未知 YAML 键（被忽略，常见于拼写错误）。完整字段与范围见[配置参考](../reference/config.md)。
+- `--check-config` 的生效摘要 `necessary` 段首行给出 `database_mode` 说明生效模式（`embedded`/`external`/`none`；`none` 表示 `embedded_postgres.enabled: false` 且无外部 URL，随后校验失败并以退出码 1 结束）；警告优先核对：`max_rooms` 未设上限、`admin_phira_ids` 为空、外部模式下 `database_url` 仍为占位值、`profile=development` 且 `http_bind_address=0.0.0.0`、`auto_update.enabled` 在容器/systemd/只读目录被拒、`table_retention` 引用未知表/列，以及未知 YAML 键（被忽略，常见于拼写错误）。完整字段与范围见[配置参考](../reference/config.md)。
 
 #### 玩家无法连接
 

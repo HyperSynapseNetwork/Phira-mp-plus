@@ -69,19 +69,19 @@ sudo sh install.sh
 
 - **默认数据库**：`pmpd` 本身默认使用内嵌 PostgreSQL（未配置外部 `database_url`/`PM_DATABASE_URL` 时自动管理本机集群）；手动部署或 `pmpd --init-config` 生成的默认模板即内嵌 PG（需非 root + 系统 PostgreSQL 服务端二进制）。外部 PostgreSQL 为可选/大服方案：设置 `database_url`/`PM_DATABASE_URL` 即优先使用，或 `pmpd --init-config --external` 生成外部模板。
 - **一键安装脚本**：当前版本默认仍自动准备本机**外部** PostgreSQL（上述建角色/建库）；安装器切换为默认内嵌（仅安装服务端二进制、写入内嵌配置，不创建系统库/角色）将在后续版本提供，现有 `--db-url` 与升级路径保持兼容。Linux 安装器与内嵌模式的手动步骤见[部署文档](docs/deployment.md)。
-- 外部数据库：传 `--db-url` / `--db-url-file`；跳过自动依赖：`--no-deps`；用户级安装（无需 root、不创建 systemd、当前需自备外部 PostgreSQL）：`sh install.sh --user --db-url 'postgres://user:password@host:5432/phira_mp_plus'`。
+- 外部数据库：传 `--db-url` / `--db-url-file`；跳过自动依赖：`--no-deps`（仍须显式传 `--db-url`/`--db-url-file`）；用户级安装（无需 root、不创建 systemd、当前需自备外部 PostgreSQL）：`sh install.sh --user --db-url 'postgres://user:password@host:5432/phira_mp_plus'`。
 - 升级、回滚、卸载、`doctor`、离线校验与完整选项见[部署文档](docs/deployment.md)；Windows 使用 `install.ps1`，见[部署文档](docs/deployment.md)的 Windows 安装与服务一节。
 
 ## 其他部署方式
 
-优先使用上面的一键安装（或按下方内嵌模式手动部署）。二进制、Docker Compose、源码编译与手动配置见[部署文档](docs/deployment.md)。
+优先使用上面的一键安装（或按下方内嵌模式手动部署）。二进制、Docker Compose（经 `PM_DATABASE_URL` 走外部 PostgreSQL，见部署文档）、源码编译与手动配置见[部署文档](docs/deployment.md)。
 
-手动内嵌模式（默认推荐，需非 root 与系统 PostgreSQL 服务端二进制）：
+手动内嵌模式（默认推荐，需非 root 与系统 PostgreSQL 服务端二进制；以下假设已获取发布二进制 `pmpd-linux-musl`）：
 
 ```sh
-pmpd --init-config server_config.yml     # 默认生成内嵌 PostgreSQL 模板
-pmpd --check-config --config server_config.yml
-./pmpd --config server_config.yml
+./pmpd-linux-musl --init-config server_config.yml     # 默认生成内嵌 PostgreSQL 模板
+./pmpd-linux-musl --check-config --config server_config.yml
+./pmpd-linux-musl --config server_config.yml
 ```
 
 外部 PostgreSQL（可选/大服方案）：设置 `database_url`（或 `PM_DATABASE_URL`）即可；也可用 `pmpd --init-config server_config.yml --external` 生成带占位连接串的外部模板。

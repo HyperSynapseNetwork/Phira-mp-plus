@@ -20,7 +20,7 @@ sudo sh install.sh
 >
 > 一键安装脚本当前默认行为保持不变：未指定 `--db-url`/`--db-url-file` 时仍自动准备本机**外部** PostgreSQL（安装 PostgreSQL 服务端包、启动数据库、创建角色 `pmp` 与数据库 `phira_mp_plus`，随机密码写入 `/etc/pmpd/database_url`）。安装器改为默认内嵌模式（仅安装 PostgreSQL 服务端二进制、写入内嵌配置，不创建系统角色/数据库）将在后续版本提供；在此之前，升级/已有安装继续使用现有外部 PostgreSQL 路径，不会破坏 `--db-url` 与既有配置。
 
-安装器自动准备的数据库细节：识别 `apt-get`/`dnf`/`yum`/`apk`，安装缺失的 `curl`、`ca-certificates` 与 PostgreSQL，启动数据库，创建角色 `pmp` 和数据库 `phira_mp_plus`，并把随机密码写入 `/etc/pmpd/database_url`（`0600`）。使用外部数据库传 `--db-url`/`--db-url-file`；完全跳过自动依赖传 `--no-deps`（此时必须自备数据库，或手动配置内嵌 PG）。`--dry-run` 只打印将执行的包与建库动作，不改系统。
+安装器自动准备的数据库细节：识别 `apt-get`/`dnf`/`yum`/`apk`，安装缺失的 `curl`、`ca-certificates` 与 PostgreSQL，启动数据库，创建角色 `pmp` 和数据库 `phira_mp_plus`，并把随机密码写入 `/etc/pmpd/database_url`（`0600`）。使用外部数据库传 `--db-url`/`--db-url-file`；完全跳过自动依赖传 `--no-deps`（仍须显式传 `--db-url`/`--db-url-file`；安装器当前只生成外部 PostgreSQL 配置，内嵌模式请跳过安装器，按「一、环境配置」手动运行 `pmpd` 的配置模板生成命令）。`--dry-run` 只打印将执行的包与建库动作，不改系统。
 
 用户级安装（无需 root，不创建 systemd，也不会安装依赖或 PostgreSQL）：
 
@@ -124,6 +124,10 @@ pmpd --init-config server_config.yml --external --force
 > 外部 URL 非空时外部 PostgreSQL 优先于内嵌默认，`embedded_postgres` 配置被忽略且不参与校验；可同时设置 `embedded_postgres.enabled: false` 显式声明外部模式。仓库根 `server_config.yml` 默认是内嵌模式样例，外部占位连接串以注释形式给出（不要直接取消注释后不替换就启动）。
 > 数据库需先创建（`createdb`），PMP 启动后自动 sqlx 迁移建表。
 > 以非 postgres 用户运行时，`localhost` 走密码认证，需先设置 postgres 密码（`ALTER USER`）。
+
+### Docker Compose（外部 PostgreSQL）
+
+`docker-compose.yml` 通过 `PM_DATABASE_URL` 连接 Compose 内的 `postgres` 服务，并只读挂载 `./server_config.yml`。外部 URL 优先于内嵌默认，因此 Compose 部署始终使用外部 PostgreSQL、不会启动内嵌集群，也**无需修改 `docker-compose.yml` 或 `server_config.yml`**；`server_config.yml` 仍可保持默认的内嵌模式样例。若想显式声明外部模式，可在 Compose 环境中改用外部模板（`pmpd --init-config --external`）并保持 `PM_DATABASE_URL`。Docker 镜像不包含 PostgreSQL 服务端二进制，不能使用内嵌模式。
 
 ### 启动
 
