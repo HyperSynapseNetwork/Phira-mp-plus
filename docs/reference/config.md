@@ -28,7 +28,7 @@
 
 不启动服务、不连接数据库、不写文件；按与启动相同的加载/覆盖/校验流程输出**脱敏**生效摘要与警告后退出：
 
-- 生效摘要按 `necessary`（总是显示）/ `main`（非默认或显式配置才显示）/ `side`（仅非默认值）分组；每项标注来源：`[default]`、`[yaml]`、`[env:PM_DATABASE_URL]`/`[env:PM_DATABASE_URL_FILE]`、`[cli:--port]` 等；凭据值脱敏。`necessary` 首行给出 `database_mode = embedded | external | none  [effective]`，直接说明本次生效的是内嵌还是外部 PostgreSQL。
+- 生效摘要按 `necessary`（总是显示）/ `main`（非默认或显式配置才显示）/ `side`（仅非默认值）分组；每项标注来源：`[default]`、`[yaml]`、`[env:PM_DATABASE_URL]`/`[env:PM_DATABASE_URL_FILE]`、`[cli:--port]` 等；凭据值脱敏。`necessary` 首行给出 `database_mode = embedded | external | none  [effective]`，直接说明本次生效的是内嵌还是外部 PostgreSQL（`none` 表示 `embedded_postgres.enabled: false` 且无外部 URL，属于未配置数据库，随后校验失败并以退出码 1 结束）。
 - 支持 `--config <FILE>` 与 `--port`、`--http-port`、`--forwarded-http-port`、`--monitor`、`--plugins-dir`、`--ext-file` 等 CLI 覆盖，以及 `PM_DATABASE_URL`/`PM_DATABASE_URL_FILE`。
 - 退出码：`0` 合法；`1` 非法/文件不存在/读取或解析失败；与 `--init-config` 同时给出为用法错误（退出码 `2`）。
 - 仓库根 `server_config.yml` 与默认 `--init-config` 模板是内嵌模式（无占位符、无占位符警告）；`--init-config --external` 生成的外部模板使用占位连接串，因此 `--check-config` 会通过并给出占位符警告（启动前必须替换）。

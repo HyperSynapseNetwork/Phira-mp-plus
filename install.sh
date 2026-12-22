@@ -204,7 +204,7 @@ usage() {
   --http-bind ADDR        HTTP 绑定地址（默认 127.0.0.1）。
   --db-url URL            PostgreSQL URL（或 PM_DATABASE_URL）。
   --db-url-file PATH      从文件读取 URL（或 PM_DATABASE_URL_FILE）。
-  --no-deps               跳过自动安装运行依赖与 PostgreSQL（需自备数据库）。
+  --no-deps               跳过自动安装运行依赖与 PostgreSQL（仍须传 --db-url/--db-url-file；当前只写外部 PostgreSQL 配置）。
   --admin-ids LIST        管理员 Phira ID，逗号分隔。
   --monitors LIST         观战用户 ID，逗号分隔。
   --server-name NAME      服务器显示名（默认 Phira-mp+）。
@@ -230,7 +230,7 @@ usage() {
 安装缺失的 curl、ca-certificates 与本机 PostgreSQL，启动数据库并创建
 角色 pmp / 数据库 phira_mp_plus；随机密码写入
 $ETC_DIR/database_url（0600，默认 /etc/pmpd/database_url）。
---no-deps 可完全关闭自动依赖；--dry-run 只打印计划。
+--no-deps 跳过自动依赖与自动建库，此时仍须显式传 --db-url/--db-url-file；--dry-run 只打印计划。
 
 说明：pmpd 服务端默认使用内嵌 PostgreSQL（未配置外部 database_url 时自动管理
 本地集群）；本安装器当前在未指定 --db-url/--db-url-file 时仍自动准备上述本机

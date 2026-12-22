@@ -21,7 +21,7 @@ pmpd [OPTIONS]
                               用于 Windows 服务等无 WorkingDirectory 的托管方式）
       --service              Windows only：由 Windows Service Control Manager 启动（服务模式）
       --ignore-legacy-wal    忽略旧版本遗留的未清空 WAL/dead-letter 文件并继续启动（文件不重放、不删除）
-      --check-config         离线校验配置：打印脱敏生效摘要（按 necessary/main/side 分组，首行含 database_mode 生效模式与来源标注）、警告与错误后退出（0=合法，1=非法）
+      --check-config         离线校验配置：打印脱敏生效摘要（按 necessary/main/side 分组，necessary 段首行含 database_mode 生效模式与来源标注）、警告与错误后退出（0=合法，1=非法）
       --init-config [PATH]   输出（省略 PATH）或写入（PATH）可通过 --check-config 的配置模板；默认内嵌 PostgreSQL 模板，--external 生成外部 PostgreSQL 模板
       --embedded             与 --init-config 连用：生成内嵌 PostgreSQL 模板（已是默认；保留兼容旧脚本；PATH 需紧跟 --init-config）
       --external             与 --init-config 连用：生成外部 PostgreSQL 模板（可选/大服方案；含占位 database_url 且显式关闭 embedded_postgres）
@@ -33,7 +33,7 @@ pmpd [OPTIONS]
 配置加载规则：默认读取 `server_config.yml`，也可通过 `--config <FILE>` 指定；只有显式提供的命令行参数才覆盖 YAML。配置文件存在但解析或校验失败时服务端拒绝启动；首次启动且配置文件不存在时会生成默认内嵌 PostgreSQL 模板并打印下一步，然后以非零退出（按提示校验/启动后再运行，不会带着空数据库继续启动）。默认数据库为内嵌 PostgreSQL 子进程：未设置外部 `database_url`/`PM_DATABASE_URL` 时自动使用；显式外部 URL 优先并兼容已有外部部署；`embedded_postgres.enabled: false` 且无外部 URL 时 fail-closed。`RUST_LOG`、`NO_COLOR` 等环境变量只影响日志或终端显示。完整配置说明见 [reference/config.md](reference/config.md)。
 
 - `pmpd` 不启动进程内 TUI/控制台；`--no-cli` 已移除，`cli_enabled` 仅为旧配置兼容字段（保留但不再影响启动行为）。
-- 配置校验与模板生成：`pmpd --check-config` 离线校验（不启动服务、不连数据库、不写文件），按 `necessary`/`main`/`side` 打印脱敏生效摘要与来源（`[default]`/`[yaml]`/`[env:...]`/`[cli:...]`、`database_mode = embedded|external|none`）及警告；退出码 `0`=合法、`1`=非法。`pmpd --init-config [PATH]` 无 `PATH` 打印模板、有 `PATH` 写入并校验（已存在需 `--force`）；默认生成内嵌 PostgreSQL 模板，`--external` 生成外部 PostgreSQL 模板，`--embedded` 保留兼容（内嵌已是默认）。参数顺序：`pmpd --init-config <path> --external`；`pmpd --init-config --external` 会把外部模板打印到 stdout。`--check-config` 与 `--init-config` 互斥，`--embedded` 与 `--external` 互斥（用法错误以退出码 `2` 结束）。详见[配置参考](reference/config.md)的「离线校验与模板生成」。
+- 配置校验与模板生成：`pmpd --check-config` 离线校验（不启动服务、不连数据库、不写文件），按 `necessary`/`main`/`side` 打印脱敏生效摘要与来源（`[default]`/`[yaml]`/`[env:...]`/`[cli:...]`、`database_mode = embedded|external|none`；`none` 表示未配置数据库，随后校验失败退出 `1`）及警告；退出码 `0`=合法、`1`=非法。`pmpd --init-config [PATH]` 无 `PATH` 打印模板、有 `PATH` 写入并校验（已存在需 `--force`）；默认生成内嵌 PostgreSQL 模板，`--external` 生成外部 PostgreSQL 模板，`--embedded` 保留兼容（内嵌已是默认）。参数顺序：`pmpd --init-config <path> --external`；`pmpd --init-config --external` 会把外部模板打印到 stdout。`--check-config` 与 `--init-config` 互斥，`--embedded` 与 `--external` 互斥（用法错误以退出码 `2` 结束）。详见[配置参考](reference/config.md)的「离线校验与模板生成」。
 - `openuds` 默认启用；Unix 上 socket 路径留空按 `$PMP_SOCKET` → `$XDG_RUNTIME_DIR/pmp/pmp.sock` → `/run/pmp/pmp.sock` 解析，目录 `0700`、socket `0600`，只接受同 UID 对端（`SO_PEERCRED`）；Windows 上走命名管道 `\\.\pipe\pmp-<user-sid>-<hash>`（`$PMP_SOCKET` 优先，完整管道名或裸名字均可），ACL 限当前用户/SYSTEM/Administrators 并校验客户端进程 token（同用户或 Administrators）。
 - Windows 服务模式：由 SCM 以 `pmpd --service --config <file> --work-dir <dir>` 启动；服务账户（默认 LocalSystem）的 SID 决定管道名。前台运行不需要 `--service`。
 - 子命令 `benchmark run <fixed|ramp> ...`：在进程内沙箱运行压测并输出报告，不启动服务器（见下文 benchmark 章节）。
