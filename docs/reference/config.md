@@ -8,6 +8,7 @@
 
 - 默认读取项目当前工作目录下的 `server_config.yml`。
 - 可用 `--config <FILE>` 指定其他 YAML 配置文件。
+- 仓库根 `server_config.yml` 是外部 PostgreSQL 模式样例：`database_url` 使用占位连接串（`CHANGE_ME`），`pmpd --check-config --config server_config.yml` 可通过并给出占位符警告；直接启动会在连接数据库时失败，请先替换为真实连接串或设置 `PM_DATABASE_URL`/`PM_DATABASE_URL_FILE`。
 - 配置文件不存在时：首次启动会生成完整模板并打印下一步，然后**以非零退出**（不会带着空 `database_url` 继续启动）；编辑并校验后再启动。生成需要创建父目录并写盘；父目录不可创建、目标不可写、写盘后被截断或生成内容无法通过校验时直接失败并返回非零退出码，错误信息包含具体路径与权限提示；不会静默降级为默认配置。
 - 配置文件存在但 YAML 解析失败或校验不通过时直接拒绝启动。
 - YAML 可以只写需要覆盖的字段，其余字段使用结构体默认值；未知字段会被忽略。
@@ -28,6 +29,7 @@
 - 生效摘要按 `necessary`（总是显示）/ `main`（非默认或显式配置才显示）/ `side`（仅非默认值）分组；每项标注来源：`[default]`、`[yaml]`、`[env:PM_DATABASE_URL]`/`[env:PM_DATABASE_URL_FILE]`、`[cli:--port]` 等；凭据值脱敏。
 - 支持 `--config <FILE>` 与 `--port`、`--http-port`、`--forwarded-http-port`、`--monitor`、`--plugins-dir`、`--ext-file` 等 CLI 覆盖，以及 `PM_DATABASE_URL`/`PM_DATABASE_URL_FILE`。
 - 退出码：`0` 合法；`1` 非法/文件不存在/读取或解析失败；与 `--init-config` 同时给出为用法错误（退出码 `2`）。
+- 仓库根 `server_config.yml` 与 `--init-config` 生成的外部模板均使用占位连接串，因此 `--check-config` 会通过并给出占位符警告（启动前必须替换）。
 - 警告不阻塞启动，但 `--check-config` 会列出（正常启动时以 `configuration warning` 写入日志）：
   - 未知 YAML 键（被忽略，提示拼写/移除）；
   - `profile=development` 且 `http_bind_address=0.0.0.0`；
@@ -49,7 +51,7 @@
 
 ## 最小可用配置
 
-数据库二选一（外部 PostgreSQL 或内嵌 PostgreSQL）；其余字段可省略并使用默认值。推荐直接生成模板：`pmpd --init-config server_config.yml`（外部）或 `pmpd --init-config server_config.yml --embedded`（内嵌），再替换占位连接串；启动前用 `pmpd --check-config --config server_config.yml` 预检。以下为等价的最小示例；若配置有误，`--check-config` 与启动校验会指出字段与范围，修正后重启即可。
+数据库二选一（外部 PostgreSQL 或内嵌 PostgreSQL）；其余字段可省略并使用默认值。推荐直接生成模板：`pmpd --init-config server_config.yml`（外部）或 `pmpd --init-config server_config.yml --embedded`（内嵌），再替换占位连接串；启动前用 `pmpd --check-config --config server_config.yml` 预检。仓库根 `server_config.yml` 即外部模式样例（占位 URL，`--check-config` 可通过但会提示占位符，启动前必须替换）；以下为等价的最小示例；若配置有误，`--check-config` 与启动校验会指出字段与范围，修正后重启即可。
 
 ```yaml
 # 1) 数据库：二选一（外部模式必填）
