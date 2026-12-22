@@ -103,6 +103,7 @@ pmp [OPTIONS] [COMMAND]
 - `<必填参数>` — 尖括号表示必须提供
 - `[可选参数]` — 方括号表示可选
 - `[默认值]` — 方括号内等号表示默认值
+- **插件扩展命令**：启动时由内置功能/插件注册的命令（如 `welcome-config`）不在 `specs/` 命令注册表中：`help` 输出末尾的“插件扩展命令”段会列出它们，直接执行命令名即可（`pmp exec welcome-config` 或在控制台输入 `welcome-config`）；它们不参与 `help <命令>` 的注册表查询，也不在 `commands` RPC/命令面板中。`welcome-config` 输出内置默认欢迎语（zh-CN 示例）与完整占位符清单；占位符语义见[配置参考](reference/config.md)的「欢迎语」。
 
 ---
 
@@ -110,7 +111,7 @@ pmp [OPTIONS] [COMMAND]
 
 ### `help [command|all|advanced|dev]`
 
-查看命令帮助。`help` 无参数时显示全部命令清单。
+查看命令帮助。`help` 无参数时显示全部命令清单（含启动时注册的“插件扩展命令”段，如 `welcome-config`）；`help <命令>` 仅查询 `specs/` 注册表命令。
 
 | 参数 | 类型 | 说明 |
 |------|------|------|
