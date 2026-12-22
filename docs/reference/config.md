@@ -228,15 +228,32 @@ PMP 以未修改的官方 Phira 客户端为兼容目标；`compatibility.*` 控
 
 ## 欢迎语（`welcome`）
 
-欢迎语在 `server_config.yml` 的 `welcome` 段配置（单文件，按用户语言渲染）；缺省使用内置国际化默认（随版本更新）。`welcome` 下字段均可省略：例如只配置 `messages` 时，`show_time`/`time_format` 回落到默认值（`true` / `%Y-%m-%d %H:%M`）。
+欢迎语在 `server_config.yml` 的 `welcome` 段配置（单文件，按用户语言渲染）。优先级：`welcome.messages[lang]` > 内置国际化 `welcome-message`（三语默认模板，随版本更新，并使用 `[server_name]`）> 内置默认文本；`messages` 中该语言的列表为空或未配置时回落内置国际化。`welcome` 下字段均可省略：例如只配置 `messages` 时，`show_time`/`time_format` 回落到默认值（`true` / `%Y-%m-%d %H:%M`）。
 
 | 配置项 | 默认值 | 说明 |
 |---|---:|---|
-| `welcome.messages` | 内置国际化默认 | `语言 → 模板列表`；可用占位符如 `[user_name]`、`[player-count]`、`[active_rooms]`。 |
-| `welcome.show_time` | `true` | 是否在欢迎语中显示时间。 |
-| `welcome.time_format` | `%Y-%m-%d %H:%M` | 时间格式串。 |
+| `welcome.messages` | 内置国际化默认 | `语言 → 模板列表`；占位符见下表；自定义模板按用户语言匹配，未命中回落内置国际化。 |
+| `welcome.show_time` | `true` | 是否启用 `[time]` 占位符；为 `false` 时不解析 `[time]`（原样保留为文本）。内置默认模板不依赖 `[time]`。 |
+| `welcome.time_format` | `%Y-%m-%d %H:%M` | `[time]` 的 strftime 格式；按**本地时间**渲染；无效格式串回退默认格式（不会 panic）。 |
 
-修改欢迎语后重启服务生效（热更新字段以「运行时重载」一节为准）。
+### 占位符
+
+| 占位符 | 渲染 |
+|---|---|
+| `[user_name]` | 当前连接用户的用户名。 |
+| `[user_id]` | 当前用户的 Phira ID。 |
+| `[server_name]` | 配置的 `server_name`（trim 后非空）；未配置或为空白时回退 `Phira-mp+`。 |
+| `[player-count]` / `[players]` | 当前在线人数（两者同义）。 |
+| `[playtime]` | 当前用户的累计游玩时长（小时，1 位小数；来自 playtime 缓存，缺省 0）。 |
+| `[playtime <id>]` | 指定 Phira ID 的累计游玩时长（小时，1 位小数，如 `[playtime 12345]`；仅整数 ID 解析，否则按普通文本保留）。 |
+| `[top_playtime]` | 游玩时长排行 **Top 10**（按总时长降序；用户名取自在线用户/玩家追踪缓存，缺名后台预取）。 |
+| `[active_rooms]` | 活跃房间列表（**最多 10 个**、跳过隐藏房间；含房主/人数/上限及锁定/循环标记；无房间时输出本地化“暂无房间”）。 |
+| `[time]` | 当前**本地时间**，按 `welcome.time_format` 格式化；仅当 `welcome.show_time=true` 时解析；无效格式回退默认 `%Y-%m-%d %H:%M`（不输出 Unix 时间戳）。 |
+
+- 未知的 `[xxx]` 按普通文本保留，不会报错。
+- 在控制台执行 `welcome-config` 可查看内置默认欢迎语（zh-CN 示例）与完整占位符说明（该命令由内置功能在启动时注册，见[CLI 手册](../cli.md)的“命令约定”）。
+- 修改欢迎语后重启服务生效（`welcome` 不在 `config reload` 即时生效字段内；见[部署与运维](../deployment.md)的「运行时重载」）。
+
 
 
 ## WASM 运行时限制
