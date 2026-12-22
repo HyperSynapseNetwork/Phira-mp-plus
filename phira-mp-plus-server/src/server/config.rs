@@ -1384,10 +1384,9 @@ mod tests {
         assert!(defaults.welcome.humanize, "humanize defaults to on");
         assert!(defaults.welcome.random_messages.is_empty());
 
-        let partial: PlusConfig = serde_yaml::from_str(
-            "welcome:\n  messages:\n    zh-CN: [\"hi\"]\n",
-        )
-        .expect("partial welcome section");
+        let partial: PlusConfig =
+            serde_yaml::from_str("welcome:\n  messages:\n    zh-CN: [\"hi\"]\n")
+                .expect("partial welcome section");
         assert!(partial.welcome.humanize);
         assert!(partial.welcome.show_time);
         assert_eq!(partial.welcome.messages["zh-CN"], vec!["hi"]);

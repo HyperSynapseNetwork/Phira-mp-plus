@@ -358,10 +358,8 @@ fn welcome_random_seed(user_id: i32) -> u64 {
 fn welcome_random(lang: &Language, state: &PlusServerState, seed: u64) -> String {
     let lang_tag = lang.0.to_string();
     let configured = state.config.welcome.random_messages.get(&lang_tag);
-    let candidates = random_candidates(
-        configured.map(Vec::as_slice),
-        builtin_random_messages(lang),
-    );
+    let candidates =
+        random_candidates(configured.map(Vec::as_slice), builtin_random_messages(lang));
     select_random_candidate(&candidates, seed)
         .unwrap_or("今天也要开心地打歌哦～")
         .to_string()
@@ -641,10 +639,7 @@ fn welcome_help_lines() -> Vec<String> {
     out.push("  ■ 占位符:".to_string());
     out.push("  │ [user_name]    用户名".to_string());
     out.push("  │ [user_id]      Phira ID".to_string());
-    out.push(
-        "  │ [server_name]  服务器名称（server_name，未设置时回退 Phira-mp+）"
-            .to_string(),
-    );
+    out.push("  │ [server_name]  服务器名称（server_name，未设置时回退 Phira-mp+）".to_string());
     out.push("  │ [player-count] 当前在线数（[players] 同义）".to_string());
     out.push("  │ [playtime]     该用户游玩时间".to_string());
     out.push("  │ [playtime <id>]指定用户游玩时间".to_string());
@@ -669,8 +664,7 @@ fn welcome_help_lines() -> Vec<String> {
             .to_string(),
     );
     out.push(
-        "  │ humanize: false 恢复旧输出（不自动加句；[greeting]/[random] 按字面保留）"
-            .to_string(),
+        "  │ humanize: false 恢复旧输出（不自动加句；[greeting]/[random] 按字面保留）".to_string(),
     );
     out.push(
         "  │ random_messages: { zh-CN: [\"...\"], en-US: [\"...\"] } 可自定义随机句；缺省回落内置三语"
@@ -860,14 +854,8 @@ mod tests {
         assert_eq!(greeting_key_for_hour(10), "welcome-greeting-morning");
         assert_eq!(greeting_key_for_hour(11), "welcome-greeting-noon");
         assert_eq!(greeting_key_for_hour(12), "welcome-greeting-noon");
-        assert_eq!(
-            greeting_key_for_hour(13),
-            "welcome-greeting-afternoon"
-        );
-        assert_eq!(
-            greeting_key_for_hour(17),
-            "welcome-greeting-afternoon"
-        );
+        assert_eq!(greeting_key_for_hour(13), "welcome-greeting-afternoon");
+        assert_eq!(greeting_key_for_hour(17), "welcome-greeting-afternoon");
         assert_eq!(greeting_key_for_hour(18), "welcome-greeting-evening");
         assert_eq!(greeting_key_for_hour(22), "welcome-greeting-evening");
         assert_eq!(greeting_key_for_hour(23), "welcome-greeting-night");
@@ -887,10 +875,7 @@ mod tests {
             ]
         );
         // humanize=false: byte-for-byte old output.
-        assert_eq!(
-            plan_welcome_messages(builtin.clone(), None, false),
-            builtin
-        );
+        assert_eq!(plan_welcome_messages(builtin.clone(), None, false), builtin);
         // Custom messages are used as-is even with humanize=true.
         let custom = vec!["custom".to_string()];
         let custom_slice: &[String] = &custom;
@@ -913,14 +898,12 @@ mod tests {
     #[test]
     fn greeting_and_random_placeholders_respect_humanize() {
         let on = compile_template("[greeting] [random]", true, true);
-        assert!(
-            on.iter()
-                .any(|segment| matches!(segment, WelcomeSegment::Greeting))
-        );
-        assert!(
-            on.iter()
-                .any(|segment| matches!(segment, WelcomeSegment::Random))
-        );
+        assert!(on
+            .iter()
+            .any(|segment| matches!(segment, WelcomeSegment::Greeting)));
+        assert!(on
+            .iter()
+            .any(|segment| matches!(segment, WelcomeSegment::Random)));
         // humanize=false keeps the old literal behavior (unknown placeholders
         // are not interpreted).
         let off = compile_template("[greeting] [random]", true, false);
@@ -999,7 +982,10 @@ mod tests {
             "[active_rooms]",
             "[top_playtime]",
         ] {
-            assert!(help.contains(needle), "welcome-config help missing {needle}: {help}");
+            assert!(
+                help.contains(needle),
+                "welcome-config help missing {needle}: {help}"
+            );
         }
     }
 }
