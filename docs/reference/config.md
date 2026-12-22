@@ -232,14 +232,14 @@ PMP 以未修改的官方 Phira 客户端为兼容目标；`compatibility.*` 控
 
 欢迎语在 `server_config.yml` 的 `welcome` 段配置（单文件，按用户语言渲染）。优先级：`welcome.messages[lang]` > 内置国际化 `welcome-message`（三语默认模板，随版本更新，并使用 `[server_name]`）> 内置默认文本；`messages` 中该语言的列表为空或未配置时回落内置国际化。`welcome` 下字段均可省略：例如只配置 `messages` 时，`show_time`/`time_format`/`humanize`/`random_messages` 回落到默认值（`true` / `%Y-%m-%d %H:%M` / `true` / 内置三语）。
 
-**人文化（`humanize`，默认 `true`）**：未配置 `messages`（使用内置默认欢迎语）时，发送的模板自动在首条前插入一条 `[greeting]`（按本地时段的内置问候），并在末尾追加一条 `[random]`（每次连接随机取一句）；配置了 `welcome.messages[lang]` 时**不会自动增删**模板，但模板里可显式写 `[greeting]`/`[random]`。`humanize: false` 完全恢复旧输出：不自动加句，`[greeting]`/`[random]` 按普通文本原样保留（`[server_name]`/`[time]` 的修复仍生效）。内置欢迎语、问候与随机句均为纯文本，不含 ANSI/控制字符；欢迎语/聊天不做动画（TUI 动画/`--no-anim`/`PMP_REDUCED_MOTION` 属于客户端 CFG-3/UX-4，不影响 daemon 欢迎语）。
+**人文化（`humanize`，默认 `true`）**：**该用户语言未配置 `welcome.messages[lang]`**（回落内置默认欢迎语）时，发送的模板自动在首条前插入一条 `[greeting]`（按本地时段的内置问候），并在末尾追加一条 `[random]`（每次连接随机取一句）；该语言配置了非空 `welcome.messages[lang]` 时**不会自动增删**模板，但模板里可显式写 `[greeting]`/`[random]`。`humanize: false` 完全恢复旧输出：不自动加句，`[greeting]`/`[random]` 按普通文本原样保留（`[server_name]`/`[time]` 的修复仍生效）。内置欢迎语、问候与随机句均为纯文本，不含 ANSI/控制字符；欢迎语/聊天不做动画（TUI 动画/`--no-anim`/`PMP_REDUCED_MOTION` 属于客户端 CFG-3/UX-4，不影响 daemon 欢迎语）。
 
 | 配置项 | 默认值 | 说明 |
 |---|---:|---|
 | `welcome.messages` | 内置国际化默认 | `语言 → 模板列表`；占位符见下表；自定义模板按用户语言匹配，未命中回落内置国际化。 |
 | `welcome.show_time` | `true` | 是否启用 `[time]` 占位符；为 `false` 时不解析 `[time]`（原样保留为文本）。内置默认模板不依赖 `[time]`。 |
 | `welcome.time_format` | `%Y-%m-%d %H:%M` | `[time]` 的 strftime 格式；按**本地时间**渲染；无效格式串回退默认格式（不会 panic）。 |
-| `welcome.humanize` | `true` | 人文化开关：内置默认欢迎语自动加 `[greeting]` 与末尾 `[random]`；自定义 `messages` 不自动装饰；`false` 恢复旧输出并让 `[greeting]`/`[random]` 按字面保留。 |
+| `welcome.humanize` | `true` | 人文化开关：某用户语言未配置 `messages`（回落内置默认欢迎语）时自动加 `[greeting]` 与末尾 `[random]`；该语言的自定义 `messages` 不自动装饰；`false` 恢复旧输出并让 `[greeting]`/`[random]` 按字面保留。 |
 | `welcome.random_messages` | `{}`（内置三语） | `语言 → 随机句列表`；仅 `humanize=true` 且模板/内置默认使用 `[random]` 时生效；该语言未配置或列表为空时回落内置三语随机句（zh-CN/en-US/zh-TW 各 3 条）。 |
 
 ### 占位符

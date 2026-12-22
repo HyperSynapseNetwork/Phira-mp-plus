@@ -660,7 +660,7 @@ fn welcome_help_lines() -> Vec<String> {
     out.push(String::new());
     out.push("  ■ 人文化（welcome 段）:".to_string());
     out.push(
-        "  │ humanize: true（默认）内置默认欢迎语自动加 [greeting] 与末尾 [random]；自定义 messages 不自动装饰"
+        "  │ humanize: true（默认）该语言未配置 messages（回落内置）时自动加 [greeting] 与末尾 [random]；该语言自定义 messages 不自动装饰"
             .to_string(),
     );
     out.push(

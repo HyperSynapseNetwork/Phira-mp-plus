@@ -55,7 +55,7 @@
 - **命令权限**：Normal/Console/Monitor 权限区分，拒绝映射官方错误响应
 - **速率限制**：Chat 10 突发、3/s；RoomOp 20 突发、6/s；Api 12 突发、3/s
 - **会话容量**：`max_sessions`（4096）+ `max_pending_auth`（256）
-- **欢迎语**：本地化欢迎消息（en-US/zh-CN/zh-TW **三语键集一致**，按用户语言渲染；**单文件配置** = `server_config.yml` 的 `welcome` 段，缺省回落内置国际化且随版本更新）。占位符含 `[user_name]`、`[user_id]`、`[server_name]`（未配置时回退 `Phira-mp+`）、`[player-count]`/`[players]`、`[playtime]`、`[playtime <id>]`、`[top_playtime]`（Top 10）、`[active_rooms]`（最多 10 个）、`[time]`（本地时间，`show_time=true` 时按 `welcome.time_format` 渲染）、`[greeting]`（按本地时段的内置问候：早/午/下午/晚/深夜，三语）、`[random]`（每次连接随机一句；优先 `welcome.random_messages[lang]`，缺省内置三语）。**人文化**：`welcome.humanize` 默认 `true`——未配置 `messages` 时内置默认欢迎语自动前置 `[greeting]`、末尾追加 `[random]`；自定义 `messages` 不自动装饰但可显式使用新占位符；`humanize: false` 恢复旧输出（按字面保留 `[greeting]`/`[random]`）。欢迎语/聊天为纯文本、无 ANSI/动画；完整清单与规则见[配置参考](reference/config.md)的「欢迎语」
+- **欢迎语**：本地化欢迎消息（en-US/zh-CN/zh-TW **三语键集一致**，按用户语言渲染；**单文件配置** = `server_config.yml` 的 `welcome` 段，缺省回落内置国际化且随版本更新）。占位符含 `[user_name]`、`[user_id]`、`[server_name]`（未配置时回退 `Phira-mp+`）、`[player-count]`/`[players]`、`[playtime]`、`[playtime <id>]`、`[top_playtime]`（Top 10）、`[active_rooms]`（最多 10 个）、`[time]`（本地时间，`show_time=true` 时按 `welcome.time_format` 渲染）、`[greeting]`（按本地时段的内置问候：早/午/下午/晚/深夜，三语）、`[random]`（每次连接随机一句；优先 `welcome.random_messages[lang]`，缺省内置三语）。**人文化**：`welcome.humanize` 默认 `true`——某用户语言未配置 `messages`（回落内置默认欢迎语）时自动前置 `[greeting]`、末尾追加 `[random]`；该语言的自定义 `messages` 不自动装饰但可显式使用新占位符；`humanize: false` 恢复旧输出（按字面保留 `[greeting]`/`[random]`）。欢迎语/聊天为纯文本、无 ANSI/动画；完整清单与规则见[配置参考](reference/config.md)的「欢迎语」
 - **登录统计**：`mp_user_visits`（幂等）、playtime 累计、login_count 对账
 
 ---
