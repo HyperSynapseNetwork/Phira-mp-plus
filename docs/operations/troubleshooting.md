@@ -27,9 +27,9 @@
 # 离线校验配置（不启动服务/不连 DB/不写文件）：0=合法，1=非法；打印脱敏摘要与警告
 pmpd --check-config --config server_config.yml
 
-# 无配置文件或需要重建模板（已存在需加 --force；内嵌 PG 加 --embedded）
+# 无配置文件或需要重建模板（默认生成内嵌 PG 模板；外部 PostgreSQL 加 --external；已存在需加 --force）
 pmpd --init-config server_config.yml
-pmpd --init-config server_config.yml --embedded --force
+pmpd --init-config server_config.yml --external --force
 
 # 服务已运行时查看生效摘要（控制台命令）
 pmp exec check-config
@@ -41,8 +41,8 @@ ss -tlnp | grep 12346
 journalctl -u pmpd -n 100 --no-pager
 ```
 
-- 首次启动且 `--config` 指向的文件不存在：进程会生成模板并打印下一步，然后以非零退出；按提示编辑 `database_url`（或 `--init-config ... --embedded` 启用内嵌 PG）并 `--check-config` 通过后再启动。
-- `--check-config` 警告优先核对：`max_rooms` 未设上限、`admin_phira_ids` 为空、`database_url` 仍为占位值、`profile=development` 且 `http_bind_address=0.0.0.0`、`auto_update.enabled` 在容器/systemd/只读目录被拒、`table_retention` 引用未知表/列，以及未知 YAML 键（被忽略，常见于拼写错误）。完整字段与范围见[配置参考](../reference/config.md)。
+- 首次启动且 `--config` 指向的文件不存在：进程会生成**默认内嵌 PostgreSQL 模板**并打印下一步，然后以非零退出；确保以非 root 运行且已安装 PostgreSQL 服务端二进制（`initdb`/`pg_ctl`/`createdb`），`--check-config` 通过后直接启动；如需外部 PostgreSQL，用 `pmpd --init-config <path> --external --force` 重新生成模板并替换 `database_url` 占位符。
+- `--check-config` 输出首行 `database_mode` 说明生效模式（`embedded`/`external`/`none`）；警告优先核对：`max_rooms` 未设上限、`admin_phira_ids` 为空、外部模式下 `database_url` 仍为占位值、`profile=development` 且 `http_bind_address=0.0.0.0`、`auto_update.enabled` 在容器/systemd/只读目录被拒、`table_retention` 引用未知表/列，以及未知 YAML 键（被忽略，常见于拼写错误）。完整字段与范围见[配置参考](../reference/config.md)。
 
 #### 玩家无法连接
 
@@ -53,10 +53,11 @@ journalctl -u pmpd -n 100 --no-pager
 
 #### 持久化问题
 
-- 数据库连接失败：检查 `database_url` 和 PostgreSQL 状态；权威写入失败时日志会出现 `authoritative persistence write failed`，`/health/ready` 降级，恢复后的下一次权威写入成功会清除降级
+- 数据库连接失败：`database_mode` 为 `external` 时检查 `database_url`（或 `PM_DATABASE_URL`）与外部 PostgreSQL 状态；为 `embedded` 时检查本机 PostgreSQL 服务端二进制与内嵌集群日志；权威写入失败时日志会出现 `authoritative persistence write failed`，`/health/ready` 降级，恢复后的下一次权威写入成功会清除降级
+- 数据库选择不符合预期：默认无外部 URL 时走内嵌 PG；只要 YAML/env 中存在非空 `database_url`（含 `PM_DATABASE_URL`/`PM_DATABASE_URL_FILE`）外部 PostgreSQL 就优先；`embedded_postgres.enabled: false` 且无外部 URL 会 fail-closed 并提示缺少数据库
 - 遗留 WAL/DLQ：启动日志出现 `legacy WAL/dead-letter persistence artifacts` 时按[部署与运维](../deployment.md)的「从旧版本升级（遗留 WAL/DLQ）」一节处理（先用旧版本清空，或确认可丢弃后传 `--ignore-legacy-wal`；文件不会被删除）
 - 非权威审计/统计事件丢失：检查 `runtime` 诊断中的 `dropped` 与 `db_dispatch_failures`；这些事件为 best-effort，不影响就绪状态
-- 内嵌 PG 启动失败：查看 `<data_dir>/pmpd-postgres.log`；确认以非 root 运行、`initdb`/`pg_ctl`/`createdb` 在 PATH 或 `embedded_postgres.binaries_dir` 中、端口未被占用、`data_dir` 权限可写；`database_url`/`PM_DATABASE_URL` 已清空
+- 内嵌 PG 启动失败：查看 `<data_dir>/pmpd-postgres.log`；确认以非 root 运行、`initdb`/`pg_ctl`/`createdb` 在 PATH 或 `embedded_postgres.binaries_dir` 中、端口未被占用、`data_dir` 权限可写；确认没有意外的外部 `database_url`/`PM_DATABASE_URL`/`PM_DATABASE_URL_FILE`（外部 URL 优先，会导致不进入内嵌模式）
 
 #### 插件问题
 

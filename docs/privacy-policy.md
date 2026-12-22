@@ -77,7 +77,7 @@
 | 存储位置 | 内容 |
 |---|---|
 | PostgreSQL 数据库 | 用户档案（用户名/语言/IP）、IP 历史、访问记录、游玩时长、房间历史、轮次成绩、触控/判定明细、遥测批次、房间快照、事件流、封禁记录、管理员列表 |
-| 内嵌 PostgreSQL 数据目录（`data/postgres/`，可选） | 启用 `embedded_postgres` 时保存与外部 PostgreSQL 相同的数据库文件；仅监听 `127.0.0.1`（Unix 权限 `0700`） |
+| 内嵌 PostgreSQL 数据目录（`data/postgres/`，默认数据库模式） | 默认内嵌模式下保存与外部 PostgreSQL 相同的数据库文件（未配置外部 `database_url` 时使用）；仅监听 `127.0.0.1`（Unix 权限 `0700`） |
 | 扩展数据文件（`data/extensions.json`） | 认证缓存（token 哈希 + 用户信息）、IP 封禁列表、插件用户字段 |
 | 管理员列表文件（`data/admin-phira-ids.json`） | 管理员 Phira 用户 ID |
 

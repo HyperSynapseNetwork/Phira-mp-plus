@@ -641,11 +641,23 @@ impl PlusConfig {
         Ok(())
     }
 
+    /// Whether the managed embedded PostgreSQL subprocess should be used.
+    ///
+    /// Embedded mode is the default (`embedded_postgres.enabled` defaults to
+    /// `true`). An explicit external `database_url` — including one supplied
+    /// through `PM_DATABASE_URL`/`PM_DATABASE_URL_FILE` and normalized into
+    /// `database_url` — takes precedence, so existing external deployments keep
+    /// working unchanged. Set `embedded_postgres.enabled: false` to require
+    /// external PostgreSQL explicitly.
+    pub fn uses_embedded_postgres(&self) -> bool {
+        self.embedded_postgres.enabled && self.database_url.trim().is_empty()
+    }
+
     /// Effective PostgreSQL connection URL: the managed embedded cluster
-    /// loopback URL when `embedded_postgres.enabled` is set, otherwise the
-    /// explicitly configured external `database_url`.
+    /// loopback URL when embedded mode applies, otherwise the explicitly
+    /// configured external `database_url`.
     pub fn effective_database_url(&self) -> String {
-        if self.embedded_postgres.enabled {
+        if self.uses_embedded_postgres() {
             self.embedded_postgres.database_url()
         } else {
             self.database_url.clone()
@@ -830,19 +842,16 @@ impl PlusConfig {
                 "runtime.persistence_queue_capacity 必须在 16..=1000000 范围内".into(),
             ));
         }
-        if self.embedded_postgres.enabled {
-            if !self.database_url.trim().is_empty() {
-                return Err(AppError::ConfigValidation(
-                    "embedded_postgres.enabled 与 database_url 只能二选一：内嵌模式请留空 database_url（且不要设置 PM_DATABASE_URL）"
-                        .into(),
-                ));
-            }
+        // Embedded PostgreSQL is the default; an explicit external database URL
+        // (config or env) takes precedence and leaves embedded settings unused,
+        // so embedded options are only validated when embedded mode applies.
+        if self.uses_embedded_postgres() {
             self.embedded_postgres
                 .validate()
                 .map_err(AppError::ConfigValidation)?;
         } else if self.database_url.trim().is_empty() {
             return Err(AppError::ConfigValidation(
-                "database_url 不能为空；必须指定 PostgreSQL 连接地址（或启用 embedded_postgres）"
+                "未配置数据库：embedded_postgres.enabled 为 false 且未设置外部 database_url（或 PM_DATABASE_URL）；请提供外部 database_url，或去掉 embedded_postgres.enabled: false 以启用默认内嵌 PostgreSQL"
                     .into(),
             ));
         }
@@ -1635,43 +1644,61 @@ mod tests {
     }
 
     #[test]
-    fn embedded_postgres_mode_derives_loopback_url_and_is_mutually_exclusive() {
+    fn embedded_postgres_is_default_and_external_url_takes_precedence() {
         use crate::embedded_postgres::EmbeddedPostgresConfig;
 
-        let mut config = PlusConfig {
-            database_url: String::new(),
-            embedded_postgres: EmbeddedPostgresConfig {
-                enabled: true,
-                ..Default::default()
-            },
-            ..Default::default()
-        };
+        // Default config (no external URL): embedded PostgreSQL is selected.
+        let mut config = PlusConfig::default();
+        assert!(config.embedded_postgres.enabled);
+        assert!(config.uses_embedded_postgres());
         assert_eq!(
             config.effective_database_url(),
             "postgres://pmp@127.0.0.1:54329/pmp?sslmode=disable"
         );
         assert!(config.validate().is_ok());
 
-        // External URL and embedded mode must not be configured together.
+        // Explicit external URL wins over the embedded default (backward
+        // compatible with existing external PostgreSQL configurations).
         config.database_url = "postgres://external:5432/pmp".to_string();
-        assert!(config.validate().is_err());
+        assert!(!config.uses_embedded_postgres());
+        assert_eq!(
+            config.effective_database_url(),
+            "postgres://external:5432/pmp"
+        );
+        assert!(config.validate().is_ok());
 
-        // Invalid embedded settings fail validation.
-        let mut config = PlusConfig {
-            database_url: String::new(),
+        // `enabled: false` is allowed with an explicit external URL.
+        let mut external_only = PlusConfig {
+            database_url: "postgres://external:5432/pmp".to_string(),
             embedded_postgres: EmbeddedPostgresConfig {
-                enabled: true,
-                port: 80,
+                enabled: false,
                 ..Default::default()
             },
             ..Default::default()
         };
-        assert!(config.validate().is_err());
-        config.embedded_postgres.port = 54329;
-        config.embedded_postgres.data_dir = "data dir".to_string();
-        assert!(config.validate().is_err());
-        config.embedded_postgres.data_dir = "data/postgres".to_string();
-        assert!(config.validate().is_ok());
+        assert!(!external_only.uses_embedded_postgres());
+        assert_eq!(
+            external_only.effective_database_url(),
+            "postgres://external:5432/pmp"
+        );
+        assert!(external_only.validate().is_ok());
+
+        // `enabled: false` without an external URL fails closed.
+        external_only.database_url.clear();
+        assert!(external_only.validate().is_err());
+
+        // Invalid embedded settings fail closed when embedded mode is selected.
+        let mut invalid = PlusConfig::default();
+        invalid.embedded_postgres.port = 80;
+        assert!(invalid.validate().is_err());
+        invalid.embedded_postgres.port = 54329;
+        invalid.embedded_postgres.data_dir = "data dir".to_string();
+        assert!(invalid.validate().is_err());
+
+        // An external URL takes precedence, so unused embedded settings do not
+        // block an external deployment.
+        invalid.database_url = "postgres://external:5432/pmp".to_string();
+        assert!(invalid.validate().is_ok());
     }
 
     #[test]

@@ -1,11 +1,16 @@
 //! Managed local PostgreSQL subprocess ("embedded" mode).
 //!
-//! This module runs PostgreSQL as a child cluster managed through the system
+//! Embedded mode is the default database mode: when no explicit external
+//! `database_url` (or `PM_DATABASE_URL` / `PM_DATABASE_URL_FILE`) is configured,
+//! `pmpd` runs PostgreSQL as a child cluster managed through the system
 //! PostgreSQL server binaries (`initdb`, `pg_ctl`, `postgres`, `createdb`)
 //! instead of vendoring a PostgreSQL build. No extra crate or `Cargo.lock`
 //! change is required: operators either install the distribution's PostgreSQL
 //! server package or point `embedded_postgres.binaries_dir` at its `bin`
-//! directory (and leave `binaries_dir` unset to resolve from `PATH`).
+//! directory (and leave `binaries_dir` unset to resolve from `PATH`). An
+//! explicit external `database_url` always takes precedence and leaves the
+//! embedded cluster unused; set `embedded_postgres.enabled: false` to require
+//! external PostgreSQL explicitly.
 //!
 //! Safety properties:
 //!
@@ -44,13 +49,17 @@ pub const DEFAULT_TIMEOUT_SECS: u64 = 30;
 
 /// Configuration for the managed local PostgreSQL subprocess.
 ///
-/// Disabled by default. When enabled, `database_url` (and `PM_DATABASE_URL`)
-/// must be empty: the effective URL is derived from `user`, `port` and
-/// `database` on `127.0.0.1`.
+/// Enabled by default: when `database_url` (and `PM_DATABASE_URL` /
+/// `PM_DATABASE_URL_FILE`) is empty, the effective URL is derived from `user`,
+/// `port` and `database` on `127.0.0.1`. An explicit external database URL
+/// takes precedence over this default; set `enabled: false` together with an
+/// external URL to state that preference explicitly, or alone to fail closed
+/// when no external URL is configured.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct EmbeddedPostgresConfig {
-    /// Start and own a local PostgreSQL cluster for the server lifetime.
+    /// Use the managed local PostgreSQL cluster unless an external
+    /// `database_url` is configured (default: `true`).
     pub enabled: bool,
     /// Data directory for the managed cluster (created/initialized on first
     /// start). Must not contain whitespace or quotes.
@@ -71,7 +80,7 @@ pub struct EmbeddedPostgresConfig {
 impl Default for EmbeddedPostgresConfig {
     fn default() -> Self {
         Self {
-            enabled: false,
+            enabled: true,
             data_dir: DEFAULT_DATA_DIR.to_string(),
             port: DEFAULT_PORT,
             user: DEFAULT_USER.to_string(),
@@ -620,9 +629,9 @@ mod tests {
     use super::*;
 
     #[test]
-    fn defaults_are_disabled_and_build_loopback_url() {
+    fn defaults_are_enabled_and_build_loopback_url() {
         let config = EmbeddedPostgresConfig::default();
-        assert!(!config.enabled);
+        assert!(config.enabled);
         assert_eq!(config.data_dir, "data/postgres");
         assert_eq!(config.port, 54329);
         assert_eq!(config.user, "pmp");

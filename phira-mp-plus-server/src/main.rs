@@ -106,16 +106,25 @@ struct Args {
         value_name = "PATH",
         num_args = 0..=1,
         default_missing_value = "",
-        help = "Print (or write to PATH) a configuration template that passes --check-config; add --embedded for the embedded PostgreSQL variant"
+        help = "Print (or write to PATH) a configuration template that passes --check-config; defaults to the recommended embedded PostgreSQL template (add --external for external PostgreSQL)"
     )]
     init_config: Option<String>,
 
     #[arg(
         long = "embedded",
         requires = "init_config",
-        help = "With --init-config, generate the embedded PostgreSQL template instead of the external database template"
+        conflicts_with = "external",
+        help = "With --init-config, generate the embedded PostgreSQL template (the default; kept for compatibility)"
     )]
     embedded: bool,
+
+    #[arg(
+        long = "external",
+        requires = "init_config",
+        conflicts_with = "embedded",
+        help = "With --init-config, generate the external PostgreSQL template (optional; large or managed database deployments)"
+    )]
+    external: bool,
 
     #[arg(
         long = "force",
@@ -296,7 +305,7 @@ async fn run(mut args: Args) -> Result<()> {
         return Err(e.into());
     }
     info!(
-        database_mode = if config.embedded_postgres.enabled {
+        database_mode = if config.uses_embedded_postgres() {
             "embedded"
         } else {
             "external"
@@ -317,7 +326,7 @@ async fn run(mut args: Args) -> Result<()> {
     // ready before PlusServer::new connects to PostgreSQL; the handle stops the
     // cluster after the graceful shutdown (or on an early startup error via
     // Drop). External database_url mode leaves this as None.
-    let mut embedded_postgres = if config.embedded_postgres.enabled {
+    let mut embedded_postgres = if config.uses_embedded_postgres() {
         match phira_mp_plus_server::embedded_postgres::EmbeddedPostgres::start(
             &config.embedded_postgres,
         )
@@ -1127,22 +1136,22 @@ fn print_startup_guidance(stage: &str, err_text: &str) {
     if msg.contains("embedded_postgres") || msg.contains("embedded postgresql") {
         eprintln!("  ─ 解决方案 ─");
         eprintln!(
-            "  内嵌模式需要以非 root 用户运行，并准备 PostgreSQL 服务端二进制（initdb/pg_ctl/createdb）：安装发行版 postgresql 服务端包并确保其在 PATH，或设置 embedded_postgres.binaries_dir；也可关闭 embedded_postgres.enabled 并配置外部 database_url"
+            "  内嵌模式（默认）需要以非 root 用户运行，并准备 PostgreSQL 服务端二进制（initdb/pg_ctl/createdb）：安装发行版 postgresql 服务端包并确保其在 PATH，或设置 embedded_postgres.binaries_dir；也可配置外部 database_url（外部 URL 优先于内嵌默认）"
         );
         eprintln!(
-            "  可用 `pmpd --init-config <path> --embedded` 生成内嵌模式模板，`pmpd --check-config --config <path>` 离线校验"
+            "  默认模板：`pmpd --init-config <path>`；外部 PostgreSQL 模板：`pmpd --init-config <path> --external`；离线校验：`pmpd --check-config --config <path>`"
         );
     } else if msg.contains("database_url") || msg.contains("postgres") || msg.contains("连接失败")
     {
         eprintln!("  ─ 解决方案 ─");
         eprintln!(
-            "  1. 安装 PostgreSQL：sudo apt install postgresql && sudo systemctl start postgresql"
+            "  1. 外部 PostgreSQL（可选/大服方案）：sudo apt install postgresql && sudo systemctl start postgresql"
         );
         eprintln!("  2. 设置 postgres 密码：sudo -u postgres psql -c \"ALTER USER postgres PASSWORD '你的密码';\"");
         eprintln!("  3. 建库：sudo -u postgres createdb phira_mp_plus");
-        eprintln!("  4. 启动时指定连接：PM_DATABASE_URL=\"postgres://postgres:你的密码@localhost:5432/phira_mp_plus\" ./pmpd-linux-musl");
+        eprintln!("  4. 启动时指定连接：PM_DATABASE_URL=\"postgres://postgres:你的密码@localhost:5432/phira_mp_plus\" ./pmpd-linux-musl（外部 URL 优先于内嵌默认）");
         eprintln!(
-            "  5. 或改用内嵌 PostgreSQL：`pmpd --init-config <path> --embedded`（需非 root 与系统 PostgreSQL 服务端二进制）"
+            "  5. 或使用默认内嵌 PostgreSQL（推荐；需非 root 与系统 PostgreSQL 服务端二进制）：`pmpd --init-config <path>` 生成默认模板"
         );
         eprintln!(
             "  6. 先离线校验：`pmpd --check-config --config <path>`（缺 DB 时会给出明确提示）"
@@ -1155,10 +1164,10 @@ fn print_startup_guidance(stage: &str, err_text: &str) {
     } else if msg.contains("config") || stage == "配置验证" {
         eprintln!("  ─ 解决方案 ─");
         eprintln!(
-            "  先离线校验：`pmpd --check-config --config <path>`；生成新模板：`pmpd --init-config <path>`（或 `--init-config --embedded`）"
+            "  先离线校验：`pmpd --check-config --config <path>`；生成默认内嵌模板：`pmpd --init-config <path>`（外部 PostgreSQL 模板加 `--external`）"
         );
         eprintln!(
-            "  检查配置文件字段（参考 docs/deployment.md）；可用 --config 指定，或 PM_DATABASE_URL 环境变量覆盖 database_url"
+            "  检查配置文件字段（参考 docs/reference/config.md）；可用 --config 指定，或 PM_DATABASE_URL 环境变量覆盖 database_url"
         );
     } else if msg.contains("permission") || msg.contains("denied") || msg.contains("拒绝") {
         eprintln!("  ─ 解决方案 ─");
@@ -1172,25 +1181,21 @@ fn print_startup_guidance(stage: &str, err_text: &str) {
 
 /// 首次启动已生成模板：明确下一步并退出，不假装服务已启动。
 fn print_generated_config_guidance(path: &str) {
-    eprintln!("\n已生成配置模板: {path}");
-    eprintln!("下一步（二选一，必须配置数据库后才能启动）:");
+    eprintln!("\n已生成配置模板（默认内嵌 PostgreSQL）: {path}");
+    eprintln!("下一步（二选一）:");
     eprintln!(
-        "  A) 外部 PostgreSQL：编辑 {path} 中的 database_url（或设置 PM_DATABASE_URL），替换占位符"
+        "  A) 默认内嵌 PostgreSQL（推荐）：确保以非 root 用户运行且已安装 PostgreSQL 服务端二进制（initdb/pg_ctl/createdb；找不到时设置 embedded_postgres.binaries_dir），然后运行 `pmpd --check-config --config {path}` 与 `pmpd --config {path}`"
     );
     eprintln!(
-        "  B) 内嵌 PostgreSQL：取消注释 embedded_postgres 并设 enabled: true（需非 root + 系统 PostgreSQL 服务端二进制），或运行 `pmpd --init-config {path} --embedded --force`"
-    );
-    eprintln!(
-        "然后运行 `pmpd --check-config --config {path}` 校验，再启动 `pmpd --config {path}`。"
+        "  B) 外部 PostgreSQL（可选/大服方案）：运行 `pmpd --init-config {path} --external --force`，再把 database_url 占位符替换为真实连接串（或设置 PM_DATABASE_URL）"
     );
     eprintln!();
 }
 
 fn load_config(path: &str) -> Result<(PlusConfig, ConfigLoad)> {
     if !Path::new(path).exists() {
-        // 首次启动：生成可通过 --check-config 的模板，由调用方给出下一步并
-        // 退出。不再返回无法通过 validate 的默认配置（旧行为会静默继续，随后
-        // 才报 database_url 不能为空）。
+        // 首次启动：生成可通过 --check-config 的默认内嵌 PostgreSQL 模板，
+        // 由调用方给出下一步并退出，避免带着未校验/未配置的数据库继续启动。
         generate_default_config(path).inspect_err(|e| {
             print_startup_guidance("生成默认配置", &e.to_string());
         })?;
@@ -1384,6 +1389,17 @@ fn print_config_report(config: &PlusConfig, args: &Args, raw: Option<&Value>, wa
         };
         let mut printed = 0usize;
         let mut section = String::new();
+        if tier == "necessary" {
+            let mode = if config.uses_embedded_postgres() {
+                "embedded"
+            } else if !config.database_url.trim().is_empty() {
+                "external"
+            } else {
+                "none"
+            };
+            printed += 1;
+            section.push_str(&format!("  database_mode = {mode}  [effective]\n"));
+        }
         for (path, row_tier) in CONFIG_SUMMARY_ROWS {
             if *row_tier != tier {
                 continue;
@@ -1427,7 +1443,7 @@ fn run_check_config(args: &Args) -> ! {
     let config_path = args.config.as_str();
     if !Path::new(config_path).exists() {
         eprintln!("error: configuration file not found: {config_path}");
-        eprintln!("hint: generate one with `pmpd --init-config {config_path}` (or `pmpd --init-config {config_path} --embedded`)");
+        eprintln!("hint: generate one with `pmpd --init-config {config_path}` (default embedded PostgreSQL) or `pmpd --init-config {config_path} --external` for external PostgreSQL");
         exit_with_code(1);
     }
     let raw_text = match std::fs::read_to_string(config_path) {
@@ -1481,7 +1497,8 @@ fn run_check_config(args: &Args) -> ! {
 
 /// `pmpd --init-config [PATH] [--embedded]`：输出或写入可校验的模板。
 fn run_init_config(args: &Args, path: &str) -> ! {
-    let content = render_config_template(args.embedded);
+    let embedded = args.embedded || !args.external;
+    let content = render_config_template(embedded);
     if path.is_empty() {
         print!("{content}");
         exit_with_code(0);
@@ -1491,14 +1508,18 @@ fn run_init_config(args: &Args, path: &str) -> ! {
         exit_with_code(1);
     }
     println!("已生成配置模板: {path}");
-    if args.embedded {
+    if embedded {
         println!(
-            "内嵌 PostgreSQL 模式：请以非 root 用户运行，并确保系统已安装 PostgreSQL 服务端二进制（initdb/pg_ctl/createdb）。"
+            "内嵌 PostgreSQL 模式（默认推荐）：请以非 root 用户运行，并确保系统已安装 PostgreSQL 服务端二进制（initdb/pg_ctl/createdb）。"
+        );
+        println!(
+            "如需外部 PostgreSQL：`pmpd --init-config {path} --external --force`，或设置 database_url（外部 URL 优先于内嵌默认）。"
         );
     } else {
         println!(
             "外部 PostgreSQL 模式：请将 database_url 中的 CHANGE_ME 占位符替换为真实连接串（或设置 PM_DATABASE_URL）。"
         );
+        println!("外部 URL 优先于内嵌默认；模板已显式设置 embedded_postgres.enabled: false。");
     }
     println!("校验: pmpd --check-config --config {path}");
     println!("启动: pmpd --config {path}");
@@ -1510,7 +1531,7 @@ const CONFIG_TEMPLATE_HEAD: &str = r##"# Phira-mp+ 配置文件
 # 修改后重启，或在控制台执行 config reload；修改前可运行 `pmpd --check-config --config <file>`。
 #
 # 配置分层：
-#   1. 必要配置（necessary）：数据库二选一、监听端口/地址、Phira API
+#   1. 必要配置（necessary）：数据库（默认内嵌 PostgreSQL；外部 URL 优先）、监听端口/地址、Phira API
 #   2. 常用配置（main）：房间/游玩、管理/欢迎语、限流、日志、OpenUDS、自动更新
 #   3. 高级配置（side）：默认无需修改；调优/兼容/保留策略/诊断
 # 未知字段会被忽略；`--check-config` 会列出未知键与警告。
@@ -1531,25 +1552,20 @@ phira_api_endpoint: "https://phira.5wyxi.com"
 
 "##;
 
-const CONFIG_TEMPLATE_EXTERNAL_DB: &str = r##"# 数据库：二选一（必须配置其一，否则无法启动）
-# 方案 A（默认）：外部 PostgreSQL。把占位符替换为真实连接串，或设置 PM_DATABASE_URL。
+const CONFIG_TEMPLATE_EXTERNAL_DB: &str = r##"# 数据库：外部 PostgreSQL（可选；适用于大服、托管数据库或已有 PostgreSQL 实例）
+# 设置 database_url（或 PM_DATABASE_URL / PM_DATABASE_URL_FILE）后，外部 PostgreSQL 优先于内嵌默认；
+# 把占位符替换为真实连接串。模板显式设置 embedded_postgres.enabled: false。
 database_url: "postgres://pmp:CHANGE_ME@127.0.0.1:5432/phira_mp_plus"
-# 方案 B：内嵌 PostgreSQL 子进程（需非 root + 系统 PostgreSQL 服务端二进制；与 database_url 互斥）。
-# 可用 `pmpd --init-config <path> --embedded` 直接生成启用方案 B 的模板。
-# embedded_postgres:
-#   enabled: true
-#   data_dir: data/postgres
-#   port: 54329
-#   user: pmp
-#   database: pmp
-#   # binaries_dir: /usr/lib/postgresql/16/bin
-#   timeout_secs: 30
+embedded_postgres:
+  enabled: false
 
 "##;
 
-const CONFIG_TEMPLATE_EMBEDDED_DB: &str = r##"# 数据库：内嵌 PostgreSQL 子进程（由 `--init-config <path> --embedded` 生成）
+const CONFIG_TEMPLATE_EMBEDDED_DB: &str = r##"# 数据库：内嵌 PostgreSQL 子进程（默认与推荐；由 `pmpd --init-config` 生成）
 # 需要以非 root 用户运行，并确保系统已安装 PostgreSQL 服务端二进制（initdb/pg_ctl/createdb）；
-# 仅监听 127.0.0.1，与外部 database_url 互斥。如改回外部 PostgreSQL，请设置 database_url 并关闭 enabled。
+# 仅监听 127.0.0.1，Unix 数据目录权限 0700，首次启动自动 initdb 并创建应用数据库，停机时优雅停止。
+# 外部 PostgreSQL（可选/大服方案）：设置 database_url（或 PM_DATABASE_URL）即优先使用外部数据库；
+# 也可用 `pmpd --init-config <path> --external` 生成外部模板。
 database_url: ""
 embedded_postgres:
   enabled: true
@@ -1684,8 +1700,9 @@ chat_enabled: true
 
 "##;
 
-/// 生成与 `--check-config` 兼容的模板。外部模板用占位 URL 以便离线校验
-/// 通过；内嵌模板启用 `embedded_postgres`。两者都不包含真实凭据。
+/// 生成与 `--check-config` 兼容的模板。默认（`embedded = true`）是内嵌
+/// PostgreSQL 模板；外部模板（`--external`）用占位 URL 以便离线校验通过并
+/// 显式关闭 embedded。两者都不包含真实凭据。
 fn render_config_template(embedded: bool) -> String {
     let mut out = String::with_capacity(
         CONFIG_TEMPLATE_HEAD.len()
@@ -1765,7 +1782,7 @@ fn write_config_template(path: &str, content: &str, force: bool) -> Result<()> {
 
 /// 生成完整配置文件（首次启动自动生成，或 `--init-config` 写出）。
 fn generate_default_config(path: &str) -> Result<String> {
-    let content = render_config_template(false);
+    let content = render_config_template(true);
     write_config_template(path, &content, true)?;
     Ok(content)
 }

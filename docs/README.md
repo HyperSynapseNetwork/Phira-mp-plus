@@ -34,7 +34,7 @@
 1. [CONTRIBUTING](../CONTRIBUTING.md)：反馈、PR 流程、本地门禁与发布说明。
 2. [AGENTS.md](../AGENTS.md)：仓库结构、入口与状态 owner、构建/测试命令、关键不变量。
 3. [架构](development/architecture.md)：系统边界、代码地图、Actor/持久化/插件与关键不变量；持久化模型见[持久化与数据一致性](development/persistence.md)，数据表见[数据存储总览](development/data-model.md)。
-4. [测试指南](development/testing.md)：20 个集成测试 target、PostgreSQL/内嵌 PG 测试、CI job 与单跑方式。
+4. [测试指南](development/testing.md)：23 个集成测试 target、PostgreSQL/内嵌 PG 测试、CI job 与单跑方式。
 5. [文档贡献指南](development/docs-contributing.md)：文档归属、自动校验、写作/格式、按改动类型的检查清单、迁移与术语约定（改文档前先读）。
 6. 对外 API 参考页：[HTTP / SSE / WebSocket](reference/http-api.md)、[插件 API](reference/plugin-api.md)、[OpenUDS](reference/openuds.md)。
 7. [错误码与 CLI 参考（英文）](development/error-codes.en.md) 与 [CHANGELOG](../CHANGELOG.md)。

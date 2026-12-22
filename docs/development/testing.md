@@ -34,18 +34,21 @@ cargo test --locked -p phira-mp-plus-server --all-features --test <target>
 cargo test --locked -p phira-mp-plus-server --all-features --test <target> <test_name> -- --nocapture
 ```
 
-`phira-mp-plus-server/tests/*.rs` 共 20 个 target：
+`phira-mp-plus-server/tests/*.rs` 共 23 个 target：
 
 | target | 内容 | 额外依赖 |
 |---|---|---|
 | `admin_command_contracts` | 管理 `_` 命令解码与 `--` 续行 | — |
 | `auth_concurrency_contracts` | 认证回滚、锁顺序、注册代次（含扫描 `src/session.rs` 等源码的结构化断言） | — |
-| `backup_admin_tests` | `#![cfg(unix)]`；启动 `pmp-admin`，注入 fake `pg_dump`/`pg_restore` | — |
+| `backup_admin_tests` | `#![cfg(unix)]`；启动 `pmp-admin`，注入 fake `pg_dump`/`pg_restore`；含默认内嵌/显式外部 URL 推导 | — |
+| `chart_duration_tests` | 谱面时长状态机：切图清旧时长/忽略过期探测、失败回退、合理性闸门与进度通知去重 | — |
 | `command_surface_contracts` | 命令 audience、数量上限、帮助文本；已移除旧命令/能力的守卫 | — |
+| `config_cli_tests` | `pmpd --check-config` / `--init-config` / 首启模板的进程级契约：默认内嵌、`--external`、默认配置走内嵌、显式外部 URL/`PM_DATABASE_URL` 优先、显式禁用/非法内嵌 fail-closed、`database_mode` 报告 | — |
 | `control_plane_contracts` | OpenUDS 单一控制面/headless 守卫；`pmp` 经 daemon 获取目录、无硬编码命令列表 | — |
 | `core_service_adapters` | OpenUDS 只读方法经 CoreService 分发与 parity（含 `capabilities`/`commands`） | — |
 | `docs_contracts` | README、`docs/`、`server_config.yml`、`config-schema.json` 与代码契约（含负对照） | — |
 | `embedded_postgres_tests` | 内嵌 PostgreSQL 子进程启动/复用/迁移/停止 | 系统 `initdb`/`pg_ctl`/`createdb`（见下文） |
+| `message_display_tests` | 房主变更/管理员开局只广播官方协议消息（不重复追加系统聊天）；系统房主保留说明聊天 | — |
 | `persistence_contracts` | PG JSONB/迁移/留存、直接 PostgreSQL 权威（commit-then-ack/原子回滚/降级恢复）、遗留 WAL/DLQ fail-closed | `PM_TEST_DATABASE_URL`（部分用例）；见下文 |
 | `phira_http_contracts` | 扫描 Phira HTTP 客户端源码路径与禁用模式 | — |
 | `plugin_timeout_tests` | 插件调用超时/取消语义 | — |
@@ -115,6 +118,8 @@ cargo test --locked -p phira-mp-plus-server --all-features --test persistence_co
 ## 内嵌 PostgreSQL 集成测试
 
 `embedded_postgres_tests` 启动真实的内嵌 PostgreSQL 子进程（`initdb` → `pg_ctl start` → `createdb` → 迁移 → 复用 → `pg_ctl stop`），需要系统 PostgreSQL 服务端二进制（`initdb`/`pg_ctl`/`createdb`）。查找顺序：`PM_EMBEDDED_PG_BIN_DIR` → `PATH` → 常见安装目录（`/usr/lib/postgresql/*/bin` 等）。缺少二进制时用例直接返回；设置 `PM_REQUIRE_EMBEDDED_PG=1` 时缺失会 panic。
+
+默认数据库选择与配置兼容性由 `config.rs` 单元测试与 `config_cli_tests` 覆盖：默认配置（无 `database_url`、无 `embedded_postgres` 块）走内嵌；显式 `database_url`/`PM_DATABASE_URL` 走外部且优先于内嵌默认；`embedded_postgres.enabled: false` + 外部 URL 允许、无外部 URL fail-closed；内嵌模式下非法字段（如端口 80、含空格 `data_dir`）fail-closed；`--init-config` 默认生成内嵌模板、`--external` 生成外部模板、`--embedded` 保持兼容；仓库根 `server_config.yml` 与首启模板默认内嵌并通过 `--check-config`。
 
 CI 的 `embedded-pg-tests` job 在 ubuntu-latest 上安装缺失的 `postgresql` 服务端包后执行：
 

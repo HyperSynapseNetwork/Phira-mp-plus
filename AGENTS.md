@@ -39,7 +39,7 @@ Crate 依赖：`phira-mp-common` → `phira-mp-macros`；`pmpd` → common、mac
 - **全局状态**：`server/state.rs` 的 `PlusServerState` 持有 `sessions`、`users`、`rooms`、`room_commands`、`persistence_worker`、`high_frequency_writer`、`plugin_manager`、`db_manager` 等；`handles()` 返回 `ServerHandles`。
 - **会话/用户**：`session.rs` 的 `Session`、`session_lifecycle.rs` 的 `User`；`user_registration_gate` 串行化同账号注册/替换；认证在 `session_auth.rs`，断线/封禁在 `server/disconnect.rs`、`ban.rs`。
 - **房间**：`room.rs` 的 `Room` 是广播总线；`room_actor/` 的 `RoomActorState` 由 per-room mailbox 持有。`room_actor/mod.rs` 注明已有房间的写变更经 `RoomCommandGateway`，并列出建房初始化等非 mailbox 路径。
-- **持久化**：`persistence/worker.rs` 的 `PersistenceWorker` 是有界 FIFO 队列 + 直接 PostgreSQL 写入：权威事件提交成功后才向调用方 ACK，非权威事件 best-effort 丢弃计数；`persistence/pipeline.rs` 调用 `DbManager` 的幂等事务方法；`persistence/legacy.rs` 检测旧版遗留 WAL/DLQ（fail-closed）；`db.rs` 的 `DbManager` 执行连接与 `sqlx::migrate!`。Touch/Judge 用户数据由 `persistence/high_frequency/` 批量写入 `mp_round_player_data` 与 `mp_runtime_telemetry_*`。`embedded_postgres.rs` 实现可选的系统二进制内嵌 PG 子进程（`initdb`/`pg_ctl`/`createdb` + `tokio::process`；loopback-only、非 root、与 `database_url` 互斥），由 `main.rs` 在 `PlusServer::new` 前启动、停机最后停止；`server/config.rs` 的 `effective_database_url()` 在外部/内嵌模式间取值。
+- **持久化**：`persistence/worker.rs` 的 `PersistenceWorker` 是有界 FIFO 队列 + 直接 PostgreSQL 写入：权威事件提交成功后才向调用方 ACK，非权威事件 best-effort 丢弃计数；`persistence/pipeline.rs` 调用 `DbManager` 的幂等事务方法；`persistence/legacy.rs` 检测旧版遗留 WAL/DLQ（fail-closed）；`db.rs` 的 `DbManager` 执行连接与 `sqlx::migrate!`。Touch/Judge 用户数据由 `persistence/high_frequency/` 批量写入 `mp_round_player_data` 与 `mp_runtime_telemetry_*`。`embedded_postgres.rs` 实现默认的系统二进制内嵌 PG 子进程（`initdb`/`pg_ctl`/`createdb` + `tokio::process`；loopback-only、非 root；`enabled` 默认 `true`，无外部 `database_url`/`PM_DATABASE_URL` 时启用，外部 URL 优先；`enabled: false` 且无外部 URL 时 fail-closed），由 `main.rs` 在 `PlusServer::new` 前按 `uses_embedded_postgres()` 启动、停机最后停止；`server/config.rs` 的 `uses_embedded_postgres()`/`effective_database_url()` 决定外部/内嵌模式。
 - **插件**：`plugin.rs` 管理生命周期；`wasm_host.rs` 的 `WitPluginComponent` 加载 component；`wit_host/` 实现 host API；`plugin_http.rs` 管理 HTTP/SSE 注册与卸载。
 - **停机**：`main.rs` 用 `graceful_shutdown_timeout_secs` 形成共享 deadline，依次处理会话、插件、扩展持久化、高频写入与 `PersistenceWorker`；`server/config.rs` 将该值限制在 `1..=20`。
 
@@ -90,7 +90,7 @@ cargo test --locked -p phira-mp-plus-server --all-features --test embedded_postg
 
 ## 测试入口
 
-20 个集成测试 target（`phira-mp-plus-server/tests/*.rs`）的逐项说明、额外依赖（PG/内嵌 PG/WASM fixture）与单跑命令见 [`docs/development/testing.md`](docs/development/testing.md)；该页是测试入口的唯一维护点，新增/重命名 target 时同步更新它。
+23 个集成测试 target（`phira-mp-plus-server/tests/*.rs`）的逐项说明、额外依赖（PG/内嵌 PG/WASM fixture）与单跑命令见 [`docs/development/testing.md`](docs/development/testing.md)；该页是测试入口的唯一维护点，新增/重命名 target 时同步更新它。
 
 最常用：
 
@@ -132,4 +132,4 @@ cargo test --locked -p phira-mp-plus-server --all-features --test docs_contracts
 - **迁移**：`docs/versioning.md` 记录 `db_schema` 取 `migrations/` 最新时间戳且只新增前向迁移；`db.rs` 调用 `sqlx::migrate!`。
 - **停机**：`server/config.rs` 的 `graceful_shutdown_timeout_secs` 范围 `1..=20`；`main.rs` 停机流程使用同一 deadline，任一阶段失败返回错误。
 - **健康检查**：`plugin_http.rs` 注册 `/health/live`、`/health/ready`、`/metrics`（仅 loopback 绑定可见，否则 404）、`/api/version`；`readiness_issues` 检查 shutdown、supervisor、`PersistenceHealth`（权威写入降级/worker 已关闭）与 PostgreSQL 探针。
-- **内嵌 PG**：`embedded_postgres.rs` 的 `EmbeddedPostgres::start/stop`；`EmbeddedPostgresConfig`（`data_dir`/`port`/`user`/`database`/`binaries_dir`/`timeout_secs`）在 `server/config.rs` 的 `PlusConfig.embedded_postgres`；`embedded_postgres.enabled` 与 `database_url`/`PM_DATABASE_URL` 互斥；`main.rs` 在 `PlusServer::new` 前启动，在 supervisor 停止后执行 `pg_ctl stop -m fast`（失败记 `ShutdownStage::EmbeddedPostgresStop`，非零退出）；`pmp-admin`/`backup.rs` 从配置推导同一 loopback URL，不自动拉起/停止集群。
+- **内嵌 PG（默认数据库模式）**：`embedded_postgres.rs` 的 `EmbeddedPostgres::start/stop`；`EmbeddedPostgresConfig`（`enabled` 默认 `true`、`data_dir`/`port`/`user`/`database`/`binaries_dir`/`timeout_secs`）在 `server/config.rs` 的 `PlusConfig.embedded_postgres`；`uses_embedded_postgres()` = `enabled && database_url.trim().is_empty()`，显式外部 `database_url`/`PM_DATABASE_URL` 优先；`embedded_postgres.enabled: false` 且无外部 URL 校验 fail-closed；内嵌字段仅在内嵌生效时校验。`main.rs` 在 `PlusServer::new` 前启动（仅内嵌模式），在 supervisor 停止后执行 `pg_ctl stop -m fast`（失败记 `ShutdownStage::EmbeddedPostgresStop`，非零退出）；`pmp-admin`/`backup.rs` 按相同优先级从配置推导 loopback URL（默认无 embedded 块时用默认端口/库），不自动拉起/停止集群。`--init-config` 默认生成内嵌模板，`--external` 生成外部模板，`--embedded` 兼容保留；`--check-config` 输出 `database_mode = embedded|external|none`。

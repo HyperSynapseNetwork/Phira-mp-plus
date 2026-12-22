@@ -6,7 +6,8 @@
 
 ### Added
 
-- 可选内嵌 PostgreSQL 子进程（`embedded_postgres`）：使用系统 `initdb`/`pg_ctl`/`createdb` 与现有 `tokio::process`，不新增 Rust 依赖或 `Cargo.lock` 变更。启用后 `pmpd` 在启动前初始化并启动仅监听 `127.0.0.1` 的本地集群（非 root、Unix 数据目录 `0700`、trust + `sslmode=disable`），首次自动 initdb 并创建应用数据库，停机最后执行 `pg_ctl stop -m fast`（失败使停机非零退出），崩溃遗留集群下次启动复用；与外部 `database_url`/`PM_DATABASE_URL` 互斥，二进制缺失/权限不足/启动失败 fail-closed；`pmp-admin` 从配置推导同一 loopback URL。CI 新增 `embedded-pg-tests` job；Windows 暂仅代码路径适配，建议外部 PostgreSQL。
+- 内嵌 PostgreSQL 子进程成为**默认与推荐数据库模式**（`embedded_postgres`）：使用系统 `initdb`/`pg_ctl`/`createdb` 与现有 `tokio::process`，不新增 Rust 依赖或 `Cargo.lock` 变更。无外部 `database_url`/`PM_DATABASE_URL` 时，`pmpd` 在启动前初始化并启动仅监听 `127.0.0.1` 的本地集群（非 root、Unix 数据目录 `0700`、trust + `sslmode=disable`），首次自动 initdb 并创建应用数据库，停机最后执行 `pg_ctl stop -m fast`（失败使停机非零退出），崩溃遗留集群下次启动复用；二进制缺失/权限不足/启动失败 fail-closed。
+- 数据库选择与向后兼容：`embedded_postgres.enabled` 默认 `true`；显式外部 `database_url`（或 `PM_DATABASE_URL`/`PM_DATABASE_URL_FILE`）**优先**于内嵌默认，既有外部 PostgreSQL 配置无需修改继续工作；`embedded_postgres.enabled: false` 可显式声明外部模式（无外部 URL 时启动失败），内嵌字段仅在内嵌生效时校验。`pmpd --check-config` 新增 `database_mode = embedded|external|none` 生效模式；`--init-config` 默认生成内嵌模板，新增 `--external` 生成外部模板，`--embedded` 保留兼容；仓库根 `server_config.yml` 与首启模板默认内嵌；`pmp-admin` 按相同优先级推导 loopback URL（默认无 embedded 块时使用默认端口/库）。一键安装器（`install.sh`/`install.ps1`）当前默认行为保持不变（仍准备/要求外部 PostgreSQL），安装器默认内嵌的切换计划在后续版本提供。CI 新增 `embedded-pg-tests` job；Windows 暂仅代码路径适配，建议外部 PostgreSQL。
 
 ### Changed
 

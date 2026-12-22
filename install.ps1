@@ -15,6 +15,14 @@
     Commands are positional (default: install):
         install, upgrade, rollback, uninstall, doctor, version
 
+    Database note: pmpd defaults to the embedded PostgreSQL subprocess when no
+    external database_url is configured. This installer currently still
+    requires/provisions an external PostgreSQL URL (-DbUrl/-DbUrlFile) for
+    fresh installs and preserves it on upgrade; switching the installer
+    default to embedded (install PostgreSQL server binaries only and write an
+    embedded config, without creating a system role/database) is planned for a
+    follow-up release.
+
 .PARAMETER Version
     Release tag to install, for example v2.0.0. Default: latest (resolved from
     https://api.github.com/repos/HyperSynapseNetwork/Phira-mp-plus/releases/latest).
