@@ -24,6 +24,16 @@ use tracing::warn;
 /// the server before any validation.
 const MAX_CHART_AUDIO_BYTES: usize = 32 * 1024 * 1024;
 
+/// Audio extensions considered when selecting a chart audio entry.
+/// AAC/ADTS is intentionally excluded: there is no verified duration probe for
+/// it, and ADTS sync words can look like MP3 frames to a heuristic scanner. An
+/// `.aac`-only chart falls back to the 10000s + unavailable path instead of
+/// risking a plausible-but-wrong MP3-scan duration. M4A (ftyp) stays lofty-only
+/// and is not backed by a real fixture yet.
+const CHART_AUDIO_EXTS: [&str; 7] = [
+    ".mp3", ".flac", ".wav", ".ogg", ".oga", ".opus", ".m4a",
+];
+
 pub const PHIRA_RETRY_NOTICE: &str = "Phira服务器太烂了，我们正在重试以保证你的流畅体验";
 pub const PHIRA_LEGACY_502_MARKER: &str = "认证失败 502错误";
 pub const PHIRA_LEGACY_502_TEXT: &str =
@@ -518,6 +528,10 @@ fn detect_audio_container(audio: &[u8], ext_hint: Option<&str>) -> AudioContaine
             "flac" => return AudioContainer::Flac,
             "wav" => return AudioContainer::Wav,
             "m4a" | "mp4" => return AudioContainer::Mp4,
+            // ADTS/AAC: never let a `.aac` hint fall through to the MP3 sync
+            // heuristic; only the lofty fallback is attempted (currently
+            // unverified, normally returning None -> 10000s fallback).
+            "aac" => return AudioContainer::Unknown,
             _ => {}
         }
     }
@@ -1439,9 +1453,6 @@ impl PhiraRetryClient {
         // 4. Walk central directory, collect audio entries, then prefer a
         // non-preview entry (largest wins) so `preview`/`demo` files cannot
         // shadow the playable chart audio.
-        const AUDIO_EXTS: [&str; 8] = [
-            ".mp3", ".flac", ".wav", ".ogg", ".oga", ".opus", ".m4a", ".aac",
-        ];
         let mut candidates: Vec<(ZipEntry, String)> = Vec::new();
         let mut pos = 0usize;
         while let Some(header) = pos.checked_add(46).and_then(|end| central.get(pos..end)) {
@@ -1466,7 +1477,7 @@ impl PhiraRetryClient {
             pos = name_end
                 .checked_add(entry.extra_len as usize)?
                 .checked_add(u16::from_le_bytes([header[32], header[33]]) as usize)?;
-            if !AUDIO_EXTS
+            if !CHART_AUDIO_EXTS
                 .iter()
                 .any(|e| filename.to_ascii_lowercase().ends_with(e))
             {
@@ -2173,6 +2184,31 @@ mod tests {
         assert_eq!(
             detect_audio_container(b"plain bytes", None),
             AudioContainer::Unknown
+        );
+    }
+
+    #[test]
+    fn aac_is_not_treated_as_mp3_or_selected_as_audio_entry() {
+        // ADTS sync word (0xFFF1...) with an `.aac` hint must not enter the MP3
+        // scan heuristic; only lofty fallback is possible.
+        let adts = b"\xff\xf1\x50\x80\x00\x1f\xfc\x00\x00\x00";
+        assert_eq!(
+            detect_audio_container(adts, Some("aac")),
+            AudioContainer::Unknown
+        );
+        let probe = probe_audio_detailed(adts, Some("aac"));
+        assert_eq!(probe.container, "unknown");
+        assert_eq!(
+            probe.scan_secs, None,
+            "AAC/ADTS must not be scanned as MP3 frames: {probe:?}"
+        );
+        // Entries: `.aac` is excluded; M4A stays lofty-only.
+        assert!(!CHART_AUDIO_EXTS.contains(&".aac"));
+        assert!(CHART_AUDIO_EXTS.contains(&".m4a"));
+        let entries = vec![(zip_entry(5_000, 0), "chart.aac".to_string())];
+        assert!(
+            select_audio_entry(&entries).is_none(),
+            ".aac-only chart must fall back to Unavailable/10000s"
         );
     }
 
