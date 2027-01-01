@@ -570,6 +570,7 @@ pub fn send_welcome(
         texts.push(text);
     }
 
+    let texts = crate::message_display::decorate_welcome_messages(&lang, texts);
     let line_count = texts.len();
 
     // Send all welcome messages in order in a single spawned task.

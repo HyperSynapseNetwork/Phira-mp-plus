@@ -37,6 +37,7 @@ fn read_doc_required(filename: &str) -> String {
 fn required_docs_exist() {
     for doc in &[
         "features.md",
+        "message-display.md",
         "deployment.md",
         "api.md",
         "cli.md",

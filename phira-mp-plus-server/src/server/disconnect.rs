@@ -78,11 +78,12 @@ impl PlusServerState {
         {
             let language = session.user.lang.0.to_string();
             let message = crate::session_auth::ban_rejection_message(&language, reason);
+            let content = crate::message_display::system_message(&session.user.lang, &message);
             let _ = session
                 .stream
                 .send_and_flush(ServerCommand::Message(phira_mp_common::Message::Chat {
                     user: 0,
-                    content: message,
+                    content,
                 }))
                 .await;
         }
@@ -120,11 +121,12 @@ impl PlusServerState {
         for (_, session) in &targets {
             let language = session.user.lang.0.to_string();
             let message = crate::session_auth::ban_rejection_message(&language, reason);
+            let content = crate::message_display::system_message(&session.user.lang, &message);
             let _ = session
                 .stream
                 .send_and_flush(ServerCommand::Message(phira_mp_common::Message::Chat {
                     user: 0,
-                    content: message,
+                    content,
                 }))
                 .await;
         }
@@ -298,6 +300,7 @@ pub(crate) async fn run_admin_kick_user(
         let mut args = fluent::FluentArgs::new();
         args.set("reason", reason);
         let content = crate::l10n::translate_system(&session.user.lang, "kicked-by-admin", &args);
+        let content = crate::message_display::system_message(&session.user.lang, &content);
         let message = ServerCommand::Message(phira_mp_common::Message::Chat { user: 0, content });
         let _ = tokio::time::timeout(
             std::time::Duration::from_secs(2),

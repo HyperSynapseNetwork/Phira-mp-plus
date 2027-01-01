@@ -1212,11 +1212,7 @@ async fn cmd_broadcast_room(state: &Arc<PlusServerState>, params: &Value) -> Res
             .ok_or_else(|| "room not found".to_string())?
     };
 
-    room.send(phira_mp_common::Message::Chat {
-        user: 0,
-        content: message.to_string(),
-    })
-    .await;
+    room.send_room_broadcast(message).await;
 
     Ok(serde_json::json!({"ok": true, "room_id": room_id}))
 }
@@ -1235,15 +1231,7 @@ async fn cmd_broadcast_user(state: &Arc<PlusServerState>, params: &Value) -> Res
 
     match user {
         Some(user) => {
-            user.try_send(
-                phira_mp_common::ServerCommand::Message(phira_mp_common::Message::Chat {
-                    user: 0,
-                    content: message.to_string(),
-                }),
-                // 管理消息非房间状态事件，cutover 不适用。
-                None,
-            )
-            .await;
+            user.send_admin_message(message).await;
             Ok(serde_json::json!({"ok": true, "user_id": user_id}))
         }
         None => Err("user not found".to_string()),

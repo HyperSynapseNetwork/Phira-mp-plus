@@ -11,6 +11,7 @@
 
 ### Changed
 
+- 系统聊天显示统一与去重：欢迎语首条加本地化 `[欢迎]` 前缀，谱面信息加 `[谱面]`，结算排行合并为 `[结算]` 多行消息（每条 ≤20 行/≤1500 字符，超长拆为最多 2 条并带续行前缀，赛事模式仍抑制），系统通知/封禁/踢出/关房/重试/关服统一加 `[系统]`，`_<命令>` 与聊天 `/` 管理 CLI 回显聚合/截断为最多 20 行/1500 字符（首条保留 `[CLI] > 命令` 并附截断说明，`pmp exec`/OpenUDS 512 行 API 不变）；`broadcast all/room/user` 在 CLI 与 OpenUDS 入口统一使用三语本地化前缀 `[系统广播]`/`[房间广播]`/`[管理员消息]`，房间广播写入 `chat_history` 的内容与发送内容一致；Phira 重试通知与 `phira-retry-notice` 文案统一；新增[消息显示契约](docs/message-display.md)。
 - 持久化精简：取消自研本地 WAL/dead-letter（`persistence/wal/`、marker、DLQ、WAL replay/compact/ACK、恢复扫描器及 `wal inspect`/`dead-letter list/replay` 命令），PostgreSQL 成为唯一持久化权威。权威事件（`UserAuthenticated`、`UserOffline`、`UserDisconnect`、`RoundCompleted`、`RoomSnapshot`）由有界 FIFO 持久化 worker 直接执行 PostgreSQL 事务，**提交成功后才向调用方 ACK**；重试耗尽返回错误并使 `/health/ready` 降级；非权威审计/统计事件 best-effort 写入，队列满或失败丢弃并计数。Touch/Judge 用户数据保留：`mp_round_player_data`、`mp_runtime_telemetry_*` 与 `HighFrequencyWriter` 批量写入路径不变。
 - 升级 fail-closed：启动恢复新增 `legacy-artifact-check`，检测旧版本遗留的非空 `data/persistence-worker.wal.jsonl` / `data/persistence-dead-letter.jsonl`、遗留 replay/临时文件或非 clean marker 时拒绝启动（文件不重放、不删除），需先用旧版本清空或显式传 `--ignore-legacy-wal`。
 - 配置/备份/CLI：移除 `runtime.persistence_wal_path`、`runtime.persistence_dead_letter_path`、`runtime.startup_recovery_timeout_secs`（旧配置中的这些字段被忽略）；`pmp-admin` 备份/恢复不再包含 WAL/DLQ 与 `--allow-empty`，仅保留 config/extensions/plugins/PostgreSQL dump；`runtime` 诊断与 `/health/ready` 改报直接 PostgreSQL 写入指标（权威失败次数、丢弃计数、worker 降级/关闭）。

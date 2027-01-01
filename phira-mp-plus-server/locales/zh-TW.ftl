@@ -40,6 +40,11 @@ cli-command-not-found = 未知命令：{ $name }
 cli-plugin-enabled = 插件 '{ $name }' 已啟用
 cli-plugin-disabled = 插件 '{ $name }' 已停用
 cli-plugin-reloaded = 所有插件已重新載入（已載入 { $count } 個）
+cli-prefix = [CLI]
+cli-chat-truncated = （輸出過長，共 { $total } 行；完整輸出見控制台/日誌）
+cli-continuation-pending = 已暫存續行；下一條命令需以 -- 開頭
+cli-continuation-error = 上一條命令以 -- 結尾，下一條必須以 -- 開頭；已取消續行
+cli-empty-command = 空指令
 
 # ── 伺服器訊息 ──
 
@@ -65,16 +70,22 @@ host-set-to-system = 房主已設為系統
 admin-started-game = 伺服器已發起遊戲，請加載譜面並點擊準備
 game-start-failed-retry = 遊戲啟動失敗，請重新點擊準備重試
 result-summary = 完成率：{ $passed }/{ $total } 已完成
+result-prefix = [結算]
 result-ranking-title = ▸ { $chart_name } 排行
 result-player-line = #{ $rank }. { $name }  { $score }分  準確率 { $accuracy }%  ±{ $std }ms{ $fc }{ $status }
 result-detail-line =     Perfect:{ $perfect }  Good:{ $good }  Bad:{ $bad }  Miss:{ $miss }  MaxCombo:{ $max_combo }
 result-aborted = 放棄
 result-fc = FC
+result-continuation = 排行（續）
+result-overflow = ……另有 { $count } 名玩家未顯示（完整結果見控制台/日誌）
 kicked-by-admin = 你已被管理員踢出伺服器：{ $reason }
 room-closed-by-admin = 房間已被管理員關閉
 user-kicked-from-room = 用戶 { $name } 已被管理員踢出房間
 user-moved-to-room = 用戶 { $name } 已被管理員強制轉移到本房間
 system-broadcast-prefix = [系統廣播]
+room-broadcast-prefix = [房間廣播]
+admin-message-prefix = [管理員訊息]
+system-prefix = [系統]
 
 # ── 歡迎語 ──
 
@@ -91,6 +102,7 @@ welcome-cycling = 循環
 welcome-room-line = { $room }{ $flags }(房主:{ $host } [{ $players }/{ $max }])
 welcome-playtime-value = { $hours }h
 welcome-rank-line = #{ $rank } { $name }  { $hours }h
+welcome-prefix = [歡迎]
 welcome-greeting-night = 夜深了，記得早點休息喔～
 welcome-greeting-morning = 早安，今天也要元氣滿滿～
 welcome-greeting-noon = 午安，記得好好吃飯～
@@ -103,6 +115,7 @@ welcome-random-3 = 願你的每一局都打出好成績～
 # ── 譜面資訊 ──
 
 chart-info-line = 譜師:{ $charter }    曲師:{ $composer }    難度: { $level }{ $rating }{ $updated }
+chart-info-prefix = [譜面]
 chart-rating =     評分: { $rating }
 chart-updated =     譜面更新: { $date }
 

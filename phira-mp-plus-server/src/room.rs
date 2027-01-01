@@ -432,6 +432,23 @@ impl Room {
         .await;
     }
 
+    /// Broadcast an admin room-wide announcement.
+    ///
+    /// The localized prefix is chosen from the first receiving member's
+    /// language, and the exact same content is both delivered to every member
+    /// and stored in `chat_history`, so replay matches what was sent.
+    pub async fn send_room_broadcast(&self, message: &str) {
+        let users = self.users().await;
+        let monitors = self.monitors().await;
+        let lang = users
+            .first()
+            .or_else(|| monitors.first())
+            .map(|member| member.lang.clone())
+            .unwrap_or_default();
+        let content = crate::message_display::broadcast_room_content(&lang, message);
+        self.send(Message::Chat { user: 0, content }).await;
+    }
+
     /// Broadcast a localized system message to all users and monitors.
     /// Pre-translates with `translate(&lang)` for each recipient, then sends in batch.
     pub async fn send_system_msg(
@@ -443,7 +460,8 @@ impl Room {
         // 事件产生时绑定权威 room_seq（emit-time binding）。
         let room_seq = Some(self.last_room_seq.load(Ordering::Relaxed));
         for user in users.iter().chain(monitors.iter()) {
-            let content = translate(&user.lang);
+            let content =
+                crate::message_display::system_message(&user.lang, &translate(&user.lang));
             user.try_send(
                 ServerCommand::Message(Message::Chat { user: 0, content }),
                 room_seq,

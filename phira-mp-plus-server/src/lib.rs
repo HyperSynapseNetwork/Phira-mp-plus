@@ -55,6 +55,7 @@ pub mod history;
 pub mod internal_hooks;
 pub mod l10n;
 pub mod logging;
+pub mod message_display;
 pub(crate) mod official_client_compat;
 pub mod openuds;
 pub mod persistence;
