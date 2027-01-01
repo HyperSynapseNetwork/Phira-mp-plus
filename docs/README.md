@@ -10,7 +10,7 @@
 2. [配置参考](reference/config.md)：全量配置项/默认值/示例、`compatibility`/`welcome`/`runtime`/`idle` 等分组与加载规则。
 3. [CLI 手册](cli.md)：`pmpd`/`pmp` 用法、管理控制台命令、`pmp-admin` 备份恢复、基准测试与自动更新。
 4. [功能总览](features.md)：PMP 相对官方 phira-mp 的新增行为（房间/游玩、认证、插件、持久化、OpenUDS、自动更新等）。
-5. [配置 Schema](operations/config-schema.json)：`server_config.yml` 的机器可读字段、类型与默认值。
+5. [配置 Schema](operations/config-schema.json)：`server_config.yml` 的机器可读字段、类型、默认值与 `x-pmp-tier` 分层元数据。
 6. [隐私政策](privacy-policy.md) / [SECURITY](../SECURITY.md)：数据收集、保留期限与安全报告流程。
 
 ### 插件作者
@@ -34,7 +34,7 @@
 1. [CONTRIBUTING](../CONTRIBUTING.md)：反馈、PR 流程、本地门禁与发布说明。
 2. [AGENTS.md](../AGENTS.md)：仓库结构、入口与状态 owner、构建/测试命令、关键不变量。
 3. [架构](development/architecture.md)：系统边界、代码地图、Actor/持久化/插件与关键不变量；持久化模型见[持久化与数据一致性](development/persistence.md)，数据表见[数据存储总览](development/data-model.md)。
-4. [测试指南](development/testing.md)：23 个集成测试 target、PostgreSQL/内嵌 PG 测试、CI job 与单跑方式。
+4. [测试指南](development/testing.md)：24 个集成测试 target、PostgreSQL/内嵌 PG 测试、CI job 与单跑方式。
 5. [文档贡献指南](development/docs-contributing.md)：文档归属、自动校验、写作/格式、按改动类型的检查清单、迁移与术语约定（改文档前先读）。
 6. 对外 API 参考页：[HTTP / SSE / WebSocket](reference/http-api.md)、[插件 API](reference/plugin-api.md)、[OpenUDS](reference/openuds.md)。
 7. [错误码与 CLI 参考（英文）](development/error-codes.en.md) 与 [CHANGELOG](../CHANGELOG.md)。
@@ -43,7 +43,7 @@
 
 1. [SECURITY](../SECURITY.md)、[隐私政策](privacy-policy.md)。
 2. [版本策略](versioning.md)、[AGENTS.md](../AGENTS.md) 的“源码事实索引”。
-3. 文档/契约校验入口：`scripts/check-docs.py` 与 `phira-mp-plus-server/tests/docs_contracts.rs`。
+3. 文档/契约校验入口：`scripts/check-docs.py`、`phira-mp-plus-server/tests/docs_contracts.rs` 与 `phira-mp-plus-server/tests/config_schema_contracts.rs`。
 
 ## 文档清单
 
@@ -90,8 +90,9 @@
 
 - **一事实一归属**：配置字段与默认值以 [`docs/operations/config-schema.json`](operations/config-schema.json) 和 `phira-mp-plus-server/src/server/config.rs` 为准，参考说明集中写 [`docs/reference/config.md`](reference/config.md)（部署/运维步骤写 [`docs/deployment.md`](deployment.md)）；WIT 接口/函数以 `wit/phira-plugin.wit` 为准，能力以 `phira-mp-plus-server/src/capabilities/mod.rs` 为单一源；CLI 命令以 `phira-mp-plus-server/src/cli/commands/specs/` 为准并集中写 [`docs/cli.md`](cli.md)；测试入口集中写 [`docs/development/testing.md`](development/testing.md)。其它文档只保留摘要并链接到归属页，避免多处手写漂移。
 - **自动校验**（改文档后至少运行第一项；涉及文档契约时以 CI `check` job 为准）：
-  - `python3 scripts/check-docs.py`：Markdown 相对链接、`docs/`/`src/`/`scripts/` 路径、`cargo test --test` target、`install.sh` 选项、`pmpd [OPTIONS]` 块、WIT 接口/宿主函数计数、能力表三处一致性、`cli.md` 命令标题、README 性能块与禁用词。
+  - `python3 scripts/check-docs.py`：Markdown 相对链接、`docs/`/`src/`/`scripts/` 路径、`cargo test --test` target、`install.sh` 选项、`pmpd [OPTIONS]` 块、WIT 接口/宿主函数计数、能力表三处一致性、`cli.md` 命令标题、配置 schema/模板/参考表/tier 分组与默认值抽检（`check_config_drift`）、README 性能块与禁用词。
   - `phira-mp-plus-server/tests/docs_contracts.rs`：README、`docs/`、`server_config.yml`、`config-schema.json` 的契约断言（含负对照）；由 CI `check` job 的 `cargo test --locked --workspace --all-features` 执行。
+  - `phira-mp-plus-server/tests/config_schema_contracts.rs`：配置 schema 默认值/顶层键/`x-pmp-tier` 元数据与 `PlusConfig`、`PhiraHttpPolicy`、`CONFIG_SUMMARY_ROWS`、`validate()` 范围的对齐测试（含负对照）；同样由 CI `check` job 执行。
   - `python3 scripts/check-versioning.py --check`、`tests/wit_abi_contracts.rs`：版本轴与 WIT/ABI 一致性。
 - **不要手改生成内容**：`README.md` 的 `<!-- BENCHMARK:START -->` / `<!-- BENCHMARK:END -->` 之间由 `scripts/update-readme-benchmark.py` 生成，仅通过该脚本更新；`docs/api.md` 的接口概览与 Capability 映射表、`docs/reference/plugin-api.md` 的逐接口参考需与 WIT、能力单一源保持一致（`scripts/check-docs.py` 会校验接口概览与能力表）。
 - **链接与路径**：使用相对路径；文档中写到的 `docs/...`、`src/...`（相对 `phira-mp-plus-server/`）、`scripts/...` 路径必须真实存在；移动/重命名文档时同步更新所有入链与 `scripts/check-docs.py`/`tests/docs_contracts.rs` 中的路径。

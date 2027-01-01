@@ -166,52 +166,72 @@ wasm_runtime:
 
 ## 配置项说明
 
+配置项按 `necessary`（必要）/ `main`（常用）/ `side`（高级）三层分组，与 `pmpd --check-config` 的生效摘要分组及 [`operations/config-schema.json`](../operations/config-schema.json) 的 `x-pmp-tier` 元数据一致。层级只是展示分组，YAML 仍使用顶层键（不存在 `necessary:`/`main:`/`side:` 嵌套键）。
+
+### necessary（必要）
+
+不确认/不设置就跑不起来或对外不可用：数据库二选一、监听端口/地址、Phira API 上游。
+
 | 配置项 | 类型 | 默认值 | 说明 |
 |---|---:|---:|---|
-| `profile` | `String` | `development` | 运行配置档：`development` / `staging` / `production`。`production` 额外校验：`http_bind_address` 不能为 `0.0.0.0`，且必须设置有限的 `max_rooms`（同时把 `max_rooms` 设为正整数）。 |
 | `port` | `u16` | `12346` | TCP 游戏协议监听端口。Phira 客户端连接这个端口。 |
 | `http_port` | `u16` | `12347` | PMP HTTP/SSE/WebSocket 端口 |
-| `cors_allow_origins` | `Vec<String>` | `[]` | 允许跨域调用 HTTP API 的浏览器 Origin（如 `https://hns.example`）；默认同源 only。 |
 | `http_bind_address` | `String` | `127.0.0.1` | HTTP/SSE/WebSocket 监听地址。默认仅本机；直接对外需显式改为 `0.0.0.0` 或具体网卡地址。 |
-| `trusted_forwarded_http_port` | `u16` | `0` | 可信转发头（`X-Forwarded-For`）兼容监听端口；`0` 禁用；不是 PROXY protocol v1/v2。启用时需 `http_port > 0` 且不能与 `port`/`http_port` 冲突。 |
-| `proxy_allow_cidr` | `String?` | 无 | 逗号分隔的 HAProxy PROXY protocol v1/v2 来源 CIDR 白名单；仅从这些来源读取 PROXY 头并用其客户端地址做认证/限速；须部署在可信网络内。 |
-| `monitors` | `Vec<i32>` | `[]` | Phira 用户 ID 白名单，允许用 room monitor 协议旁观的用户；可通过 `config reload` 热更新，重载后下一次 `JoinRoom{monitor:true}` 立即按新名单判定（白名单 Normal 账号兼容官方 `TeamFlos/phira-monitor`）。 |
 | `phira_api_endpoint` | `String` | `https://phira.5wyxi.com` | 全局 Phira API 地址。认证默认访问它；房间未配置覆盖时，查谱面、查成绩也访问它。 |
-| `plugins_dir` | `String` | `plugins` | WASM 插件目录。服务端启动时会自动创建。 |
-| `extensions_file` | `String?` | `data/extensions.json` | 扩展数据持久化 JSON 路径。 |
-| `cli_enabled` | `bool` | `true` | 已弃用：管理控制台已拆分到独立 `pmp` 客户端（经 OpenUDS 连接）；该键保留兼容，不再启动进程内控制台。 |
-| `chat_enabled` | `bool` | `true` | 是否允许聊天；可通过 `config reload` 热更新。 |
+| `database_url` | `String` | `""`（空） | 外部 PostgreSQL 连接串（可选；大服/托管数据库/已有实例），格式 `postgres://user:password@host:port/dbname`。非空时**优先于内嵌默认**并忽略 `embedded_postgres` 配置（旧外部配置无需改动仍可工作）；也可通过 `PM_DATABASE_URL`/`PM_DATABASE_URL_FILE` 提供。留空且 `embedded_postgres.enabled: true` 时使用默认内嵌 PG；留空且 `enabled: false` 时启动失败。外部模式数据库需预先创建（PMP 只执行迁移，不会建库）。 |
+| `embedded_postgres` | `object` | 开启（`enabled: true`） | 内嵌 PostgreSQL 子进程配置：`{ enabled, data_dir, port, user, database, binaries_dir?, timeout_secs }`。默认在无外部 `database_url`/`PM_DATABASE_URL` 时启用，由 `pmpd` 调用系统 `initdb`/`pg_ctl`/`createdb` 管理 loopback-only 本地集群（非 root 运行，Unix 数据目录 `0700`，首次自动 initdb/createdb，停机 `pg_ctl stop -m fast`）；与外部 URL 同时存在时外部 URL 优先、内嵌配置被忽略且不参与校验；`enabled: false` 表示只允许外部 PostgreSQL（无外部 URL 则 fail-closed）。详见「内嵌 PostgreSQL 子进程」。 |
+
+### main（常用）
+
+多数服主会改或需要知道的：房间/游玩、管理/欢迎语、开关、限流、日志、OpenUDS、自动更新、插件目录。
+
+| 配置项 | 类型 | 默认值 | 说明 |
+|---|---:|---:|---|
 | `max_rooms` | `usize?` | 不限制 | 最大房间数。达到上限后会拒绝继续创建房间；`production` profile 必须设为正整数。 |
 | `max_users_per_room` | `usize?` | 不限制 | 每个房间最大玩家数；设置时必须大于 0 且不超过 `max_sessions`。 |
-| `play_history_cache_size` | `usize` | `100` | 每房间内存保留的最近游玩轮次上限（房间信息 `rounds` 展示用）。 |
-| `chat_history_limit` | `usize` | `50` | 每房间内存保留的最近聊天消息条数（新人加入时回放；0 = 不缓存）。 |
 | `ready_countdown_secs` | `u64` | `60` | 准备倒计时（秒）：发起游戏后未在此时长内准备的玩家自动弃权。 |
 | `playing_timeout_offset_secs` | `u64` | `60` | 对局超时相对谱面时长的额外宽限（秒）；谱面时长未知时回退 10000s；开赛后首个完成者会再顺延一个 offset。 |
 | `room_creation_enabled` | `bool` | `true` | 是否允许玩家建房；`false` 时只有管理员可通过 CLI 创建房间。可由 `roomcreation` 运行时开关切换。 |
+| `chat_enabled` | `bool` | `true` | 是否允许聊天；可通过 `config reload` 热更新。 |
+| `chat_history_limit` | `usize` | `50` | 每房间内存保留的最近聊天消息条数（新人加入时回放；0 = 不缓存）。 |
+| `play_history_cache_size` | `usize` | `100` | 每房间内存保留的最近游玩轮次上限（房间信息 `rounds` 展示用）。 |
+| `welcome` | `object` | 内置国际化默认 | 欢迎语配置（`messages`/`show_time`/`time_format`/`humanize`/`random_messages`）；缺省回落内置国际化并随版本更新；`humanize` 默认开；见下文「欢迎语」。 |
+| `server_name` | `String?` | 未设置 | 服务器展示名称，可用于欢迎语等场景。 |
+| `admin_phira_ids` | `Vec<i32>` | `[]` | 游戏内管理员 Phira ID。管理员可在创建房间弹窗输入 `_命令` 执行 CLI 命令。 |
+| `monitors` | `Vec<i32>` | `[]` | Phira 用户 ID 白名单，允许用 room monitor 协议旁观的用户；可通过 `config reload` 热更新，重载后下一次 `JoinRoom{monitor:true}` 立即按新名单判定（白名单 Normal 账号兼容官方 `TeamFlos/phira-monitor`）。 |
+| `filtered_player_ids` | `Vec<i32>` | `[]` | 全局过滤玩家（如测试站 Bot）：不计游玩时长/排行榜/房间历史/领域事件，只计入在线数与访问人次；自动更新空闲判定剔除；已有数据启动时自动清除。 |
+| `openuds` | `object` | 默认启用 | 本地控制面（Unix 域套接字 / Windows 命名管道）：`enabled`/`socket_path`/`auth_token`/`max_connections`/`event_buffer_size`/`heartbeat_interval_secs`；见下文「TUI / 终端相关配置」与 [OpenUDS 本地控制 API 参考](openuds.md)。 |
+| `connection_rate_limit` | `u32` | `30` | 每个统计窗口内允许的连接次数。 |
+| `connection_rate_window` | `u32` | `10` | 连接限速窗口，单位秒。 |
+| `auto_update` | `object` | 见[部署与运维](../deployment.md)的「自动更新（`auto_update`）」 | 自动更新配置（默认关闭）。 |
+| `log_retention_days` | `u32` | `7` | `log/` 日志保留天数（已完成日打包成 tar.gz，超保留期的明文/归档删除；0 = 不清理），默认 7 天。 |
+| `plugins_dir` | `String` | `plugins` | WASM 插件目录。服务端启动时会自动创建。 |
+
+### side（高级）
+
+默认无需修改；安全开关、兼容、容量上限、代理/CORS、DB 池/路径覆盖、保留策略、WASM/runtime/idle/弃用键。
+
+| 配置项 | 类型 | 默认值 | 说明 |
+|---|---:|---:|---|
+| `profile` | `String` | `development` | 运行配置档：`development` / `staging` / `production`。`production` 额外校验：`http_bind_address` 不能为 `0.0.0.0`，且必须设置有限的 `max_rooms`（同时把 `max_rooms` 设为正整数）。 |
 | `max_sessions` | `usize` | `4096` | 在线/已注册会话硬上限；容量名额从认证前预留到 Session 生命周期结束。 |
 | `max_pending_auth` | `usize` | `256` | 并发认证握手上限；必须大于 0 且不超过 `max_sessions`。 |
 | `graceful_shutdown_timeout_secs` | `u64` | `20` | 会话通知、插件事件、持久化 flush 和后台任务退出共享的总时限；范围 1..=20，必须低于 systemd/Compose 的 30s 外部停止超时。 |
-| `log_retention_days` | `u32` | `7` | `log/` 日志保留天数（已完成日打包成 tar.gz，超保留期的明文/归档删除；0 = 不清理），默认 7 天。 |
-| `connection_rate_limit` | `u32` | `30` | 每个统计窗口内允许的连接次数。 |
-| `connection_rate_window` | `u32` | `10` | 连接限速窗口，单位秒。 |
-| `database_url` | `String` | `""`（空） | 外部 PostgreSQL 连接串（可选；大服/托管数据库/已有实例），格式 `postgres://user:password@host:port/dbname`。非空时**优先于内嵌默认**并忽略 `embedded_postgres` 配置（旧外部配置无需改动仍可工作）；也可通过 `PM_DATABASE_URL`/`PM_DATABASE_URL_FILE` 提供。留空且 `embedded_postgres.enabled: true` 时使用默认内嵌 PG；留空且 `enabled: false` 时启动失败。外部模式数据库需预先创建（PMP 只执行迁移，不会建库）。 |
-| `embedded_postgres` | `object` | 开启（`enabled: true`） | 内嵌 PostgreSQL 子进程配置：`{ enabled, data_dir, port, user, database, binaries_dir?, timeout_secs }`。默认在无外部 `database_url`/`PM_DATABASE_URL` 时启用，由 `pmpd` 调用系统 `initdb`/`pg_ctl`/`createdb` 管理 loopback-only 本地集群（非 root 运行，Unix 数据目录 `0700`，首次自动 initdb/createdb，停机 `pg_ctl stop -m fast`）；与外部 URL 同时存在时外部 URL 优先、内嵌配置被忽略且不参与校验；`enabled: false` 表示只允许外部 PostgreSQL（无外部 URL 则 fail-closed）。详见「内嵌 PostgreSQL 子进程」。 |
+| `cors_allow_origins` | `Vec<String>` | `[]` | 允许跨域调用 HTTP API 的浏览器 Origin（如 `https://hns.example`）；默认同源 only。 |
+| `trusted_forwarded_http_port` | `u16` | `0` | 可信转发头（`X-Forwarded-For`）兼容监听端口；`0` 禁用；不是 PROXY protocol v1/v2。启用时需 `http_port > 0` 且不能与 `port`/`http_port` 冲突。 |
+| `proxy_allow_cidr` | `String?` | 无 | 逗号分隔的 HAProxy PROXY protocol v1/v2 来源 CIDR 白名单；仅从这些来源读取 PROXY 头并用其客户端地址做认证/限速；须部署在可信网络内。 |
 | `db_max_connections` | `u32` | `10` | PostgreSQL 连接池上限，范围 1..=1000。高并发部署按实际连接需求提高。 |
 | `db_acquire_timeout_ms` | `u64` | `5000` | 从连接池获取连接的最长等待时间（毫秒），范围 1..=60000。 |
 | `db_statement_timeout_ms` | `u64` | `15000` | 每条池连接生效的 PostgreSQL `statement_timeout`（毫秒）；0 表示禁用。单条语句超过该预算会报错而不是无限占用连接。 |
 | `db_lock_timeout_ms` | `u64` | `5000` | 每条池连接生效的 PostgreSQL `lock_timeout`（毫秒）；0 表示禁用。等锁超时返回错误而不是长期挂起。 |
 | `db_idle_in_transaction_timeout_ms` | `u64` | `30000` | 每条池连接生效的 PostgreSQL `idle_in_transaction_session_timeout`（毫秒）；0 表示禁用。事务空闲超时后连接被服务端回收，避免脏连接长期占用池。 |
+| `extensions_file` | `String?` | `data/extensions.json` | 扩展数据持久化 JSON 路径。 |
+| `cli_enabled` | `bool` | `true` | 已弃用：管理控制台已拆分到独立 `pmp` 客户端（经 OpenUDS 连接）；该键保留兼容，不再启动进程内控制台。 |
 | `table_retention` | `map` | 事件/遥测 30 天 | 每表保留策略：`{ max_rows?: u64, days?: u32, time_col?: string }`；**仅对内置白名单表与合法时间列生效**（`db.rs` 的 `RETENTION_TABLES`），未知表/未知时间列会跳过并记录告警；`time_col` 缺省时该表跳过（`days`/`max_rows` 不生效），清理按 `(time_col, 主键)` 分批执行。默认（DEC-08）仅清理 `mp_events`、`mp_runtime_telemetry_batches`、`mp_runtime_telemetry_items`（`days: 30`，`created_at`），核心数据永久保留；显式条目按表覆盖默认值（`days: 0` 关闭该表默认清理）。旧的全局 retention_days / table_row_caps 配置已移除，未知字段会被忽略。 |
+| `wasm_runtime` | `object` | 见下文「WASM 运行时限制」 | WASM 插件运行时资源限制。 |
 | `runtime` | `object` | 见下文 | 持久化内部策略（持久化队列、Phira HTTP、Touch/Judge 批写）；见下文「持久化内部策略」。 |
 | `idle` | `object` | 见下文 | 会话超时与断线宽限（配置组名 `idle` 为历史命名，**不是低功耗/空载模式开关**）；见下文「会话与断线超时」。 |
-| `server_name` | `String?` | 未设置 | 服务器展示名称，可用于欢迎语等场景。 |
-| `admin_phira_ids` | `Vec<i32>` | `[]` | 游戏内管理员 Phira ID。管理员可在创建房间弹窗输入 `_命令` 执行 CLI 命令。 |
-| `filtered_player_ids` | `Vec<i32>` | `[]` | 全局过滤玩家（如测试站 Bot）：不计游玩时长/排行榜/房间历史/领域事件，只计入在线数与访问人次；自动更新空闲判定剔除；已有数据启动时自动清除。 |
-| `welcome` | `object` | 内置国际化默认 | 欢迎语配置（`messages`/`show_time`/`time_format`/`humanize`/`random_messages`）；缺省回落内置国际化并随版本更新；`humanize` 默认开；见下文「欢迎语」。 |
 | `compatibility` | `object` | 见下文 | 官方客户端兼容时序参数（最低响应延迟、命令/认证 deadline、认证屏障等）；见下文「官方客户端兼容」。 |
-| `openuds` | `object` | 默认启用 | 本地控制面（Unix 域套接字 / Windows 命名管道）：`enabled`/`socket_path`/`auth_token`/`max_connections`/`event_buffer_size`/`heartbeat_interval_secs`；见下文「TUI / 终端相关配置」与 [OpenUDS 本地控制 API 参考](openuds.md)。 |
-| `wasm_runtime` | `object` | 见下文「WASM 运行时限制」 | WASM 插件运行时资源限制。 |
-| `auto_update` | `object` | 见[部署与运维](../deployment.md)的「自动更新（`auto_update`）」 | 自动更新配置（默认关闭）。 |
 
 端口校验规则：`port`、`http_port` 和启用后的 `trusted_forwarded_http_port` 不能冲突；设置 `trusted_forwarded_http_port > 0` 时必须同时启用 `http_port`。`trusted_forwarded_http_port` 只解析可信代理写入的 `X-Forwarded-For`，不实现 PROXY v1/v2。`max_rooms` 与 `max_users_per_room` 若设置，必须大于 0；`max_sessions`、`max_pending_auth` 和关闭时限也必须为正。`max_rooms` 同时约束客户端建房与管理端/WIT 创建空房。
 
@@ -492,4 +512,3 @@ MALLOC_CONF=background_thread:true,dirty_decay_ms:3000,muzzy_decay_ms:3000,stats
 | `log/` | 运行日志目录（按 `log_retention_days` 清理）。 |
 | `welcome`（server_config.yml 段） | 欢迎语每语言配置（单文件；缺省用内置国际化，随版本更新）。 |
 | `THIRDPARTY_LICENSES` | 版权归属与第三方依赖许可证声明。 |
-

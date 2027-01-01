@@ -1,33 +1,18 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "Phira-mp+ Configuration",
-  "description": "Schema for server_config.yml. Unknown fields are ignored. PostgreSQL defaults to the managed embedded_postgres subprocess; an explicit database_url (or PM_DATABASE_URL/PM_DATABASE_URL_FILE) takes precedence and selects external PostgreSQL.",
+  "description": "Schema for server_config.yml. Unknown fields are ignored. PostgreSQL defaults to the managed embedded_postgres subprocess; an explicit database_url (or PM_DATABASE_URL/PM_DATABASE_URL_FILE) takes precedence and selects external PostgreSQL. x-pmp-tier and x-pmp-order are presentation annotations (necessary/main/side, aligned with pmpd --check-config and docs/reference/config.md); all keys stay flat top-level YAML keys, never nested tiers.",
   "type": "object",
   "properties": {
-    "profile": { "type": "string", "enum": ["development", "staging", "production"], "default": "development" },
-    "port": { "type": "integer", "minimum": 1, "maximum": 65535, "default": 12346 },
-    "http_port": { "type": "integer", "minimum": 0, "maximum": 65535, "default": 12347 },
-    "http_bind_address": { "type": "string", "default": "127.0.0.1" },
-    "monitors": { "type": "array", "items": { "type": "integer" }, "default": [] },
-    "cors_allow_origins": { "type": "array", "items": { "type": "string" }, "default": [] },
-    "trusted_forwarded_http_port": { "type": "integer", "minimum": 0, "maximum": 65535, "default": 0 },
-    "proxy_allow_cidr": { "oneOf": [{ "type": "null" }, { "type": "string" }], "default": null },
-    "max_sessions": { "type": "integer", "minimum": 1, "maximum": 1000000, "default": 4096 },
-    "max_pending_auth": { "type": "integer", "minimum": 1, "maximum": 1000000, "default": 256 },
-    "max_rooms": { "oneOf": [{ "type": "null" }, { "type": "integer", "minimum": 1 }], "default": null },
-    "max_users_per_room": { "oneOf": [{ "type": "null" }, { "type": "integer", "minimum": 1 }], "default": null },
-    "play_history_cache_size": { "type": "integer", "minimum": 1, "default": 100 },
-    "chat_history_limit": { "type": "integer", "minimum": 0, "default": 50 },
-    "ready_countdown_secs": { "type": "integer", "minimum": 0, "default": 60 },
-    "playing_timeout_offset_secs": { "type": "integer", "minimum": 0, "default": 60 },
-    "room_creation_enabled": { "type": "boolean", "default": true },
-    "graceful_shutdown_timeout_secs": { "type": "integer", "minimum": 1, "maximum": 20, "default": 20, "description": "Must be lower than the 30s systemd/Compose stop timeout." },
-    "log_retention_days": { "type": "integer", "minimum": 0, "default": 7 },
-    "connection_rate_limit": { "type": "integer", "minimum": 1, "maximum": 10000, "default": 30 },
-    "connection_rate_window": { "type": "integer", "minimum": 1, "maximum": 3600, "default": 10 },
-    "database_url": { "type": "string", "default": "", "description": "External PostgreSQL connection string (optional; large/managed deployments). An explicit value (or PM_DATABASE_URL/PM_DATABASE_URL_FILE) takes precedence over embedded PostgreSQL and leaves embedded settings unused. Leave empty to use the default embedded_postgres subprocess." },
+    "port": { "type": "integer", "minimum": 1, "maximum": 65535, "default": 12346, "x-pmp-tier": "necessary", "x-pmp-order": 10 },
+    "http_port": { "type": "integer", "minimum": 0, "maximum": 65535, "default": 12347, "x-pmp-tier": "necessary", "x-pmp-order": 20 },
+    "http_bind_address": { "type": "string", "default": "127.0.0.1", "x-pmp-tier": "necessary", "x-pmp-order": 30 },
+    "phira_api_endpoint": { "type": "string", "default": "https://phira.5wyxi.com", "x-pmp-tier": "necessary", "x-pmp-order": 40 },
+    "database_url": { "type": "string", "default": "", "x-pmp-tier": "necessary", "x-pmp-order": 50, "description": "External PostgreSQL connection string (optional; large/managed deployments). An explicit value (or PM_DATABASE_URL/PM_DATABASE_URL_FILE) takes precedence over embedded PostgreSQL and leaves embedded settings unused. Leave empty to use the default embedded_postgres subprocess." },
     "embedded_postgres": {
       "type": "object",
+      "x-pmp-tier": "necessary",
+      "x-pmp-order": 60,
       "description": "Managed local PostgreSQL subprocess using system PostgreSQL server binaries (initdb/pg_ctl/createdb); loopback-only, trust auth, non-root only. Enabled by default and used whenever database_url is empty; set enabled: false to require external PostgreSQL explicitly (fails closed without database_url).",
       "properties": {
         "enabled": { "type": "boolean", "default": true, "description": "Use the managed cluster when database_url is empty; false requires an explicit external database_url." },
@@ -37,21 +22,109 @@
         "database": { "type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_]{0,62}$", "default": "pmp" },
         "binaries_dir": { "oneOf": [{ "type": "null" }, { "type": "string", "minLength": 1 }], "default": null },
         "timeout_secs": { "type": "integer", "minimum": 1, "maximum": 300, "default": 30 }
+      },
+      "default": {
+        "enabled": true,
+        "data_dir": "data/postgres",
+        "port": 54329,
+        "user": "pmp",
+        "database": "pmp",
+        "binaries_dir": null,
+        "timeout_secs": 30
       }
     },
-    "db_max_connections": { "type": "integer", "minimum": 1, "maximum": 1000, "default": 10 },
-    "db_acquire_timeout_ms": { "type": "integer", "minimum": 1, "maximum": 60000, "default": 5000 },
-    "db_statement_timeout_ms": { "type": "integer", "minimum": 0, "maximum": 600000, "default": 15000, "description": "Per-connection PostgreSQL statement_timeout; 0 disables it." },
-    "db_lock_timeout_ms": { "type": "integer", "minimum": 0, "maximum": 600000, "default": 5000, "description": "Per-connection PostgreSQL lock_timeout; 0 disables it." },
-    "db_idle_in_transaction_timeout_ms": { "type": "integer", "minimum": 0, "maximum": 3600000, "default": 30000, "description": "Per-connection PostgreSQL idle_in_transaction_session_timeout; 0 disables it." },
-    "server_name": { "oneOf": [{ "type": "null" }, { "type": "string" }], "default": null },
-    "plugins_dir": { "type": "string", "minLength": 1, "default": "plugins" },
-    "extensions_file": { "oneOf": [{ "type": "null" }, { "type": "string" }], "default": "data/extensions.json" },
-    "chat_enabled": { "type": "boolean", "default": true },
-    "cli_enabled": { "type": "boolean", "default": true },
+    "max_rooms": { "oneOf": [{ "type": "null" }, { "type": "integer", "minimum": 1 }], "default": null, "x-pmp-tier": "main", "x-pmp-order": 10 },
+    "max_users_per_room": { "oneOf": [{ "type": "null" }, { "type": "integer", "minimum": 1 }], "default": null, "x-pmp-tier": "main", "x-pmp-order": 20 },
+    "ready_countdown_secs": { "type": "integer", "minimum": 0, "default": 60, "x-pmp-tier": "main", "x-pmp-order": 30 },
+    "playing_timeout_offset_secs": { "type": "integer", "minimum": 0, "default": 60, "x-pmp-tier": "main", "x-pmp-order": 40 },
+    "room_creation_enabled": { "type": "boolean", "default": true, "x-pmp-tier": "main", "x-pmp-order": 50 },
+    "chat_enabled": { "type": "boolean", "default": true, "x-pmp-tier": "main", "x-pmp-order": 60 },
+    "chat_history_limit": { "type": "integer", "minimum": 0, "default": 50, "x-pmp-tier": "main", "x-pmp-order": 70 },
+    "play_history_cache_size": { "type": "integer", "minimum": 1, "default": 100, "x-pmp-tier": "main", "x-pmp-order": 80 },
+    "welcome": {
+      "type": "object",
+      "x-pmp-tier": "main",
+      "x-pmp-order": 90,
+      "properties": {
+        "messages": { "type": "object", "additionalProperties": { "type": "array", "items": { "type": "string" } }, "default": {} },
+        "show_time": { "type": "boolean", "default": true },
+        "time_format": { "type": "string", "default": "%Y-%m-%d %H:%M" },
+        "humanize": { "type": "boolean", "default": true, "description": "Default on. With no welcome.messages configured, the built-in welcome gets [greeting] prepended and [random] appended; custom messages are not auto-decorated. false restores the previous output and treats [greeting]/[random] literally." },
+        "random_messages": { "type": "object", "additionalProperties": { "type": "array", "items": { "type": "string" } }, "default": {}, "description": "Per-language candidates for [random]; empty/missing falls back to built-in zh-CN/en-US/zh-TW lines." }
+      },
+      "default": {
+        "messages": {},
+        "show_time": true,
+        "time_format": "%Y-%m-%d %H:%M",
+        "humanize": true,
+        "random_messages": {}
+      }
+    },
+    "server_name": { "oneOf": [{ "type": "null" }, { "type": "string" }], "default": null, "x-pmp-tier": "main", "x-pmp-order": 100 },
+    "admin_phira_ids": { "type": "array", "items": { "type": "integer" }, "default": [], "x-pmp-tier": "main", "x-pmp-order": 110 },
+    "monitors": { "type": "array", "items": { "type": "integer" }, "default": [], "x-pmp-tier": "main", "x-pmp-order": 120 },
+    "filtered_player_ids": { "type": "array", "items": { "type": "integer" }, "default": [], "x-pmp-tier": "main", "x-pmp-order": 130 },
+    "openuds": {
+      "type": "object",
+      "x-pmp-tier": "main",
+      "x-pmp-order": 140,
+      "properties": {
+        "enabled": { "type": "boolean", "default": true },
+        "socket_path": { "type": "string", "default": "" },
+        "auth_token": { "type": "string", "default": "" },
+        "max_connections": { "type": "integer", "minimum": 1, "default": 4 },
+        "event_buffer_size": { "type": "integer", "minimum": 1, "default": 1024 },
+        "heartbeat_interval_secs": { "type": "integer", "minimum": 1, "default": 60 }
+      },
+      "default": {
+        "enabled": true,
+        "socket_path": "",
+        "auth_token": "",
+        "max_connections": 4,
+        "event_buffer_size": 1024,
+        "heartbeat_interval_secs": 60
+      }
+    },
+    "connection_rate_limit": { "type": "integer", "minimum": 1, "maximum": 10000, "default": 30, "x-pmp-tier": "main", "x-pmp-order": 150 },
+    "connection_rate_window": { "type": "integer", "minimum": 1, "maximum": 3600, "default": 10, "x-pmp-tier": "main", "x-pmp-order": 160 },
+    "auto_update": {
+      "type": "object",
+      "x-pmp-tier": "main",
+      "x-pmp-order": 170,
+      "properties": {
+        "enabled": { "type": "boolean", "default": false },
+        "check_interval_secs": { "type": "integer", "minimum": 1, "default": 3600 },
+        "min_idle_minutes": { "type": "integer", "minimum": 0, "default": 10 },
+        "github_repo": { "type": "string", "pattern": "^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$", "default": "HyperSynapseNetwork/Phira-mp-plus" }
+      },
+      "default": {
+        "enabled": false,
+        "check_interval_secs": 3600,
+        "min_idle_minutes": 10,
+        "github_repo": "HyperSynapseNetwork/Phira-mp-plus"
+      }
+    },
+    "log_retention_days": { "type": "integer", "minimum": 0, "default": 7, "x-pmp-tier": "main", "x-pmp-order": 180 },
+    "plugins_dir": { "type": "string", "minLength": 1, "default": "plugins", "x-pmp-tier": "main", "x-pmp-order": 190 },
+    "profile": { "type": "string", "enum": ["development", "staging", "production"], "default": "development", "x-pmp-tier": "side", "x-pmp-order": 10 },
+    "max_sessions": { "type": "integer", "minimum": 1, "maximum": 1000000, "default": 4096, "x-pmp-tier": "side", "x-pmp-order": 20 },
+    "max_pending_auth": { "type": "integer", "minimum": 1, "maximum": 1000000, "default": 256, "x-pmp-tier": "side", "x-pmp-order": 30 },
+    "graceful_shutdown_timeout_secs": { "type": "integer", "minimum": 1, "maximum": 20, "default": 20, "x-pmp-tier": "side", "x-pmp-order": 40, "description": "Must be lower than the 30s systemd/Compose stop timeout." },
+    "cors_allow_origins": { "type": "array", "items": { "type": "string" }, "default": [], "x-pmp-tier": "side", "x-pmp-order": 50 },
+    "trusted_forwarded_http_port": { "type": "integer", "minimum": 0, "maximum": 65535, "default": 0, "x-pmp-tier": "side", "x-pmp-order": 60 },
+    "proxy_allow_cidr": { "oneOf": [{ "type": "null" }, { "type": "string" }], "default": null, "x-pmp-tier": "side", "x-pmp-order": 70 },
+    "db_max_connections": { "type": "integer", "minimum": 1, "maximum": 1000, "default": 10, "x-pmp-tier": "side", "x-pmp-order": 80 },
+    "db_acquire_timeout_ms": { "type": "integer", "minimum": 1, "maximum": 60000, "default": 5000, "x-pmp-tier": "side", "x-pmp-order": 90 },
+    "db_statement_timeout_ms": { "type": "integer", "minimum": 0, "maximum": 600000, "default": 15000, "x-pmp-tier": "side", "x-pmp-order": 100, "description": "Per-connection PostgreSQL statement_timeout; 0 disables it." },
+    "db_lock_timeout_ms": { "type": "integer", "minimum": 0, "maximum": 600000, "default": 5000, "x-pmp-tier": "side", "x-pmp-order": 110, "description": "Per-connection PostgreSQL lock_timeout; 0 disables it." },
+    "db_idle_in_transaction_timeout_ms": { "type": "integer", "minimum": 0, "maximum": 3600000, "default": 30000, "x-pmp-tier": "side", "x-pmp-order": 120, "description": "Per-connection PostgreSQL idle_in_transaction_session_timeout; 0 disables it." },
+    "extensions_file": { "oneOf": [{ "type": "null" }, { "type": "string" }], "default": "data/extensions.json", "x-pmp-tier": "side", "x-pmp-order": 130 },
+    "cli_enabled": { "type": "boolean", "default": true, "x-pmp-tier": "side", "x-pmp-order": 140 },
     "table_retention": {
       "type": "object",
-      "description": "Per-table retention. DEC-08 defaults: mp_events and runtime telemetry tables keep 30 days; core tables are never trimmed by default. Explicit entries override defaults per table; days: 0 disables a table's default policy.",
+      "x-pmp-tier": "side",
+      "x-pmp-order": 150,
+      "description": "Per-table retention. Defaults: mp_events and runtime telemetry tables keep 30 days; core tables are never trimmed by default. Explicit entries override defaults per table; days: 0 disables a table's default policy.",
       "additionalProperties": {
         "type": "object",
         "properties": {
@@ -61,26 +134,15 @@
         }
       },
       "default": {
-        "mp_events": { "days": 30, "time_col": "created_at" },
-        "mp_runtime_telemetry_batches": { "days": 30, "time_col": "created_at" },
-        "mp_runtime_telemetry_items": { "days": 30, "time_col": "created_at" }
-      }
-    },
-    "phira_api_endpoint": { "type": "string", "default": "https://phira.5wyxi.com" },
-    "admin_phira_ids": { "type": "array", "items": { "type": "integer" }, "default": [] },
-    "filtered_player_ids": { "type": "array", "items": { "type": "integer" }, "default": [] },
-    "welcome": {
-      "type": "object",
-      "properties": {
-        "messages": { "type": "object", "additionalProperties": { "type": "array", "items": { "type": "string" } }, "default": {} },
-        "show_time": { "type": "boolean", "default": true },
-        "time_format": { "type": "string", "default": "%Y-%m-%d %H:%M" },
-        "humanize": { "type": "boolean", "default": true, "description": "Default on. With no welcome.messages configured, the built-in welcome gets [greeting] prepended and [random] appended; custom messages are not auto-decorated. false restores the previous output and treats [greeting]/[random] literally." },
-        "random_messages": { "type": "object", "additionalProperties": { "type": "array", "items": { "type": "string" } }, "default": {}, "description": "Per-language candidates for [random]; empty/missing falls back to built-in zh-CN/en-US/zh-TW lines." }
+        "mp_events": { "max_rows": null, "days": 30, "time_col": "created_at" },
+        "mp_runtime_telemetry_batches": { "max_rows": null, "days": 30, "time_col": "created_at" },
+        "mp_runtime_telemetry_items": { "max_rows": null, "days": 30, "time_col": "created_at" }
       }
     },
     "wasm_runtime": {
       "type": "object",
+      "x-pmp-tier": "side",
+      "x-pmp-order": 160,
       "properties": {
         "max_memory_mb": { "type": "integer", "minimum": 1, "maximum": 4096, "default": 64 },
         "fuel_per_call": { "type": "integer", "minimum": 1, "default": 10000000 },
@@ -93,16 +155,59 @@
         "event_queue_capacity": { "type": "integer", "minimum": 16, "maximum": 1000000, "default": 2048 },
         "call_timeout_ms": { "type": "integer", "minimum": 1, "maximum": 300000, "default": 2000 },
         "init_timeout_ms": { "type": "integer", "minimum": 1, "maximum": 300000, "default": 10000 }
+      },
+      "default": {
+        "max_memory_mb": 64,
+        "fuel_per_call": 10000000,
+        "max_stack_bytes": 2097152,
+        "http_timeout_secs": 10,
+        "max_http_response_bytes": 2097152,
+        "max_file_bytes": 4194304,
+        "allow_private_network": false,
+        "max_event_concurrency": 8,
+        "event_queue_capacity": 2048,
+        "call_timeout_ms": 2000,
+        "init_timeout_ms": 10000
       }
     },
     "runtime": {
       "type": "object",
+      "x-pmp-tier": "side",
+      "x-pmp-order": 170,
       "properties": {
         "persistence_queue_capacity": { "type": "integer", "minimum": 16, "maximum": 1000000, "default": 2048 },
         "persistent_rooms_required": { "type": "boolean", "default": false },
-        "phira_http": { "type": "object" },
+        "phira_http": {
+          "type": "object",
+          "x-pmp-tier": "side",
+          "description": "Unified Phira HTTP retry/timeout/circuit-breaker policy overrides. Fields are optional; omitted fields fall back to PhiraHttpPolicy::default() effective values (5000ms timeout, 3 retries, 200ms base / 3000ms max backoff, circuit breaker enabled with threshold 8 and 20000ms open duration) and out-of-range values are clamped rather than rejected.",
+          "properties": {
+            "timeout_ms": { "oneOf": [{ "type": "null" }, { "type": "integer" }], "default": 5000, "description": "Per-request timeout in milliseconds; effective clamp 500..=60000." },
+            "max_retries": { "oneOf": [{ "type": "null" }, { "type": "integer", "minimum": 0 }], "default": 3, "description": "Retries after the first failed attempt; capped at 10." },
+            "base_backoff_ms": { "oneOf": [{ "type": "null" }, { "type": "integer" }], "default": 200, "description": "Initial retry backoff in milliseconds; effective clamp 50..=30000." },
+            "max_backoff_ms": { "oneOf": [{ "type": "null" }, { "type": "integer" }], "default": 3000, "description": "Maximum retry backoff in milliseconds; effective clamp 50..=120000." },
+            "circuit_breaker": {
+              "type": "object",
+              "x-pmp-tier": "side",
+              "properties": {
+                "enabled": { "oneOf": [{ "type": "null" }, { "type": "boolean" }], "default": true },
+                "failure_threshold": { "oneOf": [{ "type": "null" }, { "type": "integer" }], "default": 8, "description": "Consecutive failures before opening the breaker; effective clamp 2..=100." },
+                "open_duration_ms": { "oneOf": [{ "type": "null" }, { "type": "integer" }], "default": 20000, "description": "Time the breaker stays open in milliseconds; effective clamp 1000..=300000." }
+              },
+              "default": { "enabled": true, "failure_threshold": 8, "open_duration_ms": 20000 }
+            }
+          },
+          "default": {
+            "timeout_ms": 5000,
+            "max_retries": 3,
+            "base_backoff_ms": 200,
+            "max_backoff_ms": 3000,
+            "circuit_breaker": { "enabled": true, "failure_threshold": 8, "open_duration_ms": 20000 }
+          }
+        },
         "high_frequency": {
           "type": "object",
+          "x-pmp-tier": "side",
           "properties": {
             "channel_capacity": { "type": "integer", "minimum": 1, "default": 4096 },
             "max_batch_size": { "type": "integer", "minimum": 1, "default": 256 },
@@ -111,51 +216,81 @@
             "overflow_capacity": { "type": "integer", "minimum": 0, "default": 1024 },
             "overflow_max_age_ms": { "type": "integer", "minimum": 0, "default": 5000 },
             "retry_max_age_ms": { "type": "integer", "minimum": 0, "default": 30000 }
+          },
+          "default": {
+            "channel_capacity": 4096,
+            "max_batch_size": 256,
+            "flush_interval_ms": 500,
+            "max_retries": 3,
+            "overflow_capacity": 1024,
+            "overflow_max_age_ms": 5000,
+            "retry_max_age_ms": 30000
           }
+        }
+      },
+      "default": {
+        "persistence_queue_capacity": 2048,
+        "persistent_rooms_required": false,
+        "phira_http": {
+          "timeout_ms": 5000,
+          "max_retries": 3,
+          "base_backoff_ms": 200,
+          "max_backoff_ms": 3000,
+          "circuit_breaker": { "enabled": true, "failure_threshold": 8, "open_duration_ms": 20000 }
+        },
+        "high_frequency": {
+          "channel_capacity": 4096,
+          "max_batch_size": 256,
+          "flush_interval_ms": 500,
+          "max_retries": 3,
+          "overflow_capacity": 1024,
+          "overflow_max_age_ms": 5000,
+          "retry_max_age_ms": 30000
         }
       }
     },
     "idle": {
       "type": "object",
+      "x-pmp-tier": "side",
+      "x-pmp-order": 180,
       "properties": {
         "heartbeat_timeout_secs": { "type": "integer", "minimum": 1, "default": 30 },
         "auth_timeout_secs": { "type": "integer", "minimum": 1, "default": 15 },
         "dangle_grace_secs": { "type": "integer", "minimum": 0, "default": 10 },
         "playing_reconnect_grace_secs": { "type": "integer", "minimum": 0, "default": 15 }
-      }
-    },
-    "openuds": {
-      "type": "object",
-      "properties": {
-        "enabled": { "type": "boolean", "default": true },
-        "socket_path": { "type": "string", "default": "" },
-        "auth_token": { "type": "string", "default": "" },
-        "max_connections": { "type": "integer", "minimum": 1, "default": 4 },
-        "event_buffer_size": { "type": "integer", "minimum": 1, "default": 1024 },
-        "heartbeat_interval_secs": { "type": "integer", "minimum": 1, "default": 60 }
+      },
+      "default": {
+        "heartbeat_timeout_secs": 30,
+        "auth_timeout_secs": 15,
+        "dangle_grace_secs": 10,
+        "playing_reconnect_grace_secs": 15
       }
     },
     "compatibility": {
       "type": "object",
+      "x-pmp-tier": "side",
+      "x-pmp-order": 190,
       "properties": {
         "official_phira_client": { "type": "boolean", "default": true },
         "minimum_response_latency_ms": { "type": "integer", "minimum": 0, "maximum": 1000, "default": 0 },
         "session_command_deadline_ms": { "type": "integer", "minimum": 100, "maximum": 6000, "default": 4500 },
         "commit_response_reserve_ms": { "type": "integer", "minimum": 200, "maximum": 2500, "default": 1000 },
         "auth_deadline_ms": { "type": "integer", "minimum": 1000, "maximum": 6500, "default": 5000 },
-        "gate_max_pending_events": { "type": "integer", "minimum": 1, "default": 256 },
-        "gate_max_pending_bytes": { "type": "integer", "minimum": 1, "default": 1048576 },
-        "gate_max_auth_duration_ms": { "type": "integer", "minimum": 1, "default": 8000 },
-        "protocol_hack_delay_ms": { "oneOf": [{ "type": "null" }, { "type": "integer", "minimum": 0 }], "default": null }
-      }
-    },
-    "auto_update": {
-      "type": "object",
-      "properties": {
-        "enabled": { "type": "boolean", "default": false },
-        "check_interval_secs": { "type": "integer", "minimum": 1, "default": 3600 },
-        "min_idle_minutes": { "type": "integer", "minimum": 0, "default": 10 },
-        "github_repo": { "type": "string", "pattern": "^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$", "default": "HyperSynapseNetwork/Phira-mp-plus" }
+        "gate_max_pending_events": { "type": "integer", "minimum": 64, "maximum": 4096, "default": 256 },
+        "gate_max_pending_bytes": { "type": "integer", "minimum": 65536, "maximum": 8388608, "default": 1048576 },
+        "gate_max_auth_duration_ms": { "type": "integer", "minimum": 1000, "maximum": 15000, "default": 8000 },
+        "protocol_hack_delay_ms": { "oneOf": [{ "type": "null" }, { "type": "integer", "minimum": 0, "maximum": 1000 }], "default": null }
+      },
+      "default": {
+        "official_phira_client": true,
+        "minimum_response_latency_ms": 0,
+        "session_command_deadline_ms": 4500,
+        "commit_response_reserve_ms": 1000,
+        "auth_deadline_ms": 5000,
+        "gate_max_pending_events": 256,
+        "gate_max_pending_bytes": 1048576,
+        "gate_max_auth_duration_ms": 8000,
+        "protocol_hack_delay_ms": null
       }
     }
   },
