@@ -111,12 +111,12 @@ mod client_cli {
 
     pub async fn run(args: Args) -> anyhow::Result<()> {
         let path = resolve_socket_path(args.socket.clone());
-        let mut client = OpenUdsClient::connect(&path, args.token.as_deref()).await?;
         let command = args.command.clone().unwrap_or(ClientCommand::Attach);
         if matches!(command, ClientCommand::Attach) && tui::should_use_tui(args.plain) {
             let write = args.write && !args.readonly;
-            return tui::run(client, TuiOptions { write }).await;
+            return tui::run(&path, args.token.as_deref(), TuiOptions { write }).await;
         }
+        let mut client = OpenUdsClient::connect(&path, args.token.as_deref()).await?;
         match command {
             ClientCommand::Attach => attach(&mut client, &args).await?,
             ClientCommand::Capabilities { json } => {

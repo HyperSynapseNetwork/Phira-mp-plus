@@ -108,7 +108,7 @@ pmp [OPTIONS] [COMMAND]
 - **按键**：`Ctrl-P` 打开/关闭命令面板（条目来自 daemon 控制台命令目录，面板可滚动，危险命令带 `[danger]` 标记；`↑/↓` 选择，`Enter` 填入输入框，`Esc` 关闭）；`Tab` 补全唯一前缀（同样基于 daemon 命令目录）；`Enter` 执行（危险命令先弹确认 modal）；`Backspace` 删除；`Ctrl-U` 清空输入；`Esc` 清空输入；`PgUp/PgDn` 滚动日志（只读模式另有 `↑/↓` 与 `q` 退出）；`Ctrl-B d` detach；`Ctrl-C` 退出；`Ctrl-D`（输入为空时）退出。
 - **确认弹窗**：写模式提交目录中标记为 `dangerous` 的命令（输入、命令面板或 `Tab` 补全路径一致）前，先在客户端本地打开通用确认 modal，显示命令与影响摘要，默认选中“取消”；`↑/↓` 选择、`Enter` 确认、`Esc` 取消（不执行）、`y` 执行/`n` 取消快捷。确认后才发送 `cli.execute`；取消后 modal 关闭、焦点回到命令输入框并保留原命令。完整 TUI 为居中 overlay（`Clear` + 边框）；保守终端/Compat 在日志主区内联 ASCII panel（无边框、无颜色，相同键位）。modal 打开时 `Ctrl-B d`/`Ctrl-C` 仍直接 detach 而不执行命令。
 - **宿主待确认**：attach 先拉 `confirmation.list` 并在事件循环内约每 1s 刷新；存在待确认时顶部状态行显示 `[! 待确认 N]`（三语本地化），通用 modal 展示标题/body/choices（`approve`/`reject`/`later` 或 `confirm`/`cancel`/`later`，默认快捷键 `y`/`n`，默认选中 `later`，没有该项时选中取消或提供本地稍后选项；`Esc` 不批准、不拒绝）；多条待确认按队列逐条展示，`later` 保留 daemon pending 并在本 attach 内暂缓弹出；过期或被其他客户端处理的条目在刷新时移除，有打开的确认窗也会关闭，处理结果在状态行/日志显示；旧 daemon 无该 RPC 时忽略。
-- **断线与崩溃隔离**：`pmpd` 不可达/退出时 TUI 显示 `disconnected` 与错误行并等待退出按键；`pmp` 崩溃/被杀不会影响 `pmpd` 或其他客户端。终端被异常终止时，panic hook 会恢复 raw mode 与备用屏幕。
+- **断线与崩溃隔离**：已连接的 TUI 断线时显示 `disconnected`，按 1 秒、2 秒、最多 5 秒退避重连；等待或重连中可按 `Esc`、`Ctrl-C` 或 `Ctrl-B d` 退出，不接收管理命令。重新认证并取得新快照、命令目录、订阅和待确认列表后，恢复原只读/写模式。旧弹窗、输入和请求不会重放；未收到应答的写操作结果未知，请先核对服务端。重连只重新读取当前最近日志，断线期间日志可能不完整；行式模式不变；`pmp` 崩溃/被杀不会影响 `pmpd` 或其他客户端。终端被异常终止时，panic hook 会恢复 raw mode 与备用屏幕。
 - **终端降级**：普通终端（tmux、xterm、WezTerm、iTerm、Kitty 等）使用完整 TUI；GNU Screen、Linux console、`ansi`/`cons25` 等保守环境不启用备用屏幕/鼠标捕获/Bracketed Paste，并改用无边框布局；`NO_COLOR` 关闭颜色；非 TTY/重定向自动使用行式模式。
 
 
