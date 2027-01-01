@@ -128,6 +128,7 @@ impl BenchmarkSandbox {
             last_all_offline_at: Mutex::new(Instant::now()),
             pending_update: Mutex::new(None),
             cli_status: Arc::new(crate::cli_status::CliStatus::new()),
+            confirmations: Arc::new(crate::confirmation::ConfirmationBroker::new()),
             config,
         });
 

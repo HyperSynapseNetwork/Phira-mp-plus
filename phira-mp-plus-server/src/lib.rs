@@ -44,6 +44,7 @@ pub(crate) mod chart_duration;
 pub mod cli;
 pub mod cli_status;
 pub mod command_registry;
+pub mod confirmation;
 pub mod core_service;
 pub mod crypto;
 pub mod db;

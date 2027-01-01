@@ -112,6 +112,42 @@ fn client_catalogs_are_served_by_daemon_rpcs() {
 }
 
 #[test]
+fn confirmation_commands_are_host_only_and_never_registered_as_plugin_capabilities() {
+    let src = server_src();
+    let capabilities =
+        std::fs::read_to_string(src.join("capabilities/mod.rs")).expect("capabilities");
+    assert!(
+        !capabilities.contains("confirmation"),
+        "confirmation.* must not become a plugin capability"
+    );
+    let wit = std::fs::read_to_string(workspace_root().join("wit").join("phira-plugin.wit"))
+        .expect("read wit");
+    assert!(
+        !wit.contains("confirmation"),
+        "confirmation.* must not enter the plugin WIT surface"
+    );
+    let openuds = std::fs::read_to_string(src.join("openuds/dispatch.rs")).expect("dispatch");
+    assert!(
+        openuds.contains("command.starts_with(\"confirmation.\")"),
+        "confirmation commands must check the authenticated host session"
+    );
+    assert!(
+        openuds.contains("session.is_authenticated()"),
+        "confirmation commands must require an authenticated session"
+    );
+    let core = std::fs::read_to_string(src.join("core_service/openuds.rs")).expect("core");
+    assert!(
+        core.contains("\"confirmation.list\""),
+        "confirmation.list is read-only"
+    );
+    let lib = std::fs::read_to_string(src.join("lib.rs")).expect("lib");
+    assert!(
+        lib.contains("pub mod confirmation;"),
+        "the confirmation broker module must be part of the server crate"
+    );
+}
+
+#[test]
 fn cargo_defines_the_daemon_and_client_binaries() {
     let manifest =
         std::fs::read_to_string(workspace_root().join("phira-mp-plus-server/Cargo.toml"))

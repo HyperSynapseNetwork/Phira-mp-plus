@@ -201,6 +201,39 @@ async fn handle_connection(mut stream: ServerStream) {
                     }
                     "capabilities" => response(id, Ok(stub_capabilities())),
                     "commands" => response(id, Ok(stub_commands())),
+                    "confirmation.list" => response(id, Ok(stub_confirmation_list())),
+                    "confirmation.respond" => {
+                        let wanted = params.get("id").and_then(Value::as_str).unwrap_or("");
+                        let choice = params.get("choice").and_then(Value::as_str).unwrap_or("");
+                        if wanted == "cfm-missing" {
+                            response(
+                                id,
+                                Err((
+                                    "CONFIRM_NOT_FOUND".to_string(),
+                                    "confirmation not found".to_string(),
+                                )),
+                            )
+                        } else if choice == "approve" {
+                            response(
+                                id,
+                                Ok(json!({
+                                    "id": wanted,
+                                    "choice": choice,
+                                    "resolved": true,
+                                    "status": "approved",
+                                    "remaining_pending": 1,
+                                })),
+                            )
+                        } else {
+                            response(
+                                id,
+                                Err((
+                                    "CONFIRM_INVALID_CHOICE".to_string(),
+                                    format!("choice '{choice}' is not allowed"),
+                                )),
+                            )
+                        }
+                    }
                     other => response(
                         id,
                         Err(("UNKNOWN".to_string(), format!("unknown command: {other}"))),
@@ -235,6 +268,27 @@ fn stub_zeta_capability() -> Value {
 /// observable.
 fn stub_capabilities() -> Value {
     Value::Array(vec![stub_zeta_capability(), stub_alpha_capability()])
+}
+
+fn stub_confirmation_list() -> Value {
+    json!({
+        "confirmations": [{
+            "id": "cfm-1",
+            "kind": "host_action",
+            "origin": "host:action",
+            "title": "Host action",
+            "body_lines": ["Body line"],
+            "choices": [
+                {"id": "approve", "label": "Approve", "style": "primary"},
+                {"id": "reject", "label": "Reject", "style": "danger"},
+                {"id": "later", "label": "Later", "style": "default"},
+            ],
+            "created_at_ms": 1,
+            "expires_at_ms": 2,
+            "danger": false,
+        }],
+        "count": 1,
+    })
 }
 
 fn stub_commands() -> Value {
@@ -395,6 +449,11 @@ fn attach_defaults_to_read_only_and_rejects_commands() {
         "pmp failed: {stdout}\n{}",
         text(&output.stderr)
     );
+    // The stub now also announces a pending host confirmation in line mode.
+    assert!(
+        stdout.contains("1 pending confirmation"),
+        "pending notice missing:\n{stdout}"
+    );
     assert!(
         stdout.contains("read-only viewer"),
         "viewer banner missing:\n{stdout}"
@@ -424,6 +483,10 @@ fn non_tty_attach_falls_back_to_line_mode() {
         output.status.success(),
         "pmp failed: {stdout}\n{}",
         text(&output.stderr)
+    );
+    assert!(
+        stdout.contains("1 pending confirmation"),
+        "pending notice missing:\n{stdout}"
     );
     assert!(
         stdout.contains("attached (read-only viewer"),
@@ -561,4 +624,77 @@ fn missing_endpoint_reports_a_clear_connection_error() {
         stderr.contains("cannot connect to OpenUDS control endpoint"),
         "connection error missing:\n{stderr}"
     );
+}
+
+#[test]
+fn confirm_list_and_respond_are_non_interactive() {
+    let server = StubServer::start();
+    let list = run_pmp(Some(&server), &["confirm", "list"], "");
+    let stdout = text(&list.stdout);
+    assert!(
+        list.status.success(),
+        "pmp confirm list failed: {stdout}\n{}",
+        text(&list.stderr)
+    );
+    assert!(
+        stdout.contains("cfm-1"),
+        "confirmation id missing:\n{stdout}"
+    );
+    assert!(stdout.contains("host_action"), "kind missing:\n{stdout}");
+    assert!(stdout.contains("Host action"), "title missing:\n{stdout}");
+    assert!(stdout.contains("  Body line"), "body missing:\n{stdout}");
+
+    let json_output = run_pmp(Some(&server), &["confirm", "list", "--json"], "");
+    assert!(json_output.status.success());
+    let parsed: Value = serde_json::from_slice(&json_output.stdout).expect("valid json");
+    assert_eq!(parsed["count"], json!(1));
+    assert_eq!(parsed["confirmations"][0]["id"], json!("cfm-1"));
+
+    let approved = run_pmp(Some(&server), &["confirm", "approve", "cfm-1"], "");
+    let stdout = text(&approved.stdout);
+    assert!(
+        approved.status.success(),
+        "approve failed: {stdout}\n{}",
+        text(&approved.stderr)
+    );
+    assert!(stdout.contains("approved"), "status missing:\n{stdout}");
+    assert!(
+        stdout.contains("remaining_pending=1"),
+        "remaining missing:\n{stdout}"
+    );
+
+    // Daemon-side failures exit non-zero with the daemon's message.
+    let missing = run_pmp(Some(&server), &["confirm", "reject", "cfm-missing"], "");
+    assert!(!missing.status.success());
+    assert!(
+        text(&missing.stderr).contains("confirmation cfm-missing failed"),
+        "{}",
+        text(&missing.stderr)
+    );
+
+    // Usage errors exit non-zero and never prompt.
+    let usage = run_pmp(Some(&server), &["confirm", "approve"], "");
+    assert_eq!(usage.status.code(), Some(2));
+    assert!(text(&usage.stderr).contains("usage: pmp confirm"));
+    let unknown = run_pmp(Some(&server), &["confirm", "bogus"], "");
+    assert_eq!(unknown.status.code(), Some(2));
+}
+
+#[test]
+fn plain_attach_prints_pending_confirmations_without_prompting() {
+    let server = StubServer::start();
+    let output = run_pmp(Some(&server), &["--plain"], "detach\n");
+    let stdout = text(&output.stdout);
+    assert!(
+        output.status.success(),
+        "pmp failed: {stdout}\n{}",
+        text(&output.stderr)
+    );
+    assert!(stdout.contains("cfm-1"), "pending id missing:\n{stdout}");
+    assert!(
+        stdout.contains("pmp confirm list"),
+        "pending hint missing:\n{stdout}"
+    );
+    // Read-only line mode still only announces; it never answers.
+    assert!(!stdout.contains("approved"), "{stdout}");
 }

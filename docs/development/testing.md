@@ -46,7 +46,7 @@ cargo test --locked -p phira-mp-plus-server --all-features --test <target> <test
 | `config_cli_tests` | `pmpd --check-config` / `--init-config` / 首启模板的进程级契约：默认内嵌、`--external`、默认配置走内嵌、显式外部 URL/`PM_DATABASE_URL` 优先、显式禁用/非法内嵌 fail-closed、`database_mode` 报告 | — |
 | `config_schema_contracts` | 配置 schema 默认值 ↔ `PlusConfig::default()` / `PhiraHttpPolicy::default()`、顶层键往返与 `CONFIG_SUMMARY_ROWS` tier 计数、`compatibility` 范围与 `validate()` 边界（含负对照） | — |
 | `control_plane_contracts` | OpenUDS 单一控制面/headless 守卫；`pmp` 经 daemon 获取目录、无硬编码命令列表 | — |
-| `core_service_adapters` | OpenUDS 只读方法经 CoreService 分发与 parity（含 `capabilities`/`commands`） | — |
+| `core_service_adapters` | OpenUDS 只读方法经 CoreService 分发与 parity（含 `capabilities`/`commands`/`confirmation.list`）与宿主确认 `confirmation.respond`/鉴权契约 | — |
 | `docs_contracts` | README、`docs/`、`server_config.yml`、`config-schema.json` 与代码契约（含负对照） | — |
 | `embedded_postgres_tests` | 内嵌 PostgreSQL 子进程启动/复用/迁移/停止 | 系统 `initdb`/`pg_ctl`/`createdb`（见下文） |
 | `message_display_tests` | 房主变更/管理员开局只广播官方协议消息（不重复追加系统聊天）；系统房主保留说明聊天；三语消息前缀、清洗、欢迎语首行前缀、结算合并/上限/续条/溢出、赛事抑制、`_`/`/` CLI 输出摘要与 512 行 API 上限、广播前缀入口统一与房间历史一致性、三语 FTL 键集 | — |
@@ -54,7 +54,7 @@ cargo test --locked -p phira-mp-plus-server --all-features --test <target> <test
 | `phira_http_contracts` | 扫描 Phira HTTP 客户端源码路径与禁用模式 | — |
 | `plugin_timeout_tests` | 插件调用超时/取消语义 | — |
 | `plugin_updater` | manifest v2/内嵌 `pmp-manifest`、敏感能力审批、更新/回滚/3 版保留 | — |
-| `pmp_client_cli` | `pmp` 进程级契约（行式/只读/命令/`capabilities` 经 OpenUDS） | — |
+| `pmp_client_cli` | `pmp` 进程级契约（行式/只读/命令/`capabilities`/`pmp confirm` 经 OpenUDS） | — |
 | `reload_contracts` | 配置热重载契约 | — |
 | `room_state_machine_tests` | 通过 `room_actor/test_harness.rs` 驱动真实 `RoomCommandHandler` 与 ready 倒计时 | — |
 | `sse_tests` | `SseHub` 与 `PluginHttpServer` 的 SSE 广播、注册、卸载 | — |
@@ -78,7 +78,8 @@ cargo test --locked -p phira-mp-plus-server --all-features --test <target> <test
 | `persistence/`、`db.rs`、`migrations/` | `persistence_contracts`（`db-tests`）、`embedded_postgres_tests`、`backup_admin_tests` |
 | `plugin*.rs`、`wasm_host.rs`、`wit_host/`、`wit/` | `wasm_api_tests`、`wasm_lifecycle_tests`、`wit_abi_contracts`、`plugin_updater`、`plugin_timeout_tests` |
 | `openuds/`、`core_service/`、`capabilities/` | `control_plane_contracts`、`core_service_adapters`、`pmp_client_cli`、`openuds` 内单元测试 |
-| `ui_client/`（TUI / modal）、`cli/commands/specs/` | `ui_client/modal.rs` 单元测试（modal 状态机、正文清洗/截断）、`ui_client/tui.rs` 单元测试（危险命令确认、只读模式、`TestBackend` 渲染）、`command_surface_contracts`、`core_service_adapters`、`pmp_client_cli` |
+| `ui_client/`（TUI / modal）、`cli/commands/specs/` | `ui_client/modal.rs` 单元测试（modal 状态机、正文清洗/截断）、`ui_client/tui.rs` 单元测试（危险命令确认、宿主确认轮询/badge/队列/later/只读模式、`TestBackend` 渲染）、`command_surface_contracts`、`core_service_adapters`、`pmp_client_cli` |
+| `confirmation.rs`、`openuds/dispatch.rs`、`bin/pmp.rs` | `confirmation.rs` 单元测试（broker 状态机/并发/幂等/过期/审计/provider 扩展）、`core_service_adapters`（`confirmation.*` 契约与鉴权）、`control_plane_contracts`（宿主专属/无插件能力守卫）、`pmp_client_cli`（`pmp confirm` 与行式提示） |
 | `cli/commands/`、`cli.rs` | `command_surface_contracts`、`admin_command_contracts`、`pmp_client_cli` |
 | `server/snapshot.rs`、`server/query.rs` | `core_service_adapters`、`phira_http_contracts`、`server/query.rs` 内 parity 单测 |
 | `benchmark/`、README 性能块 | `build.yml` 的 headless benchmark smoke、`scripts/update-readme-benchmark.py --self-test` |

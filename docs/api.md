@@ -85,6 +85,6 @@ OpenUDS 是 PMP 唯一的本地控制面 RPC，供 `pmp` 客户端与外部工�
 
 - **传输**：Unix 为 Unix domain socket（目录 `0700`、socket `0600`、`SO_PEERCRED` 同 UID 校验）；Windows 为命名管道 `\\.\pipe\pmp-<user-sid>-<hash>`（默认 ACL + `PIPE_REJECT_REMOTE_CLIENTS` + 客户端进程 token 校验）；帧格式为长度前缀（u32 LE）+ JSON，单帧上限 16 MiB。
 - **认证**：`auth_token` 非空时为 Token 模式，否则为直接模式（依赖本地传输信任）。
-- **方法**：涵盖房间管理、玩家管理、服务器管理、广播、插件、运行时诊断、只读目录查询（`capabilities`/`commands`）、事件订阅与高频数据流；`commands` 每项在 `name`/`group`/`description`/`usage`/`audience` 外返回 additive 的 `dangerous: bool`（`exit`/`room close`/`kick`/`ban`/`broadcast all|room`/`update apply|force|schedule`/`plugin remove|update|rollback` 等为 `true`，供 `pmp` TUI 写模式确认，旧消费者忽略即可）；完整命令表、错误码与配置以参考页和源码为准。
+- **方法**：涵盖房间管理、玩家管理、服务器管理、广播、插件、运行时诊断、只读目录查询（`capabilities`/`commands`/`confirmation.list`）、宿主确认应答（`confirmation.respond`）、事件订阅与高频数据流；`commands` 每项在 `name`/`group`/`description`/`usage`/`audience` 外返回 additive 的 `dangerous: bool`（`exit`/`room close`/`kick`/`ban`/`broadcast all|room`/`update apply|force|schedule`/`plugin remove|update|rollback` 等为 `true`，供 `pmp` TUI 写模式确认，旧消费者忽略即可）；`confirmation.*` 仅对已认证宿主会话开放、不进入插件 capabilities/WIT；完整命令表、错误码与配置以参考页和源码为准。
 
 完整传输协议、认证、命令表、错误码、跨层命名对照、事件与订阅模型、实现模块与配置见 [OpenUDS 本地控制 API 参考](reference/openuds.md)；完整/最新方法集合以源码为准。

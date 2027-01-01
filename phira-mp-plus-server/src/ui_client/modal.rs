@@ -94,6 +94,7 @@ pub enum ModalInput {
 /// Modal state: title, body lines, choices and the current selection.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Modal {
+    id: Option<String>,
     title: String,
     body: Vec<String>,
     choices: Vec<ModalChoice>,
@@ -120,11 +121,18 @@ impl Modal {
             })
             .collect();
         Self {
+            id: None,
             title,
             body,
             choices,
             selected: 0,
         }
+    }
+
+    /// Attach a caller identifier (e.g. the pending confirmation id).
+    pub fn with_id(mut self, id: impl Into<String>) -> Self {
+        self.id = Some(id.into());
+        self
     }
 
     /// Preselect a choice (clamped to the available choices).
@@ -139,6 +147,11 @@ impl Modal {
 
     pub fn title(&self) -> &str {
         &self.title
+    }
+
+    /// Optional caller identifier (for example a host confirmation id).
+    pub fn id(&self) -> Option<&str> {
+        self.id.as_deref()
     }
 
     pub fn body(&self) -> &[String] {

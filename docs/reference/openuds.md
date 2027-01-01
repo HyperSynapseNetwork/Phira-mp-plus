@@ -185,6 +185,15 @@ Windows 客户端（`pmp`）与服务端（`pmpd`）使用同一解析规则。�
 | `plugin.remove` | `{name}` | 删除插件 |
 | `plugin.call` | `{name, method, args}` | 调用插件 API |
 
+### 宿主确认
+
+宿主确认由 `pmpd` 内部代码创建（不存在 OpenUDS/WIT 的 create 方法；插件无法创建或应答）；`confirmation.list` 只读、`confirmation.respond` 走变更分发。两者仅对已认证宿主会话开放（OpenUDS 连接先完成认证握手；未认证请求返回错误）。
+
+| 命令 | 参数 | 说明 |
+|------|------|------|
+| `confirmation.list` | — | 只读，待确认列表见上表「目录查询（只读）」 |
+| `confirmation.respond` | `{id, choice}` | 应答待确认。`choice` 必须在该确认的 choices allowlist（全局白名单 `approve`/`reject`/`later`/`confirm`/`cancel`）内；`later` 返回 `resolved:false,status:"deferred"` 并保留 pending；`approve`/`confirm` 返回 `status:"approved"`，`reject`/`cancel` 返回 `status:"rejected"`，并从 pending 移除。响应 `{id, choice, resolved, status, remaining_pending}`。未知 id、已处理 id、已过期分别返回 `CONFIRM_NOT_FOUND`、`CONFIRM_ALREADY_RESOLVED`、`CONFIRM_EXPIRED`；非法 choice 返回 `CONFIRM_INVALID_CHOICE`；参数缺失返回 `CONFIRM_INVALID_INPUT`。审计仅记录 id/kind/origin/action/choice 并写日志，不记录 title/body；不提供 `pmpd` 外部创建方法 |
+
 ### 运行时诊断
 
 | 命令 | 参数 | 说明 |
@@ -202,6 +211,7 @@ Windows 客户端（`pmp`）与服务端（`pmpd`）使用同一解析规则。�
 |------|------|------|
 | `capabilities` | — | 宿主能力目录：`capabilities::catalog_json()` 的 JSON 数组（每项含 `name`/`sensitive`/`description`/`wit_functions`，按 `name` 排序）；`pmp capabilities [--json]` 经此 RPC 查询 |
 | `commands` | — | 控制台命令目录 `{commands: [{name, group, description, usage, audience, dangerous}]}`；来自 daemon `state.command_registry`，按 `name` 排序，`audience` 取 `primary`/`advanced`/`developer`；`dangerous` 为 additive 布尔字段（`exit`、`room close`、`kick`、`room kick`、`room force-move`、`ban`（含 `ban ip`）、`broadcast all`/`broadcast room`、`update apply`/`force`/`schedule`、`plugin remove`/`update`/`rollback` 为 `true`，只读/配置类命令为 `false`），供 `pmp` TUI 写模式确认危险命令；旧消费者忽略该字段即可；供 `pmp` TUI 命令面板/`Tab` 补全与外部工具使用 |
+| `confirmation.list` | — | 待确认宿主确认（daemon 内存，不持久化）：`{confirmations: [{id, kind, origin, title, body_lines, choices: [{id, label, style}], created_at_ms, expires_at_ms, danger}], count}`；按创建时间排序；`title`/`body_lines` 已清洗为纯文本（无 ANSI/控制字符、限长），不包含服务端密钥；TTL 到期条目在列出前被清扫并记为自动拒绝；仅已认证宿主会话可调用（未认证返回错误） |
 
 ### 事件订阅
 
@@ -238,6 +248,13 @@ Windows 客户端（`pmp`）与服务端（`pmpd`）使用同一解析规则。�
 | `MISSING_COMMAND` | 请求帧缺少 `command` 字段 |
 | `UNKNOWN_TYPE` | 未知帧类型 |
 | `RESPONSE_TOO_LARGE` | 响应超过单帧上限（16 MiB） |
+| `CONFIRM_INVALID_INPUT` | `confirmation.respond` 缺少/非法参数，或宿主确认创建校验失败 |
+| `CONFIRM_INVALID_CHOICE` | choice 不在该确认 allowlist / 白名单内 |
+| `CONFIRM_NOT_FOUND` | 未知待确认 id |
+| `CONFIRM_EXPIRED` | 待确认已过 TTL（自动拒绝） |
+| `CONFIRM_ALREADY_RESOLVED` | 待确认已被处理（响应携带已处理状态） |
+| `CONFIRM_PROVIDER_ERROR` | 宿主注册的 provider 处理失败 |
+| `CONFIRM_UNAVAILABLE` | 确认 broker 暂不可用（内部锁错误，不应常态出现） |
 
 ## 跨层命名对照（OpenUDS ↔ state-query / `api-call` ↔ WIT）
 

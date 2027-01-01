@@ -129,6 +129,9 @@ pub struct PlusServerState {
     /// CLI 运行期状态：长任务命令（如 benchmark）锁定输入 + 显示状态矩形，
     /// 完成后解锁。TUI 每帧轮询渲染；插件命令经 `CliCommand.handler` 访问。
     pub cli_status: Arc<crate::cli_status::CliStatus>,
+    /// Host-side pending confirmations (`confirmation.list`/`.respond`). In-memory
+    /// only; created by host code, never by plugins or external clients.
+    pub confirmations: Arc<crate::confirmation::ConfirmationBroker>,
 }
 
 // ── Narrow capability handles (L2 façade) ──────────────────────────

@@ -169,6 +169,124 @@ async fn openuds_readonly_commands_keep_their_response_shape() {
     assert_eq!(unknown["error"]["code"], json!("UNKNOWN_COMMAND"));
 }
 
+#[tokio::test]
+async fn confirmation_rpcs_are_host_scoped_and_keep_the_response_envelope() {
+    use phira_mp_plus_server::confirmation::{
+        ConfirmationKind, NewConfirmation, ORIGIN_HOST_ACTION,
+    };
+
+    let (_sandbox, state) = state_with_room().await;
+    let (session, _rx) = Session::new(64);
+    session.set_authenticated();
+
+    let list = dispatch_command(
+        &session,
+        "confirmation.list",
+        &json!({}),
+        Some("req-cfm-list"),
+        &state,
+    )
+    .await;
+    assert_eq!(list["ok"], json!(true));
+    assert_eq!(list["id"], json!("req-cfm-list"));
+    assert_eq!(list["data"], json!({"confirmations": [], "count": 0}));
+
+    let created = state
+        .confirmations
+        .create(NewConfirmation::new(
+            ConfirmationKind::HostAction,
+            ORIGIN_HOST_ACTION,
+            "Host action",
+            vec!["Body line".to_string()],
+            false,
+        ))
+        .expect("create confirmation");
+    let confirmation = created.confirmation().clone();
+
+    let list = dispatch_command(
+        &session,
+        "confirmation.list",
+        &json!({}),
+        Some("req-2"),
+        &state,
+    )
+    .await;
+    assert_eq!(list["data"]["count"], json!(1));
+    assert_eq!(
+        list["data"]["confirmations"][0]["id"],
+        json!(confirmation.id)
+    );
+    assert_eq!(
+        list["data"]["confirmations"][0]["kind"],
+        json!("host_action")
+    );
+
+    // Missing/unknown/expired answers use dedicated error codes, not the
+    // generic COMMAND_ERROR.
+    let no_id = dispatch_command(
+        &session,
+        "confirmation.respond",
+        &json!({"choice": "confirm"}),
+        Some("req-3"),
+        &state,
+    )
+    .await;
+    assert_eq!(no_id["ok"], json!(false));
+    assert_eq!(no_id["error"]["code"], json!("CONFIRM_INVALID_INPUT"));
+    let missing = dispatch_command(
+        &session,
+        "confirmation.respond",
+        &json!({"id": "cfm-missing", "choice": "confirm"}),
+        Some("req-4"),
+        &state,
+    )
+    .await;
+    assert_eq!(missing["error"]["code"], json!("CONFIRM_NOT_FOUND"));
+
+    let answered = dispatch_command(
+        &session,
+        "confirmation.respond",
+        &json!({"id": confirmation.id, "choice": "confirm"}),
+        Some("req-5"),
+        &state,
+    )
+    .await;
+    assert_eq!(answered["ok"], json!(true));
+    assert_eq!(answered["data"]["status"], json!("approved"));
+    assert_eq!(answered["data"]["resolved"], json!(true));
+
+    // The confirmation is listed through the read-only registry/parity path.
+    let registry = openuds::readonly_registry(Arc::clone(&state));
+    let listed = registry
+        .query("confirmation.list", &[json!({})])
+        .await
+        .expect("confirmation.list must be a read-only query");
+    assert_eq!(listed["count"], json!(0));
+
+    // The mutating method must not be registered as a read query.
+    let error = registry
+        .query(
+            "confirmation.respond",
+            &[json!({"id": "x", "choice": "confirm"})],
+        )
+        .await
+        .expect_err("confirmation.respond must not be a read-only query");
+    assert!(matches!(error, CoreError::UnknownMethod { .. }));
+
+    // An unauthenticated caller cannot list or answer host confirmations.
+    let (unauthenticated, _rx) = Session::new(64);
+    let denied = dispatch_command(
+        &unauthenticated,
+        "confirmation.list",
+        &json!({}),
+        Some("req-6"),
+        &state,
+    )
+    .await;
+    assert_eq!(denied["ok"], json!(false));
+    assert_eq!(denied["error"]["code"], json!("COMMAND_ERROR"));
+}
+
 #[test]
 fn commands_catalog_matches_the_runtime_registry() {
     let registry = runtime_registry();

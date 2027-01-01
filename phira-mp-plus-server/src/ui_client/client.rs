@@ -267,6 +267,21 @@ impl OpenUdsClient {
         self.request("commands", json!({})).await
     }
 
+    /// `confirmation.list` query: pending host confirmations.
+    pub async fn confirmation_list(&mut self) -> Result<Value, ClientError> {
+        self.request("confirmation.list", json!({})).await
+    }
+
+    /// `confirmation.respond`: answer a pending host confirmation.
+    pub async fn confirmation_respond(
+        &mut self,
+        id: &str,
+        choice: &str,
+    ) -> Result<Value, ClientError> {
+        self.request("confirmation.respond", json!({"id": id, "choice": choice}))
+            .await
+    }
+
     /// Execute an administrative console command through `cli.execute`.
     pub async fn exec(&mut self, command: &str) -> Result<Vec<String>, ClientError> {
         let data = self
@@ -389,6 +404,14 @@ mod tests {
                         "logs.history" => json!({"entries": [], "lines": []}),
                         "capabilities" => stub_capability_catalog(),
                         "commands" => json!({"commands": [{"name": "help"}]}),
+                        "confirmation.list" => json!({"confirmations": [], "count": 0}),
+                        "confirmation.respond" => json!({
+                            "id": "cfm-1",
+                            "choice": "approve",
+                            "resolved": true,
+                            "status": "approved",
+                            "remaining_pending": 0,
+                        }),
                         _ => json!({}),
                     };
                     write_json(
@@ -421,6 +444,13 @@ mod tests {
         assert_eq!(capabilities[0]["name"], json!("stub.read"));
         let commands = client.commands().await.expect("commands");
         assert_eq!(commands["commands"][0]["name"], json!("help"));
+        let confirmations = client.confirmation_list().await.expect("confirmation list");
+        assert_eq!(confirmations["count"], json!(0));
+        let response = client
+            .confirmation_respond("cfm-1", "approve")
+            .await
+            .expect("confirmation respond");
+        assert_eq!(response["status"], json!("approved"));
         drop(client);
         server.abort();
 

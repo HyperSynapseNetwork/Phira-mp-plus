@@ -280,6 +280,7 @@ impl PlusServer {
             last_all_offline_at: tokio::sync::Mutex::new(std::time::Instant::now()),
             pending_update: tokio::sync::Mutex::new(None),
             cli_status: Arc::new(crate::cli_status::CliStatus::new()),
+            confirmations: Arc::new(crate::confirmation::ConfirmationBroker::new()),
         });
         // Wire PersistenceWorker into ExtensionManager for persistence
         state

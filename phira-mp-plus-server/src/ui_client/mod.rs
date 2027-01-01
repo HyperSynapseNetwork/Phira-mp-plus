@@ -19,7 +19,47 @@ pub mod tui;
 #[cfg(any(unix, windows))]
 pub use client::{ClientError, OpenUdsClient};
 
+use crate::l10n::{try_translate, try_translate_with_args, Language};
 use serde_json::Value;
+
+/// Pick the client language from the standard locale environment variables
+/// (`LC_ALL` → `LC_MESSAGES` → `LANG`), falling back to `en-US`.
+pub fn client_language() -> Language {
+    for key in ["LC_ALL", "LC_MESSAGES", "LANG"] {
+        if let Ok(value) = std::env::var(key) {
+            if let Some(language) = parse_client_language(&value) {
+                return language;
+            }
+        }
+    }
+    Language::default()
+}
+
+/// Parse a POSIX locale value such as `zh_CN.UTF-8` into a [`Language`].
+/// `C`/`POSIX`/empty values yield `None` so the next variable or the English
+/// default applies.
+pub fn parse_client_language(value: &str) -> Option<Language> {
+    let trimmed = value.trim();
+    if trimmed.is_empty() || matches!(trimmed, "C" | "POSIX") {
+        return None;
+    }
+    let base = trimmed.split(['.', '@']).next().unwrap_or(trimmed);
+    base.replace('_', "-").parse::<Language>().ok()
+}
+
+/// Translate one client-facing locale key.
+pub fn translate_client(language: &Language, key: &str) -> String {
+    try_translate(&language.0, key)
+}
+
+/// Translate one client-facing locale key with string arguments.
+pub fn translate_client_with_args(language: &Language, key: &str, args: &[(&str, &str)]) -> String {
+    let mut fluent_args = fluent::FluentArgs::new();
+    for (name, value) in args {
+        fluent_args.set((*name).to_string(), (*value).to_string());
+    }
+    try_translate_with_args(&language.0, key, &fluent_args)
+}
 
 /// OpenUDS event types a viewer subscribes to when attaching.
 ///
