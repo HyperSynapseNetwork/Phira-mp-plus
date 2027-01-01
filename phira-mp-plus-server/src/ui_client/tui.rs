@@ -1615,6 +1615,46 @@ fn poll_offline_input(
     Ok(false)
 }
 
+enum ReconnectUpdate {
+    Waiting(Duration),
+    Connecting,
+    Failed,
+    PollInput,
+}
+
+async fn retry_connection<T, Wait, Attempt>(
+    mut wait: impl FnMut(Duration) -> Wait,
+    mut attempt: impl FnMut() -> Attempt,
+    mut update: impl FnMut(ReconnectUpdate) -> io::Result<bool>,
+) -> io::Result<Option<T>>
+where
+    Wait: Future<Output = ()>,
+    Attempt: Future<Output = Option<T>>,
+{
+    let mut failures = 0usize;
+    loop {
+        let delay = reconnect_delay(failures);
+        if update(ReconnectUpdate::Waiting(delay))?
+            || while_attached(wait(delay), || update(ReconnectUpdate::PollInput))
+                .await?
+                .is_none()
+            || update(ReconnectUpdate::Connecting)?
+        {
+            return Ok(None);
+        }
+        match while_attached(attempt(), || update(ReconnectUpdate::PollInput)).await? {
+            None => return Ok(None),
+            Some(Some(session)) => return Ok(Some(session)),
+            Some(None) => {
+                failures = failures.saturating_add(1);
+                if update(ReconnectUpdate::Failed)? {
+                    return Ok(None);
+                }
+            }
+        }
+    }
+}
+
 async fn reconnect(
     path: &Path,
     token: Option<&str>,
@@ -1622,46 +1662,46 @@ async fn reconnect(
     guard: &mut TerminalGuard,
 ) -> anyhow::Result<Option<(OpenUdsClient, TuiState)>> {
     let mut ctrl_b = false;
-    let mut failures = 0usize;
-    loop {
-        let delay = reconnect_delay(failures);
-        state.status = format!("retry in {}s", delay.as_secs());
-        guard.draw(state)?;
-        if while_attached(tokio::time::sleep(delay), || {
-            poll_offline_input(&mut ctrl_b, state, guard)
-        })
-        .await?
-        .is_none()
-        {
-            return Ok(None);
-        }
-        let mut candidate = TuiState::new(state.write, state.colors, state.plain_ui);
-        candidate.set_language(state.language.clone());
-        state.status = "reconnecting…".to_string();
-        guard.draw(state)?;
-        let attempt = tokio::time::timeout(IO_TIMEOUT, attach_connection(path, token, candidate));
-        // Discard normal input while no live connection is installed.
-        let Some(result) =
-            while_attached(attempt, || poll_offline_input(&mut ctrl_b, state, guard)).await?
-        else {
-            return Ok(None);
-        };
-        match result {
-            Ok(Ok((client, mut fresh))) => {
-                fresh.status = "reconnected; log history may have gaps".to_string();
-                return Ok(Some((client, fresh)));
+    let (write, colors, plain_ui) = (state.write, state.colors, state.plain_ui);
+    let language = state.language.clone();
+    let session = retry_connection(
+        tokio::time::sleep,
+        || {
+            let mut candidate = TuiState::new(write, colors, plain_ui);
+            candidate.set_language(language.clone());
+            async move {
+                tokio::time::timeout(IO_TIMEOUT, attach_connection(path, token, candidate))
+                    .await
+                    .ok()
+                    .and_then(Result::ok)
             }
-            Ok(Err(_)) | Err(_) => {
-                failures = failures.saturating_add(1);
-                // Avoid displaying remote authentication errors that could
-                // contain credential material; preserve an actionable hint.
-                state.push_line(
-                    "reconnect failed; check the daemon and its local endpoint",
-                    Some(LineLevel::Warn),
-                );
+        },
+        |update| {
+            match update {
+                ReconnectUpdate::Waiting(delay) => {
+                    state.status = format!("retry in {}s", delay.as_secs());
+                }
+                ReconnectUpdate::Connecting => state.status = "reconnecting…".to_string(),
+                ReconnectUpdate::Failed => {
+                    // A remote authentication error could contain credentials.
+                    state.push_line(
+                        "reconnect failed; check the daemon and its local endpoint",
+                        Some(LineLevel::Warn),
+                    );
+                }
+                ReconnectUpdate::PollInput => {
+                    return poll_offline_input(&mut ctrl_b, state, guard);
+                }
             }
-        }
-    }
+            guard.draw(state)?;
+            Ok(false)
+        },
+    )
+    .await?;
+    Ok(session.map(|(client, mut fresh)| {
+        fresh.status = "reconnected; log history may have gaps".to_string();
+        (client, fresh)
+    }))
 }
 
 /// Attach the interactive TUI to the resolved OpenUDS endpoint.
@@ -2073,6 +2113,28 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn retry_driver_recovers_after_repeated_failures() {
+        let mut delays = Vec::new();
+        let mut attempts = 0;
+        let session = retry_connection(
+            |delay| {
+                delays.push(delay.as_secs());
+                std::future::ready(())
+            },
+            || {
+                attempts += 1;
+                std::future::ready((attempts == 4).then_some("session"))
+            },
+            |_| Ok(false),
+        )
+        .await
+        .expect("retry driver");
+        assert_eq!(session, Some("session"));
+        assert_eq!(delays, [1, 2, 5, 5]);
+        assert_eq!(attempts, 4);
+    }
+
+    #[tokio::test]
     async fn detach_drops_in_flight_candidate() {
         use std::cell::Cell;
 
@@ -2178,10 +2240,20 @@ mod tests {
         assert!(!old.connected);
         assert!(old.modal.is_none());
         assert!(old.confirmations.is_empty());
-        let (client, fresh) =
-            attach_connection(&path, None, TuiState::new(old.write, false, false))
-                .await
-                .expect("replacement attach");
+        let (client, fresh) = retry_connection(
+            |_| std::future::ready(()),
+            || async {
+                Some(
+                    attach_connection(&path, None, TuiState::new(old.write, false, false))
+                        .await
+                        .expect("replacement attach"),
+                )
+            },
+            |_| Ok(false),
+        )
+        .await
+        .expect("retry driver")
+        .expect("replacement session");
         assert!(fresh.connected);
         assert!(!fresh.write);
         assert_eq!(fresh.server_version, "gen-1");
