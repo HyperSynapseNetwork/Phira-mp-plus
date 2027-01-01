@@ -2684,12 +2684,14 @@ mod tests {
                 "remaining_pending": 1
             })),
         );
-        // cfm-b is still Pending; the next refresh opens it.
+        // The next queued confirmation opens without waiting for a refresh.
+        assert_eq!(state.modal.as_ref().and_then(Modal::id), Some("cfm-b"));
+        // The following refresh (broker no longer lists cfm-a) keeps cfm-b open.
         let changed = state.apply_confirmations(&json!({
             "confirmations": [host_confirmation("cfm-b", "Second", 0)],
             "count": 1
         }));
-        assert!(changed);
+        assert!(!changed);
         assert_eq!(state.modal.as_ref().and_then(Modal::id), Some("cfm-b"));
         // y confirms the second.
         assert_eq!(
@@ -2811,8 +2813,10 @@ mod tests {
                 message: "confirmation not found".to_string(),
             }),
         );
-        assert!(!changed);
+        // The failed entry stays pending and is shown again.
+        assert!(changed);
         assert_eq!(state.pending_confirmation_count(), 1);
+        assert_eq!(state.modal.as_ref().and_then(Modal::id), Some("cfm-5"));
         let texts: Vec<String> = state
             .log_rows(10, 120)
             .into_iter()
