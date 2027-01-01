@@ -517,15 +517,20 @@ impl ConfirmationBroker {
             .map_err(|error| ConfirmationError::Unavailable(error.to_string()))?;
         state.sweep_expired(now);
 
-        if let Some(existing) = state.pending.values().find(|entry| {
-            entry.confirmation.kind == request.kind
-                && entry.confirmation.origin == origin
-                && entry.confirmation.title == title
-        }) {
-            let id = existing.confirmation.id.clone();
-            let kind = existing.confirmation.kind.as_str();
+        let duplicate = state
+            .pending
+            .values()
+            .find(|entry| {
+                entry.confirmation.kind == request.kind
+                    && entry.confirmation.origin == origin
+                    && entry.confirmation.title == title
+            })
+            .map(|entry| entry.confirmation.clone());
+        if let Some(existing) = duplicate {
+            let id = existing.id.clone();
+            let kind = existing.kind.as_str();
             state.record_audit(now, &id, kind, &origin, "already_pending", None);
-            return Ok(CreateOutcome::AlreadyPending(existing.confirmation.clone()));
+            return Ok(CreateOutcome::AlreadyPending(existing));
         }
         if state.pending.len() >= MAX_PENDING {
             return Err(ConfirmationError::InvalidInput(format!(
@@ -1017,7 +1022,7 @@ mod tests {
         request.body_lines = vec![
             "\x1b[31mClient: laptop\x1b[0m \x07bell".to_string(),
             "line one\nline two".to_string(),
-            format!("x".repeat(MAX_BODY_LINE_CHARS + 20)),
+            "x".repeat(MAX_BODY_LINE_CHARS + 20),
         ];
         let confirmation = created(broker.create(request).expect("create sanitized"));
         assert_eq!(confirmation.title, "Title");

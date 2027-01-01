@@ -8,6 +8,7 @@
 //! The default attach mode is a read-only viewer; `--write` unlocks the
 //! command prompt and the command palette.
 
+use crate::l10n::Language;
 use crate::terminal::{strip_ansi, ConsoleMode, TerminalProfile, TuiCapabilities};
 use crate::ui_client::client::{ClientError, OpenUdsClient};
 use crate::ui_client::modal::{ChoiceStyle, Modal, ModalChoice, ModalInput};
@@ -1578,7 +1579,6 @@ pub async fn run(mut client: OpenUdsClient, options: TuiOptions) -> anyhow::Resu
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::l10n::Language;
     use crate::ui_client::parse_client_language;
     use serde_json::json;
 
