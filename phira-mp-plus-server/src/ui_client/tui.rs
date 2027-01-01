@@ -917,6 +917,9 @@ impl TuiState {
     }
 
     fn input_text(&self) -> String {
+        if !self.connected {
+            return "commands unavailable while disconnected".to_string();
+        }
         if self.write {
             format!("> {}", self.input)
         } else {
@@ -1467,9 +1470,7 @@ async fn refresh_snapshot(
 fn write_result<T>(result: Result<T, ClientError>) -> Result<Result<T, ClientError>, ClientError> {
     match result {
         ok @ (Ok(_) | Err(ClientError::Remote { .. })) => Ok(ok),
-        Err(error) => Err(ClientError::Protocol(format!(
-            "{UNKNOWN_WRITE} ({error})"
-        ))),
+        Err(error) => Err(ClientError::Protocol(format!("{UNKNOWN_WRITE} ({error})"))),
     }
 }
 
@@ -1511,14 +1512,14 @@ async fn run_connected(
                     TuiAction::None => {}
                     TuiAction::Detach => return Ok(()),
                     TuiAction::Respond { id, choice } => {
-                        let result = bounded_request(client.confirmation_respond(&id, &choice)).await;
+                        let result = client.confirmation_respond(&id, &choice).await;
                         state.apply_confirmation_result(&id, &choice, write_result(result)?);
                         refresh_confirmations(&mut client, state).await?;
                     }
                     TuiAction::Submit(command) => {
                         state.submit_started(&command);
                         guard.draw(state)?;
-                        let result = bounded_request(client.exec(&command)).await;
+                        let result = client.exec(&command).await;
                         state.apply_command_result(&command, write_result(result)?);
                         refresh_snapshot(&mut client, state).await?;
                         refresh_confirmations(&mut client, state).await?;
@@ -1640,10 +1641,8 @@ async fn reconnect(
         guard.draw(state)?;
         let attempt = tokio::time::timeout(IO_TIMEOUT, attach_connection(path, token, candidate));
         // Discard normal input while no live connection is installed.
-        let Some(result) = while_attached(attempt, || {
-            poll_offline_input(&mut ctrl_b, state, guard)
-        })
-        .await?
+        let Some(result) =
+            while_attached(attempt, || poll_offline_input(&mut ctrl_b, state, guard)).await?
         else {
             return Ok(None);
         };
@@ -2059,9 +2058,18 @@ mod tests {
         assert_eq!(reconnect_delay(usize::MAX), Duration::from_secs(5));
         let mut prefix = false;
         assert!(!offline_detach(&mut prefix, ctrl('b')));
-        assert!(offline_detach(&mut prefix, key(KeyCode::Char('d'), KeyModifiers::NONE)));
-        assert!(!offline_detach(&mut prefix, key(KeyCode::Char('y'), KeyModifiers::NONE)));
-        assert!(offline_detach(&mut prefix, key(KeyCode::Esc, KeyModifiers::NONE)));
+        assert!(offline_detach(
+            &mut prefix,
+            key(KeyCode::Char('d'), KeyModifiers::NONE)
+        ));
+        assert!(!offline_detach(
+            &mut prefix,
+            key(KeyCode::Char('y'), KeyModifiers::NONE)
+        ));
+        assert!(offline_detach(
+            &mut prefix,
+            key(KeyCode::Esc, KeyModifiers::NONE)
+        ));
     }
 
     #[tokio::test]
@@ -2112,18 +2120,29 @@ mod tests {
                     .await
                     .expect("authenticated");
                 for (method, data) in [
-                    ("server.status", json!({"version": format!("gen-{generation}")})),
+                    (
+                        "server.status",
+                        json!({"version": format!("gen-{generation}")}),
+                    ),
                     ("room.list", json!({"rooms": []})),
                     ("users.list", json!({"users": []})),
                     ("logs.history", json!({"entries": []})),
-                    ("commands", json!({"commands": [{"name": format!("cmd-{generation}")}]})),
+                    (
+                        "commands",
+                        json!({"commands": [{"name": format!("cmd-{generation}")}]}),
+                    ),
                     ("subscribe_stream", json!({"type": "stream_subscribed"})),
                     ("subscribe", json!({"type": "subscribed"})),
-                    ("confirmation.list", json!({"confirmations": [
-                        host_confirmation(&format!("cfm-{generation}"), "Test", 0)
-                    ]})),
+                    (
+                        "confirmation.list",
+                        json!({"confirmations": [
+                            host_confirmation(&format!("cfm-{generation}"), "Test", 0)
+                        ]}),
+                    ),
                 ] {
-                    let frame = protocol::read_frame_async(&mut stream).await.expect("request");
+                    let frame = protocol::read_frame_async(&mut stream)
+                        .await
+                        .expect("request");
                     let reply = if method.starts_with("subscribe") {
                         assert_eq!(frame["type"], method);
                         data
@@ -2131,10 +2150,14 @@ mod tests {
                         assert_eq!(frame["command"], method);
                         Session::success_response(frame["id"].as_str(), data)
                     };
-                    protocol::write_frame_async(&mut stream, &reply).await.expect("reply");
+                    protocol::write_frame_async(&mut stream, &reply)
+                        .await
+                        .expect("reply");
                 }
                 if generation == 0 {
-                    let frame = protocol::read_frame_async(&mut stream).await.expect("old write");
+                    let frame = protocol::read_frame_async(&mut stream)
+                        .await
+                        .expect("old write");
                     assert_eq!(frame["command"], "confirmation.respond");
                     // Simulate a lost response after the write was received.
                 } else {
@@ -2142,9 +2165,10 @@ mod tests {
                 }
             }
         });
-        let (mut client, mut old) = attach_connection(&path, None, TuiState::new(false, false, false))
-            .await
-            .expect("first attach");
+        let (mut client, mut old) =
+            attach_connection(&path, None, TuiState::new(false, false, false))
+                .await
+                .expect("first attach");
         assert_eq!(old.modal.as_ref().and_then(Modal::id), Some("cfm-0"));
         let result = client.confirmation_respond("cfm-0", "approve").await;
         let error = write_result(result).expect_err("lost response");
@@ -2154,9 +2178,10 @@ mod tests {
         assert!(!old.connected);
         assert!(old.modal.is_none());
         assert!(old.confirmations.is_empty());
-        let (client, fresh) = attach_connection(&path, None, TuiState::new(old.write, false, false))
-            .await
-            .expect("replacement attach");
+        let (client, fresh) =
+            attach_connection(&path, None, TuiState::new(old.write, false, false))
+                .await
+                .expect("replacement attach");
         assert!(fresh.connected);
         assert!(!fresh.write);
         assert_eq!(fresh.server_version, "gen-1");
