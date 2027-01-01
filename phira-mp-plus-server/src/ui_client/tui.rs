@@ -2822,8 +2822,15 @@ mod tests {
             .into_iter()
             .map(|(text, _)| text)
             .collect();
-        assert!(texts.iter().any(|line| line.contains("ERROR")), "{texts:?}");
-        assert!(state.status.contains("confirm"), "{}", state.status);
+        assert!(
+            texts.iter().any(|line| line.contains("Failed to handle confirmation")),
+            "{texts:?}"
+        );
+        assert!(
+            state.status.contains("Failed to handle confirmation"),
+            "{}",
+            state.status
+        );
     }
 
     #[test]
