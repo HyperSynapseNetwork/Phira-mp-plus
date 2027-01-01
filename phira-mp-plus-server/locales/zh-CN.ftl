@@ -142,3 +142,29 @@ user-not-in-room = 你不在这个房间里
 user-not-found-in-room = 该用户不在房间里
 round-start-failed = 对局开始失败
 room-degraded = 房间正在恢复中，请稍后再试
+
+# ── TUI 确认弹窗 ──
+
+tui-confirm-title = 确认执行命令
+tui-confirm-command = 命令：{ $command }
+tui-confirm-impact-generic = 该操作可能不可撤销或影响大量用户。
+tui-confirm-impact-exit = 将优雅关闭服务器并断开所有玩家的连接。
+tui-confirm-impact-room-close = 将解散该房间并移出其中所有玩家。
+tui-confirm-impact-kick = 将立即把目标用户踢下线。
+tui-confirm-impact-room-kick = 将把目标用户移出该房间。
+tui-confirm-impact-room-force-move = 将强制把目标用户迁移到指定房间。
+tui-confirm-impact-ban = 将封禁目标用户或 IP，解封前无法重新连接。
+tui-confirm-impact-broadcast-all = 将向所有在线用户广播消息，发送后无法撤回。
+tui-confirm-impact-broadcast-room = 将向该房间内所有用户广播消息，发送后无法撤回。
+tui-confirm-impact-update-apply = 将替换正在运行的程序并退出，需要由服务管理器或容器负责重启。
+tui-confirm-impact-update-force = 将跳过在线玩家检查立即替换正在运行的程序并退出，需要由服务管理器或容器负责重启。
+tui-confirm-impact-update-schedule = 将预约更新；玩家离开后替换程序并退出，需要由服务管理器或容器负责重启。
+tui-confirm-impact-plugin-remove = 将删除插件文件及其数据；非交互环境下 daemon 仍要求 -y 才会真正删除。
+tui-confirm-impact-plugin-update = 将安装暂存的插件更新；新增敏感能力在批准前保持待审批。
+tui-confirm-impact-plugin-rollback = 将把插件切换到上一个备份版本。
+tui-confirm-choice-execute = 执行
+tui-confirm-choice-cancel = 取消
+tui-confirm-choice-later = 稍后
+tui-confirm-hint = ↑/↓ 选择  Enter 确认  Esc 取消  y/n 快捷
+tui-confirm-cancelled = 已取消：未执行 `{ $command }`
+tui-palette-danger = [危险]

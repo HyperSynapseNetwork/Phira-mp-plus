@@ -15,7 +15,9 @@ pub fn specs() -> Vec<CommandSpec> {
             .example("help group rooms")
             .example("help all")
             .example("help groups"),
-        CommandSpec::new("exit", "core", "关闭服务器。", "exit").example("exit"),
+        CommandSpec::new("exit", "core", "关闭服务器。", "exit")
+            .example("exit")
+            .dangerous(),
         CommandSpec::new(
             "version",
             "core",

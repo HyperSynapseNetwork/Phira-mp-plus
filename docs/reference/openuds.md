@@ -201,7 +201,7 @@ Windows 客户端（`pmp`）与服务端（`pmpd`）使用同一解析规则。�
 | 命令 | 参数 | 说明 |
 |------|------|------|
 | `capabilities` | — | 宿主能力目录：`capabilities::catalog_json()` 的 JSON 数组（每项含 `name`/`sensitive`/`description`/`wit_functions`，按 `name` 排序）；`pmp capabilities [--json]` 经此 RPC 查询 |
-| `commands` | — | 控制台命令目录 `{commands: [{name, group, description, usage, audience}]}`；来自 daemon `state.command_registry`，按 `name` 排序，`audience` 取 `primary`/`advanced`/`developer`；供 `pmp` TUI 命令面板/`Tab` 补全与外部工具使用 |
+| `commands` | — | 控制台命令目录 `{commands: [{name, group, description, usage, audience, dangerous}]}`；来自 daemon `state.command_registry`，按 `name` 排序，`audience` 取 `primary`/`advanced`/`developer`；`dangerous` 为 additive 布尔字段（`exit`、`room close`、`kick`、`room kick`、`room force-move`、`ban`（含 `ban ip`）、`broadcast all`/`broadcast room`、`update apply`/`force`/`schedule`、`plugin remove`/`update`/`rollback` 为 `true`，只读/配置类命令为 `false`），供 `pmp` TUI 写模式确认危险命令；旧消费者忽略该字段即可；供 `pmp` TUI 命令面板/`Tab` 补全与外部工具使用 |
 
 ### 事件订阅
 

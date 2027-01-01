@@ -8,8 +8,10 @@
 //! The default attach mode is a read-only viewer; `--write` unlocks the
 //! command prompt and the command palette.
 
+use crate::l10n::{try_translate, try_translate_with_args, Language};
 use crate::terminal::{strip_ansi, ConsoleMode, TerminalProfile, TuiCapabilities};
 use crate::ui_client::client::{ClientError, OpenUdsClient};
+use crate::ui_client::modal::{Modal, ModalChoice, ModalInput};
 use crossterm::cursor::{Hide, Show};
 use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use crossterm::execute;
@@ -127,6 +129,13 @@ fn room_duration_label(room: &Value) -> String {
     }
 }
 
+/// One command from the daemon `commands` catalog (palette and completion).
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct TuiCommand {
+    name: String,
+    dangerous: bool,
+}
+
 /// One key press outcome for the TUI loop.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TuiAction {
@@ -135,11 +144,12 @@ pub enum TuiAction {
     Submit(String),
 }
 
-/// Pure TUI state: snapshot, log ring, input, palette and key handling.
+/// Pure TUI state: snapshot, log ring, input, palette, modal and key handling.
 pub struct TuiState {
     write: bool,
     colors: bool,
     plain_ui: bool,
+    language: Language,
     server_version: String,
     running: Option<bool>,
     rooms: Vec<RoomRow>,
@@ -147,9 +157,11 @@ pub struct TuiState {
     lines: VecDeque<LogLine>,
     scroll_back: usize,
     input: String,
-    commands: Vec<String>,
+    commands: Vec<TuiCommand>,
     palette_open: bool,
     palette_index: usize,
+    modal: Option<Modal>,
+    pending_command: Option<String>,
     ctrl_b: bool,
     connected: bool,
     status: String,
@@ -161,6 +173,7 @@ impl TuiState {
             write,
             colors,
             plain_ui,
+            language: Language::default(),
             server_version: String::new(),
             running: None,
             rooms: Vec::new(),
@@ -171,6 +184,8 @@ impl TuiState {
             commands: Vec::new(),
             palette_open: false,
             palette_index: 0,
+            modal: None,
+            pending_command: None,
             ctrl_b: false,
             connected: false,
             status: String::new(),
@@ -179,9 +194,13 @@ impl TuiState {
 
     /// Install the daemon console command catalog used by the palette and
     /// `Tab` completion.
-    fn set_commands(&mut self, commands: Vec<String>) {
+    fn set_commands(&mut self, commands: Vec<TuiCommand>) {
         self.commands = commands;
         self.palette_index = 0;
+    }
+
+    fn set_language(&mut self, language: Language) {
+        self.language = language;
     }
 
     fn set_attached(&mut self) {
@@ -341,6 +360,90 @@ impl TuiState {
         self.scroll_back = self.scroll_back.saturating_sub(amount);
     }
 
+    /// Handle a key press while a modal is open. `confirm` only executes in
+    /// write mode; every other choice or dismissal cancels without running.
+    fn handle_modal_key(&mut self, key: KeyEvent) -> TuiAction {
+        let outcome = match self.modal.as_mut() {
+            Some(modal) => modal.handle_key(key),
+            None => return TuiAction::None,
+        };
+        match outcome {
+            ModalInput::Ignored | ModalInput::Updated => TuiAction::None,
+            ModalInput::Dismissed => {
+                self.cancel_pending_command();
+                TuiAction::None
+            }
+            ModalInput::Chosen(choice) => {
+                if choice == "confirm" && self.write {
+                    let Some(command) = self.pending_command.take() else {
+                        self.modal = None;
+                        return TuiAction::None;
+                    };
+                    self.modal = None;
+                    self.input.clear();
+                    self.status.clear();
+                    TuiAction::Submit(command)
+                } else {
+                    self.cancel_pending_command();
+                    TuiAction::None
+                }
+            }
+        }
+    }
+
+    fn cancel_pending_command(&mut self) {
+        self.modal = None;
+        let Some(command) = self.pending_command.take() else {
+            return;
+        };
+        // Leave the typed command in the input so focus returns to the prompt
+        // and the user can edit or run it again.
+        self.status = translate_with_args(
+            &self.language,
+            "tui-confirm-cancelled",
+            &[("command", command.as_str())],
+        );
+    }
+
+    /// Return the catalog command name that matches the typed command when
+    /// that command is marked dangerous.
+    fn matching_dangerous_command(&self, command: &str) -> Option<String> {
+        let normalized = normalize_command_text(command);
+        if normalized.is_empty() {
+            return None;
+        }
+        self.commands
+            .iter()
+            .filter(|catalog| catalog.dangerous && command_matches(&normalized, &catalog.name))
+            .max_by_key(|catalog| catalog.name.len())
+            .map(|catalog| catalog.name.clone())
+    }
+
+    fn open_command_confirm(&mut self, command: &str, base: &str) {
+        let title = translate(&self.language, "tui-confirm-title");
+        let command_line = translate_with_args(
+            &self.language,
+            "tui-confirm-command",
+            &[("command", command)],
+        );
+        let impact = translate(&self.language, danger_impact_key(base));
+        let choices = vec![
+            ModalChoice::default_choice(
+                "cancel",
+                translate(&self.language, "tui-confirm-choice-cancel"),
+            )
+            .shortcut('n'),
+            ModalChoice::danger(
+                "confirm",
+                translate(&self.language, "tui-confirm-choice-execute"),
+            )
+            .shortcut('y'),
+        ];
+        self.modal = Some(Modal::new(title, [command_line, impact], choices));
+        self.pending_command = Some(command.to_string());
+        self.status.clear();
+    }
+
     /// Handle one key press. Detach is `Ctrl-B d` (plus `Ctrl-C`/`Ctrl-D`/`q`
     /// shortcuts); commands are only accepted in write mode.
     fn handle_key(&mut self, key: KeyEvent) -> TuiAction {
@@ -370,6 +473,9 @@ impl TuiState {
                 return TuiAction::Detach;
             }
             return TuiAction::None;
+        }
+        if self.modal.is_some() {
+            return self.handle_modal_key(key);
         }
         if ctrl && code == KeyCode::Char('p') {
             if self.write {
@@ -401,7 +507,7 @@ impl TuiState {
                 }
                 KeyCode::Enter => {
                     if let Some(command) = self.commands.get(self.palette_index) {
-                        self.input = command.clone();
+                        self.input = command.name.clone();
                     }
                     self.palette_open = false;
                     self.status = "selected command; press Enter to run".to_string();
@@ -444,6 +550,10 @@ impl TuiState {
             KeyCode::Enter => {
                 let command = self.input.trim().to_string();
                 if command.is_empty() {
+                    return TuiAction::None;
+                }
+                if let Some(base) = self.matching_dangerous_command(&command) {
+                    self.open_command_confirm(&command, &base);
                     return TuiAction::None;
                 }
                 self.input.clear();
@@ -498,6 +608,9 @@ impl TuiState {
     fn footer_text(&self) -> String {
         if !self.connected {
             return "disconnected  Ctrl-B d / q exit".to_string();
+        }
+        if self.modal.is_some() {
+            return translate(&self.language, "tui-confirm-hint");
         }
         if self.write {
             "Ctrl-P palette  Tab complete  Enter run  PgUp/PgDn scroll  Ctrl-B d detach".to_string()
@@ -580,42 +693,48 @@ impl TuiState {
             chunks[0],
         );
 
-        let panels = Layout::default()
-            .direction(Direction::Horizontal)
-            .constraints([Constraint::Percentage(36), Constraint::Percentage(64)])
-            .split(chunks[1]);
+        if let Some(modal) = self.modal.as_ref().filter(|_| self.plain_ui) {
+            // Compat TUI: inline panel in the main area, no overlay/borders.
+            modal.render_inline(frame, chunks[1], self.colors);
+        } else {
+            let panels = Layout::default()
+                .direction(Direction::Horizontal)
+                .constraints([Constraint::Percentage(36), Constraint::Percentage(64)])
+                .split(chunks[1]);
 
-        // Rooms panel.
-        frame.render_widget(Clear, panels[0]);
-        frame.render_widget(
-            Block::default()
-                .title(" Rooms ")
-                .borders(borders)
-                .border_style(self.border_style()),
-            panels[0],
-        );
-        let room_inner = inner(panels[0]);
-        let mut room_lines: Vec<Line> = Vec::new();
-        for row in self.room_rows(room_inner.width as usize) {
-            room_lines.push(Line::raw(row));
-        }
-        frame.render_widget(Paragraph::new(Text::from(room_lines)), room_inner);
+            // Rooms panel.
+            frame.render_widget(Clear, panels[0]);
+            frame.render_widget(
+                Block::default()
+                    .title(" Rooms ")
+                    .borders(borders)
+                    .border_style(self.border_style()),
+                panels[0],
+            );
+            let room_inner = inner(panels[0]);
+            let mut room_lines: Vec<Line> = Vec::new();
+            for row in self.room_rows(room_inner.width as usize) {
+                room_lines.push(Line::raw(row));
+            }
+            frame.render_widget(Paragraph::new(Text::from(room_lines)), room_inner);
 
-        // Logs / events panel.
-        frame.render_widget(Clear, panels[1]);
-        frame.render_widget(
-            Block::default()
-                .title(" Logs / Events ")
-                .borders(borders)
-                .border_style(self.border_style()),
-            panels[1],
-        );
-        let log_inner = inner(panels[1]);
-        let mut log_lines: Vec<Line> = Vec::new();
-        for (text, level) in self.log_rows(log_inner.height as usize, log_inner.width as usize) {
-            log_lines.push(Line::from(Span::styled(text, level.style(self.colors))));
+            // Logs / events panel.
+            frame.render_widget(Clear, panels[1]);
+            frame.render_widget(
+                Block::default()
+                    .title(" Logs / Events ")
+                    .borders(borders)
+                    .border_style(self.border_style()),
+                panels[1],
+            );
+            let log_inner = inner(panels[1]);
+            let mut log_lines: Vec<Line> = Vec::new();
+            for (text, level) in self.log_rows(log_inner.height as usize, log_inner.width as usize)
+            {
+                log_lines.push(Line::from(Span::styled(text, level.style(self.colors))));
+            }
+            frame.render_widget(Paragraph::new(Text::from(log_lines)), log_inner);
         }
-        frame.render_widget(Paragraph::new(Text::from(log_lines)), log_inner);
 
         // Input / viewer panel.
         frame.render_widget(Clear, chunks[2]);
@@ -648,6 +767,9 @@ impl TuiState {
 
         if self.palette_open {
             self.render_palette(frame, area, borders);
+        }
+        if let Some(modal) = self.modal.as_ref().filter(|_| !self.plain_ui) {
+            modal.render_popup(frame, area, self.colors);
         }
     }
 
@@ -692,9 +814,18 @@ impl TuiState {
             } else {
                 Style::default()
             };
+            let label = if command.dangerous {
+                format!(
+                    "{} {}",
+                    translate(&self.language, "tui-palette-danger"),
+                    command.name
+                )
+            } else {
+                command.name.clone()
+            };
             let text = format!(
                 " {}",
-                truncate_display(command, inner_area.width.saturating_sub(2) as usize)
+                truncate_display(&label, inner_area.width.saturating_sub(2) as usize)
             );
             lines.push(Line::from(Span::styled(text, style)));
         }
@@ -723,19 +854,87 @@ fn compact_json(value: &Value) -> String {
     serde_json::to_string(value).unwrap_or_else(|_| value.to_string())
 }
 
-fn complete_command(input: &str, commands: &[String]) -> Option<String> {
+fn normalize_command_text(command: &str) -> String {
+    command.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+fn command_matches(normalized: &str, name: &str) -> bool {
+    normalized == name
+        || normalized
+            .strip_prefix(name)
+            .is_some_and(|rest| rest.chars().next().is_some_and(char::is_whitespace))
+}
+
+/// Locale key for the impact summary of a dangerous command.
+fn danger_impact_key(command: &str) -> &'static str {
+    match command {
+        "exit" => "tui-confirm-impact-exit",
+        "room close" => "tui-confirm-impact-room-close",
+        "kick" => "tui-confirm-impact-kick",
+        "room kick" => "tui-confirm-impact-room-kick",
+        "room force-move" => "tui-confirm-impact-room-force-move",
+        "ban" => "tui-confirm-impact-ban",
+        "broadcast all" => "tui-confirm-impact-broadcast-all",
+        "broadcast room" => "tui-confirm-impact-broadcast-room",
+        "update apply" => "tui-confirm-impact-update-apply",
+        "update force" => "tui-confirm-impact-update-force",
+        "update schedule" => "tui-confirm-impact-update-schedule",
+        "plugin remove" => "tui-confirm-impact-plugin-remove",
+        "plugin update" => "tui-confirm-impact-plugin-update",
+        "plugin rollback" => "tui-confirm-impact-plugin-rollback",
+        _ => "tui-confirm-impact-generic",
+    }
+}
+
+fn translate(language: &Language, key: &str) -> String {
+    try_translate(&language.0, key)
+}
+
+fn translate_with_args(language: &Language, key: &str, args: &[(&str, &str)]) -> String {
+    let mut fluent_args = fluent::FluentArgs::new();
+    for (name, value) in args {
+        fluent_args.set((*name).to_string(), (*value).to_string());
+    }
+    try_translate_with_args(&language.0, key, &fluent_args)
+}
+
+/// Pick the TUI language from the standard locale environment variables.
+fn client_language() -> Language {
+    for key in ["LC_ALL", "LC_MESSAGES", "LANG"] {
+        if let Ok(value) = std::env::var(key) {
+            if let Some(language) = parse_client_language(&value) {
+                return language;
+            }
+        }
+    }
+    Language::default()
+}
+
+/// Parse a POSIX locale value such as `zh_CN.UTF-8` into a [`Language`].
+/// `C`/`POSIX`/empty values yield `None` so the next variable or the
+/// English default applies.
+fn parse_client_language(value: &str) -> Option<Language> {
+    let trimmed = value.trim();
+    if trimmed.is_empty() || matches!(trimmed, "C" | "POSIX") {
+        return None;
+    }
+    let base = trimmed.split(['.', '@']).next().unwrap_or(trimmed);
+    base.replace('_', "-").parse::<Language>().ok()
+}
+
+fn complete_command(input: &str, commands: &[TuiCommand]) -> Option<String> {
     let prefix = input.trim();
     if prefix.is_empty() {
         return None;
     }
     let mut matches = commands
         .iter()
-        .filter(|command| command.starts_with(prefix));
+        .filter(|command| command.name.starts_with(prefix));
     let first = matches.next()?;
-    if first.as_str() == prefix || matches.next().is_some() {
+    if first.name == prefix || matches.next().is_some() {
         return None;
     }
-    Some(first.clone())
+    Some(first.name.clone())
 }
 
 fn inner(area: Rect) -> Rect {
@@ -748,7 +947,7 @@ fn inner(area: Rect) -> Rect {
 }
 
 /// Truncate to a display-cell budget (CJK wide characters count as two cells).
-fn truncate_display(text: &str, width: usize) -> String {
+pub(crate) fn truncate_display(text: &str, width: usize) -> String {
     if width == 0 {
         return String::new();
     }
@@ -850,21 +1049,30 @@ async fn load_snapshot(client: &mut OpenUdsClient, state: &mut TuiState) -> anyh
     let history = client.logs_history(HISTORY_LIMIT).await?;
     state.apply_history(&history);
     let catalog = client.commands().await?;
-    let Some(commands) = command_names(&catalog) else {
+    let Some(commands) = command_catalog(&catalog) else {
         anyhow::bail!("commands RPC returned no command catalog");
     };
     state.set_commands(commands);
     Ok(())
 }
 
-/// Extract command names from the daemon `commands` RPC response.
-fn command_names(value: &Value) -> Option<Vec<String>> {
+/// Extract the command catalog from the daemon `commands` RPC response.
+///
+/// `dangerous` is additive: daemons that do not send it are treated as
+/// `false` so older daemons keep working without confirmation.
+fn command_catalog(value: &Value) -> Option<Vec<TuiCommand>> {
     let items = value.get("commands")?.as_array()?;
-    let mut names = Vec::with_capacity(items.len());
+    let mut commands = Vec::with_capacity(items.len());
     for item in items {
-        names.push(item.get("name")?.as_str()?.to_string());
+        commands.push(TuiCommand {
+            name: item.get("name")?.as_str()?.to_string(),
+            dangerous: item
+                .get("dangerous")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
+        });
     }
-    Some(names)
+    Some(commands)
 }
 
 async fn refresh_snapshot(client: &mut OpenUdsClient, state: &mut TuiState) {
@@ -965,6 +1173,7 @@ pub async fn run(mut client: OpenUdsClient, options: TuiOptions) -> anyhow::Resu
         },
     };
     let mut state = TuiState::new(options.write, capabilities.colors, capabilities.plain_ui);
+    state.set_language(client_language());
     load_snapshot(&mut client, &mut state).await?;
     client.subscribe_logs().await?;
     client
@@ -997,6 +1206,65 @@ mod tests {
             "user_id": 0,
             "frames": {"seq": 1, "line": line},
         })
+    }
+
+    fn catalog(entries: &[(&str, bool)]) -> Vec<TuiCommand> {
+        entries
+            .iter()
+            .map(|(name, dangerous)| TuiCommand {
+                name: (*name).to_string(),
+                dangerous: *dangerous,
+            })
+            .collect()
+    }
+
+    fn full_catalog() -> Vec<TuiCommand> {
+        catalog(&[
+            ("help", false),
+            ("rooms", false),
+            ("banlist", false),
+            ("unban", false),
+            ("config reload", false),
+            ("room set", false),
+            ("room ready", false),
+            ("room start", false),
+            ("admin-id", false),
+            ("logout", false),
+            ("exit", true),
+            ("room close", true),
+            ("room kick", true),
+            ("room force-move", true),
+            ("kick", true),
+            ("ban", true),
+            ("broadcast all", true),
+            ("broadcast room", true),
+            ("broadcast user", false),
+            ("update apply", true),
+            ("update force", true),
+            ("update schedule", true),
+            ("plugin remove", true),
+            ("plugin update", true),
+            ("plugin rollback", true),
+        ])
+    }
+
+    fn render_state(state: &TuiState, width: u16, height: u16) -> String {
+        use ratatui::backend::TestBackend;
+        let backend = TestBackend::new(width, height);
+        let mut terminal = Terminal::new(backend).expect("test terminal");
+        terminal
+            .draw(|frame| state.render(frame))
+            .expect("draw TUI frame");
+        let buffer = terminal.backend().buffer();
+        let area = buffer.area;
+        let mut out = String::new();
+        for y in 0..area.height {
+            for x in 0..area.width {
+                out.push_str(buffer[(x, y)].symbol());
+            }
+            out.push('\n');
+        }
+        out
     }
 
     fn event_frame(event_type: &str) -> Value {
@@ -1082,11 +1350,11 @@ mod tests {
     #[test]
     fn write_mode_palette_completion_and_submit() {
         let mut state = TuiState::new(true, true, false);
-        state.set_commands(vec![
-            "help".to_string(),
-            "rooms".to_string(),
-            "check-config".to_string(),
-        ]);
+        state.set_commands(catalog(&[
+            ("help", false),
+            ("rooms", false),
+            ("check-config", false),
+        ]));
         state.set_attached();
         assert!(state.header_text().contains("[write]"));
 
@@ -1126,11 +1394,15 @@ mod tests {
     #[test]
     fn palette_lists_daemon_commands_and_wraps_selection() {
         let catalog = json!({"commands": [{"name": "alpha"}, {"name": "beta"}]});
-        let commands = command_names(&catalog).expect("command catalog");
+        let commands = command_catalog(&catalog).expect("command catalog");
         let mut state = TuiState::new(true, false, false);
         state.set_commands(commands);
         state.set_attached();
-        let names: Vec<&str> = state.commands.iter().map(String::as_str).collect();
+        let names: Vec<&str> = state
+            .commands
+            .iter()
+            .map(|command| command.name.as_str())
+            .collect();
         assert_eq!(names, vec!["alpha", "beta"]);
         assert_eq!(state.handle_key(ctrl('p')), TuiAction::None);
         assert!(state.palette_open);
@@ -1159,12 +1431,94 @@ mod tests {
 
     #[test]
     fn malformed_command_catalog_is_rejected() {
-        assert!(command_names(&json!({})).is_none());
-        assert!(command_names(&json!({"commands": [{"group": "core"}]})).is_none());
+        assert!(command_catalog(&json!({})).is_none());
+        assert!(command_catalog(&json!({"commands": [{"group": "core"}]})).is_none());
         assert_eq!(
-            command_names(&json!({"commands": [{"name": "help"}]})),
-            Some(vec!["help".to_string()])
+            command_catalog(&json!({"commands": [{"name": "help"}]})),
+            Some(vec![TuiCommand {
+                name: "help".to_string(),
+                dangerous: false,
+            }])
         );
+        // `dangerous` is additive: missing or non-boolean values default to
+        // false; an explicit true marks the command.
+        assert_eq!(
+            command_catalog(&json!({"commands": [
+                {"name": "exit", "dangerous": true},
+                {"name": "rooms", "dangerous": false},
+                {"name": "weird", "dangerous": "yes"},
+            ]})),
+            Some(vec![
+                TuiCommand {
+                    name: "exit".to_string(),
+                    dangerous: true,
+                },
+                TuiCommand {
+                    name: "rooms".to_string(),
+                    dangerous: false,
+                },
+                TuiCommand {
+                    name: "weird".to_string(),
+                    dangerous: false,
+                },
+            ])
+        );
+    }
+
+    #[test]
+    fn client_language_detection_parses_posix_locales() {
+        let simplified = parse_client_language("zh_CN.UTF-8").expect("zh-CN locale");
+        assert_eq!(translate(&simplified, "tui-confirm-title"), "确认执行命令");
+        let traditional = parse_client_language("zh_TW.UTF-8").expect("zh-TW locale");
+        assert_eq!(translate(&traditional, "tui-confirm-title"), "確認執行命令");
+        let english = parse_client_language("en_US.UTF-8").expect("en-US locale");
+        assert_eq!(translate(&english, "tui-confirm-title"), "Confirm command");
+        assert!(parse_client_language("C").is_none());
+        assert!(parse_client_language("POSIX").is_none());
+        assert!(parse_client_language("").is_none());
+        // Unknown languages still resolve through the English bundle.
+        let other = parse_client_language("fr_FR.UTF-8").expect("fr locale");
+        assert_eq!(translate(&other, "tui-confirm-title"), "Confirm command");
+    }
+
+    #[test]
+    fn confirmation_locale_keys_exist_in_all_three_languages() {
+        for tag in ["en-US", "zh-CN", "zh-TW"] {
+            let language = tag.parse::<Language>().expect("language");
+            for key in [
+                "tui-confirm-title",
+                "tui-confirm-command",
+                "tui-confirm-impact-generic",
+                "tui-confirm-impact-exit",
+                "tui-confirm-impact-room-close",
+                "tui-confirm-impact-kick",
+                "tui-confirm-impact-room-kick",
+                "tui-confirm-impact-room-force-move",
+                "tui-confirm-impact-ban",
+                "tui-confirm-impact-broadcast-all",
+                "tui-confirm-impact-broadcast-room",
+                "tui-confirm-impact-update-apply",
+                "tui-confirm-impact-update-force",
+                "tui-confirm-impact-update-schedule",
+                "tui-confirm-impact-plugin-remove",
+                "tui-confirm-impact-plugin-update",
+                "tui-confirm-impact-plugin-rollback",
+                "tui-confirm-choice-execute",
+                "tui-confirm-choice-cancel",
+                "tui-confirm-choice-later",
+                "tui-confirm-hint",
+                "tui-confirm-cancelled",
+                "tui-palette-danger",
+            ] {
+                let translated = translate(&language, key);
+                assert_ne!(translated, key, "{tag} is missing locale key {key}");
+                assert!(!translated.is_empty(), "{tag} key {key} is empty");
+            }
+        }
+        let zh = "zh-CN".parse::<Language>().expect("language");
+        let command_line = translate_with_args(&zh, "tui-confirm-command", &[("command", "exit")]);
+        assert!(command_line.contains("exit"), "unexpected: {command_line}");
+        assert!(command_line.contains('：'), "zh-CN must be localized");
     }
 
     #[tokio::test]
@@ -1410,6 +1764,349 @@ mod tests {
         assert!(rows[1].ends_with("…"), "pending row: {}", rows[1]);
         assert!(rows[2].ends_with('?'), "unavailable row: {}", rows[2]);
         assert!(rows[3].ends_with('-'), "no-chart/legacy row: {}", rows[3]);
+    }
+
+    #[test]
+    fn dangerous_commands_require_confirmation_in_write_mode() {
+        let dangerous = [
+            "exit",
+            "room close 7",
+            "room kick 7 5",
+            "room force-move 7 5",
+            "kick 5",
+            "ban 5",
+            "ban ip 192.0.2.1",
+            "broadcast all hello",
+            "broadcast room 7 hello",
+            "update apply",
+            "update force",
+            "update schedule",
+            "plugin remove demo",
+            "plugin update demo --file x --sha256 abc",
+            "plugin rollback demo",
+        ];
+        for command in dangerous {
+            let mut state = TuiState::new(true, true, false);
+            state.set_commands(full_catalog());
+            state.set_attached();
+            state.input = command.to_string();
+            assert_eq!(
+                state.handle_key(key(KeyCode::Enter, KeyModifiers::NONE)),
+                TuiAction::None,
+                "{command} must not execute before confirmation"
+            );
+            let modal = state
+                .modal
+                .as_ref()
+                .unwrap_or_else(|| panic!("{command}: expected confirmation modal"));
+            assert!(
+                modal.title().contains("Confirm"),
+                "{command}: {}",
+                modal.title()
+            );
+            assert!(
+                modal.body()[0].contains(command),
+                "{command}: {}",
+                modal.body()[0]
+            );
+            assert!(modal.body().len() >= 2, "{command}: impact summary missing");
+            assert_eq!(modal.selected(), 0);
+            assert_eq!(
+                modal.selected_choice().map(|choice| choice.id.as_str()),
+                Some("cancel"),
+                "{command}: cancel must be preselected"
+            );
+            assert_eq!(state.pending_command.as_deref(), Some(command));
+            // `y` confirms and submits the exact original command text.
+            assert_eq!(
+                state.handle_key(key(KeyCode::Char('y'), KeyModifiers::NONE)),
+                TuiAction::Submit(command.to_string()),
+                "{command}"
+            );
+            assert!(state.modal.is_none());
+            assert!(state.pending_command.is_none());
+            assert!(state.input.is_empty());
+        }
+    }
+
+    #[test]
+    fn modal_navigation_and_enter_confirms_or_cancels() {
+        // Down selects Execute; Enter submits.
+        let mut state = TuiState::new(true, false, false);
+        state.set_commands(full_catalog());
+        state.set_attached();
+        state.input = "room close 7".to_string();
+        assert_eq!(
+            state.handle_key(key(KeyCode::Enter, KeyModifiers::NONE)),
+            TuiAction::None
+        );
+        assert_eq!(
+            state.handle_key(key(KeyCode::Down, KeyModifiers::NONE)),
+            TuiAction::None
+        );
+        assert_eq!(state.modal.as_ref().map(Modal::selected), Some(1));
+        assert_eq!(
+            state.handle_key(key(KeyCode::Enter, KeyModifiers::NONE)),
+            TuiAction::Submit("room close 7".to_string())
+        );
+        // The default selection is Cancel: Enter cancels without executing.
+        let mut state = TuiState::new(true, false, false);
+        state.set_commands(full_catalog());
+        state.set_attached();
+        state.input = "exit".to_string();
+        state.handle_key(key(KeyCode::Enter, KeyModifiers::NONE));
+        assert_eq!(
+            state.handle_key(key(KeyCode::Enter, KeyModifiers::NONE)),
+            TuiAction::None
+        );
+        assert!(state.modal.is_none());
+        assert_eq!(state.input, "exit");
+        assert!(state.status.contains("Cancelled"));
+    }
+
+    #[test]
+    fn cancelling_dangerous_confirmation_never_executes() {
+        let cancellations = [
+            key(KeyCode::Esc, KeyModifiers::NONE),
+            key(KeyCode::Char('n'), KeyModifiers::NONE),
+        ];
+        for cancel in cancellations {
+            let mut state = TuiState::new(true, false, false);
+            state.set_commands(full_catalog());
+            state.set_attached();
+            state.input = "exit".to_string();
+            state.handle_key(key(KeyCode::Enter, KeyModifiers::NONE));
+            assert!(state.modal.is_some());
+            assert_eq!(state.handle_key(cancel), TuiAction::None);
+            assert!(state.modal.is_none());
+            assert!(state.pending_command.is_none());
+            assert_eq!(state.input, "exit");
+            assert!(state.status.contains("not executed"), "{}", state.status);
+            // Focus returns to the prompt: typing edits the retained command.
+            state.handle_key(key(KeyCode::Backspace, KeyModifiers::NONE));
+            assert_eq!(state.input, "exi");
+        }
+    }
+
+    #[test]
+    fn safe_commands_run_without_confirmation() {
+        for command in [
+            "rooms",
+            "banlist",
+            "unban 5",
+            "config reload",
+            "room set 7 lock true",
+            "room ready 7",
+            "room start 7",
+            "admin-id list",
+            "broadcast user 5 hi",
+            "logout",
+            "no-such-command",
+        ] {
+            let mut state = TuiState::new(true, false, false);
+            state.set_commands(full_catalog());
+            state.set_attached();
+            state.input = command.to_string();
+            assert_eq!(
+                state.handle_key(key(KeyCode::Enter, KeyModifiers::NONE)),
+                TuiAction::Submit(command.to_string()),
+                "{command} must run without confirmation"
+            );
+            assert!(state.modal.is_none(), "{command}");
+            assert!(state.input.is_empty(), "{command}");
+        }
+    }
+
+    #[test]
+    fn old_daemon_catalog_without_dangerous_flag_does_not_confirm() {
+        // `dangerous` is additive; catalogs from older daemons default to false.
+        let commands = command_catalog(&json!({"commands": [{"name": "exit"}]}))
+            .expect("legacy command catalog");
+        let mut state = TuiState::new(true, false, false);
+        state.set_commands(commands);
+        state.set_attached();
+        state.input = "exit".to_string();
+        assert_eq!(
+            state.handle_key(key(KeyCode::Enter, KeyModifiers::NONE)),
+            TuiAction::Submit("exit".to_string())
+        );
+        assert!(state.modal.is_none());
+    }
+
+    #[test]
+    fn palette_completion_and_detach_paths_with_dangerous_commands() {
+        let mut state = TuiState::new(true, true, false);
+        state.set_commands(catalog(&[("rooms", false), ("exit", true)]));
+        state.set_attached();
+        // Palette inserts the dangerous command; the following Enter asks for
+        // confirmation instead of submitting.
+        assert_eq!(state.handle_key(ctrl('p')), TuiAction::None);
+        assert!(state.palette_open);
+        assert_eq!(
+            state.handle_key(key(KeyCode::Down, KeyModifiers::NONE)),
+            TuiAction::None
+        );
+        assert_eq!(
+            state.handle_key(key(KeyCode::Enter, KeyModifiers::NONE)),
+            TuiAction::None
+        );
+        assert!(!state.palette_open);
+        assert_eq!(state.input, "exit");
+        assert_eq!(
+            state.handle_key(key(KeyCode::Enter, KeyModifiers::NONE)),
+            TuiAction::None
+        );
+        assert!(state.modal.is_some());
+        assert_eq!(
+            state.handle_key(key(KeyCode::Esc, KeyModifiers::NONE)),
+            TuiAction::None
+        );
+        assert!(state.modal.is_none());
+
+        // Tab completion reaches the same confirmation path.
+        state.input.clear();
+        for ch in "exi".chars() {
+            state.handle_key(key(KeyCode::Char(ch), KeyModifiers::NONE));
+        }
+        state.handle_key(key(KeyCode::Tab, KeyModifiers::NONE));
+        assert_eq!(state.input, "exit");
+        assert_eq!(
+            state.handle_key(key(KeyCode::Enter, KeyModifiers::NONE)),
+            TuiAction::None
+        );
+        assert!(state.modal.is_some());
+
+        // Ctrl-B d still detaches while the modal is open and never submits.
+        assert_eq!(state.handle_key(ctrl('b')), TuiAction::None);
+        assert_eq!(
+            state.handle_key(key(KeyCode::Char('d'), KeyModifiers::NONE)),
+            TuiAction::Detach
+        );
+        assert_eq!(state.pending_command.as_deref(), Some("exit"));
+    }
+
+    #[test]
+    fn read_only_mode_never_confirms_or_executes_dangerous_commands() {
+        let mut state = TuiState::new(false, true, false);
+        state.set_commands(full_catalog());
+        state.set_attached();
+        for ch in "exit".chars() {
+            assert_eq!(
+                state.handle_key(key(KeyCode::Char(ch), KeyModifiers::NONE)),
+                TuiAction::None
+            );
+        }
+        assert!(state.input.is_empty());
+        // Even with a pre-filled input, read-only mode neither opens a modal
+        // nor submits the command.
+        state.input = "exit".to_string();
+        assert_eq!(
+            state.handle_key(key(KeyCode::Enter, KeyModifiers::NONE)),
+            TuiAction::None
+        );
+        assert!(state.modal.is_none());
+        assert_eq!(state.input, "exit");
+        assert_eq!(state.handle_key(ctrl('p')), TuiAction::None);
+        assert!(!state.palette_open);
+    }
+
+    #[test]
+    fn confirmation_modal_uses_selected_language() {
+        let mut state = TuiState::new(true, false, false);
+        state.set_language("zh-CN".parse::<Language>().expect("language"));
+        state.set_commands(full_catalog());
+        state.set_attached();
+        state.input = "exit".to_string();
+        assert_eq!(
+            state.handle_key(key(KeyCode::Enter, KeyModifiers::NONE)),
+            TuiAction::None
+        );
+        let modal = state.modal.as_ref().expect("modal");
+        assert_eq!(modal.title(), "确认执行命令");
+        assert!(modal.body()[0].contains("exit"));
+        assert!(modal.body()[1].contains("优雅关闭"));
+        let labels: Vec<&str> = modal
+            .choices()
+            .iter()
+            .map(|choice| choice.label.as_str())
+            .collect();
+        assert_eq!(labels, vec!["取消", "执行"]);
+        assert!(state.footer_text().contains("选择"));
+        assert_eq!(
+            state.handle_key(key(KeyCode::Esc, KeyModifiers::NONE)),
+            TuiAction::None
+        );
+        assert!(state.status.contains("已取消"));
+    }
+
+    #[test]
+    fn modal_renders_in_full_tui_and_compat_inline_panel() {
+        // Full TUI: centered popup with title, command, impact and choices.
+        let mut state = TuiState::new(true, true, false);
+        state.set_commands(full_catalog());
+        state.set_attached();
+        state.input = "exit".to_string();
+        state.handle_key(key(KeyCode::Enter, KeyModifiers::NONE));
+        let frame = render_state(&state, 100, 30);
+        assert!(frame.contains("Confirm command"), "frame:\n{frame}");
+        assert!(frame.contains("Command: exit"), "frame:\n{frame}");
+        assert!(frame.contains("shut down the server"), "frame:\n{frame}");
+        assert!(frame.contains("> Cancel"), "frame:\n{frame}");
+        assert!(frame.contains("Execute"), "frame:\n{frame}");
+        assert!(frame.contains("Up/Down select"), "frame:\n{frame}");
+
+        // Compat TUI: inline panel in the main area without overlay borders.
+        let mut compat = TuiState::new(true, false, true);
+        compat.set_commands(full_catalog());
+        compat.set_attached();
+        compat.input = "room close 7".to_string();
+        compat.handle_key(key(KeyCode::Enter, KeyModifiers::NONE));
+        let frame = render_state(&compat, 100, 30);
+        assert!(frame.contains("== Confirm command =="), "frame:\n{frame}");
+        assert!(frame.contains("Command: room close 7"), "frame:\n{frame}");
+        assert!(frame.contains("dissolves the room"), "frame:\n{frame}");
+        assert!(frame.contains("> Cancel"), "frame:\n{frame}");
+        assert!(
+            !frame.contains('┌') && !frame.contains('│'),
+            "compat frame must not draw overlay borders:\n{frame}"
+        );
+
+        // Cancelling closes the modal and shows the localized status line.
+        compat.handle_key(key(KeyCode::Esc, KeyModifiers::NONE));
+        let frame = render_state(&compat, 100, 30);
+        assert!(frame.contains("not executed"), "frame:\n{frame}");
+        assert!(!frame.contains("== Confirm command =="), "frame:\n{frame}");
+    }
+
+    #[test]
+    fn palette_marks_dangerous_commands() {
+        let mut state = TuiState::new(true, false, false);
+        state.set_commands(catalog(&[("exit", true), ("rooms", false)]));
+        state.set_attached();
+        assert_eq!(state.handle_key(ctrl('p')), TuiAction::None);
+        let frame = render_state(&state, 80, 24);
+        assert!(frame.contains("[danger] exit"), "frame:\n{frame}");
+        assert!(frame.contains(" rooms"), "frame:\n{frame}");
+    }
+
+    #[test]
+    fn modal_render_survives_narrow_and_small_terminals() {
+        let mut state = TuiState::new(true, false, false);
+        state.set_commands(full_catalog());
+        state.set_attached();
+        state.input = "exit".to_string();
+        state.handle_key(key(KeyCode::Enter, KeyModifiers::NONE));
+        for (width, height) in [(10, 3), (20, 6), (24, 8), (80, 24)] {
+            let _ = render_state(&state, width, height);
+        }
+        let mut compat = TuiState::new(true, false, true);
+        compat.set_commands(full_catalog());
+        compat.set_attached();
+        compat.input = "exit".to_string();
+        compat.handle_key(key(KeyCode::Enter, KeyModifiers::NONE));
+        for (width, height) in [(10, 3), (20, 6), (24, 8), (80, 24)] {
+            let _ = render_state(&compat, width, height);
+        }
     }
 
     #[test]

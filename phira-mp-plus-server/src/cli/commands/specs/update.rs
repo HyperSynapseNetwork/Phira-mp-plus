@@ -67,6 +67,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "update apply",
         )
         .advanced()
+        .dangerous()
         .handler(Arc::new(|state, _args| {
             let state = Arc::clone(state);
             Box::pin(async move {
@@ -83,6 +84,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "update schedule",
         )
         .advanced()
+        .dangerous()
         .handler(Arc::new(|state, _args| {
             let state = Arc::clone(state);
             Box::pin(async move {
@@ -140,6 +142,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "update force",
         )
         .advanced()
+        .dangerous()
         .handler(Arc::new(|state, _args| {
             let state = Arc::clone(state);
             Box::pin(async move {

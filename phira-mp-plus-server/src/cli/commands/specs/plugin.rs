@@ -41,6 +41,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "plugin remove <name> [-y]",
         )
         .advanced()
+        .dangerous()
         .handler(plugin_sub("remove")),
         CommandSpec::new(
             "plugin reload",
@@ -87,6 +88,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "plugin update <name> --file <WASM> --sha256 <HEX> [--manifest <JSON>]",
         )
         .advanced()
+        .dangerous()
         .handler(plugin_sub("update")),
         CommandSpec::new(
             "plugin rollback",
@@ -95,6 +97,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "plugin rollback <name>",
         )
         .advanced()
+        .dangerous()
         .handler(plugin_sub("rollback")),
         CommandSpec::new(
             "plugin versions",

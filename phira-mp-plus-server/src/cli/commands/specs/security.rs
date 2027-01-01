@@ -76,6 +76,7 @@ pub fn specs() -> Vec<CommandSpec> {
         .example("ban 12345 多次违规")
         .example("ban ip 192.168.1.1")
         .example("ban ip 12345")
+        .dangerous()
         .handler(ban_or_ip(true)),
         CommandSpec::new(
             "unban",

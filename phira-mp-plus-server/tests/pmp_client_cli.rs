@@ -338,6 +338,54 @@ fn plain_attach_replays_snapshot_logs_and_runs_commands_with_write() {
 }
 
 #[test]
+fn plain_write_mode_runs_dangerous_commands_without_prompt() {
+    let server = StubServer::start();
+    let output = run_pmp(
+        Some(&server),
+        &["--plain", "--write"],
+        "room close 1\ndetach\n",
+    );
+    let stdout = text(&output.stdout);
+    assert!(
+        output.status.success(),
+        "pmp failed: {stdout}\n{}",
+        text(&output.stderr)
+    );
+    // Line mode has no modal: explicit `--write` input is treated as
+    // confirmation and must never block on a stdin prompt.
+    assert!(
+        stdout.contains("ran: room close 1"),
+        "dangerous command did not run in line mode:\n{stdout}"
+    );
+    assert!(
+        !stdout.contains("Confirm") && !stdout.contains("确认"),
+        "line mode must not prompt for confirmation:\n{stdout}"
+    );
+}
+
+#[test]
+fn exec_runs_dangerous_commands_without_confirmation() {
+    let server = StubServer::start();
+    let output = run_pmp(Some(&server), &["exec", "exit"], "");
+    let stdout = text(&output.stdout);
+    assert!(
+        output.status.success(),
+        "pmp failed: {stdout}\n{}",
+        text(&output.stderr)
+    );
+    // `pmp exec` is explicit: scripts keep their existing behaviour and no
+    // interactive confirmation is involved.
+    assert!(
+        stdout.contains("ran: exit"),
+        "explicit exec was blocked:\n{stdout}"
+    );
+    assert!(
+        !stdout.contains("Confirm") && !stdout.contains("确认"),
+        "pmp exec must not prompt for confirmation:\n{stdout}"
+    );
+}
+
+#[test]
 fn attach_defaults_to_read_only_and_rejects_commands() {
     let server = StubServer::start();
     let output = run_pmp(Some(&server), &["--plain"], "help\ndetach\n");

@@ -78,6 +78,7 @@ cargo test --locked -p phira-mp-plus-server --all-features --test <target> <test
 | `persistence/`、`db.rs`、`migrations/` | `persistence_contracts`（`db-tests`）、`embedded_postgres_tests`、`backup_admin_tests` |
 | `plugin*.rs`、`wasm_host.rs`、`wit_host/`、`wit/` | `wasm_api_tests`、`wasm_lifecycle_tests`、`wit_abi_contracts`、`plugin_updater`、`plugin_timeout_tests` |
 | `openuds/`、`core_service/`、`capabilities/` | `control_plane_contracts`、`core_service_adapters`、`pmp_client_cli`、`openuds` 内单元测试 |
+| `ui_client/`（TUI / modal）、`cli/commands/specs/` | `ui_client/modal.rs` 单元测试（modal 状态机、正文清洗/截断）、`ui_client/tui.rs` 单元测试（危险命令确认、只读模式、`TestBackend` 渲染）、`command_surface_contracts`、`core_service_adapters`、`pmp_client_cli` |
 | `cli/commands/`、`cli.rs` | `command_surface_contracts`、`admin_command_contracts`、`pmp_client_cli` |
 | `server/snapshot.rs`、`server/query.rs` | `core_service_adapters`、`phira_http_contracts`、`server/query.rs` 内 parity 单测 |
 | `benchmark/`、README 性能块 | `build.yml` 的 headless benchmark smoke、`scripts/update-readme-benchmark.py --self-test` |

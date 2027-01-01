@@ -291,6 +291,76 @@ fn all_primary_commands_have_valid_help() {
     }
 }
 
+// ── Dangerous command metadata ───────────────────────────────────────
+
+#[test]
+fn dangerous_commands_are_marked_explicitly() {
+    let registry = runtime_registry();
+    let expected = [
+        "exit",
+        "room close",
+        "room kick",
+        "room force-move",
+        "kick",
+        "ban",
+        "broadcast all",
+        "broadcast room",
+        "update apply",
+        "update force",
+        "update schedule",
+        "plugin remove",
+        "plugin update",
+        "plugin rollback",
+    ];
+    for name in expected {
+        let spec = registry
+            .get(name)
+            .unwrap_or_else(|| panic!("dangerous command '{name}' missing from registry"));
+        assert!(spec.dangerous, "'{name}' must be marked dangerous");
+    }
+    let mut actual: Vec<&str> = registry
+        .iter()
+        .filter(|spec| spec.dangerous)
+        .map(|spec| spec.name.as_str())
+        .collect();
+    let mut expected_sorted = expected.to_vec();
+    expected_sorted.sort_unstable();
+    actual.sort_unstable();
+    assert_eq!(
+        actual, expected_sorted,
+        "the dangerous set must stay limited to irreversible/wide-impact commands"
+    );
+    // Low-risk or view operations must not be marked dangerous (confirmation
+    // fatigue guard); `detach`/`logout` are not registry commands.
+    for name in [
+        "config reload",
+        "room set",
+        "room ready",
+        "room start",
+        "room cancel",
+        "admin-id",
+        "unban",
+        "room unban",
+        "broadcast user",
+        "banlist",
+        "plugin approve",
+        "plugin reject",
+        "plugin enable",
+        "plugin disable",
+        "update check",
+        "update cancel",
+        "update auto",
+        "help",
+        "rooms",
+        "check-config",
+    ] {
+        let spec = registry
+            .get(name)
+            .unwrap_or_else(|| panic!("command '{name}' missing from registry"));
+        assert!(!spec.dangerous, "'{name}' must not require confirmation");
+    }
+}
+
 // ── Force-start aliases removed ──────────────────────────────────────
 
 // ── Deprecated / legacy command removal ───────────────────────────────
