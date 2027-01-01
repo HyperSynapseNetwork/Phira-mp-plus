@@ -30,7 +30,9 @@ use ratatui::widgets::{Block, Borders, Clear, Paragraph};
 use ratatui::{Frame, Terminal};
 use serde_json::Value;
 use std::collections::VecDeque;
+use std::future::Future;
 use std::io::{self, Stdout};
+use std::path::Path;
 use std::time::{Duration, Instant};
 use unicode_width::UnicodeWidthChar;
 
@@ -39,6 +41,9 @@ const HISTORY_LIMIT: usize = 200;
 /// Upper bound for the in-memory log view.
 const MAX_LOG_LINES: usize = 2000;
 const CONFIRMATION_POLL_INTERVAL: Duration = Duration::from_secs(1);
+const IO_TIMEOUT: Duration = Duration::from_secs(5);
+const INPUT_TICK: Duration = Duration::from_millis(40);
+const UNKNOWN_WRITE: &str = "write outcome unknown; verify on the daemon before retrying";
 
 /// Attach options for the TUI.
 #[derive(Debug, Clone, Copy, Default)]
@@ -399,11 +404,19 @@ impl TuiState {
 
     fn mark_disconnected(&mut self, error: &ClientError) {
         self.connected = false;
+        self.modal = None;
+        self.modal_purpose = None;
+        self.pending_command = None;
+        self.confirmations.clear();
+        self.confirmation_phase.clear();
+        self.set_commands(Vec::new());
+        self.palette_open = false;
+        self.input.clear();
         self.push_line(
             &format!("disconnected from pmpd: {error}"),
             Some(LineLevel::Error),
         );
-        self.status = "disconnected; press Ctrl-B d (or q) to exit".to_string();
+        self.status = "disconnected".to_string();
     }
 
     fn scroll_up(&mut self, amount: usize) {
@@ -891,7 +904,7 @@ impl TuiState {
 
     fn footer_text(&self) -> String {
         if !self.connected {
-            return "disconnected  Ctrl-B d / q exit".to_string();
+            return "disconnected  Esc / Ctrl-C / Ctrl-B d detach".to_string();
         }
         if self.modal.is_some() {
             return translate(&self.language, "tui-confirm-hint");
@@ -904,6 +917,9 @@ impl TuiState {
     }
 
     fn input_text(&self) -> String {
+        if !self.connected {
+            return "commands unavailable while disconnected".to_string();
+        }
         if self.write {
             format!("> {}", self.input)
         } else {
@@ -1397,133 +1413,302 @@ fn command_catalog(value: &Value) -> Option<Vec<TuiCommand>> {
     Some(commands)
 }
 
-/// Fetch pending host confirmations. Older daemons that do not know the
-/// `confirmation.list` RPC are treated as having no pending confirmations.
-async fn refresh_confirmations(client: &mut OpenUdsClient, state: &mut TuiState) -> bool {
-    if state.confirmations_unsupported {
-        return false;
+async fn bounded_request<T>(
+    request: impl Future<Output = Result<T, ClientError>>,
+) -> Result<T, ClientError> {
+    tokio::time::timeout(IO_TIMEOUT, request)
+        .await
+        .unwrap_or_else(|_| Err(ClientError::Protocol("request timed out".to_string())))
+}
+
+/// Ignore a rejected read while connected, but never keep a connection after
+/// a transport error or timeout (the outgoing frame may have been partial).
+fn optional_read<T>(result: Result<T, ClientError>) -> Result<Option<T>, ClientError> {
+    match result {
+        Ok(value) => Ok(Some(value)),
+        Err(ClientError::Remote { .. }) => Ok(None),
+        Err(error) => Err(error),
     }
-    let result = client.confirmation_list().await;
+}
+
+async fn refresh_confirmations(
+    client: &mut OpenUdsClient,
+    state: &mut TuiState,
+) -> Result<bool, ClientError> {
+    if state.confirmations_unsupported {
+        return Ok(false);
+    }
+    let result = bounded_request(client.confirmation_list()).await;
     state.last_confirmation_poll = Some(Instant::now());
     state.now_ms = now_ms();
     match result {
-        Ok(value) => state.apply_confirmations(&value),
+        Ok(value) => Ok(state.apply_confirmations(&value)),
         Err(ClientError::Remote { code, .. }) if code == "UNKNOWN_COMMAND" => {
             state.mark_confirmations_unsupported();
-            false
+            Ok(false)
         }
-        Err(_) => false,
+        Err(error) => optional_read::<Value>(Err(error)).map(|_| false),
     }
 }
 
-async fn refresh_snapshot(client: &mut OpenUdsClient, state: &mut TuiState) {
-    if let Ok(status) = client.server_status().await {
+async fn refresh_snapshot(
+    client: &mut OpenUdsClient,
+    state: &mut TuiState,
+) -> Result<(), ClientError> {
+    if let Some(status) = optional_read(bounded_request(client.server_status()).await)? {
         state.apply_status(&status);
     }
-    if let Ok(rooms) = client.room_list().await {
+    if let Some(rooms) = optional_read(bounded_request(client.room_list()).await)? {
         state.apply_rooms(&rooms);
     }
-    if let Ok(users) = client.users_list().await {
+    if let Some(users) = optional_read(bounded_request(client.users_list()).await)? {
         state.apply_users(&users);
+    }
+    Ok(())
+}
+
+fn write_result<T>(result: Result<T, ClientError>) -> Result<Result<T, ClientError>, ClientError> {
+    match result {
+        ok @ (Ok(_) | Err(ClientError::Remote { .. })) => Ok(ok),
+        Err(error) => Err(ClientError::Protocol(format!("{UNKNOWN_WRITE} ({error})"))),
     }
 }
 
-async fn run_loop(
-    client: &mut OpenUdsClient,
+/// A connection is owned by this invocation only. Transport errors return
+/// before a replacement is attempted, dropping the reader and queued frames.
+async fn run_connected(
+    mut client: OpenUdsClient,
     state: &mut TuiState,
     guard: &mut TerminalGuard,
 ) -> anyhow::Result<()> {
     let mut dirty = true;
-    let mut disconnected = false;
     loop {
-        if !disconnected && state.confirmation_poll_due(Instant::now()) {
-            dirty |= refresh_confirmations(client, state).await;
+        if state.confirmation_poll_due(Instant::now()) {
+            dirty |= refresh_confirmations(&mut client, state).await?;
         }
-        if !disconnected {
-            loop {
-                match client.try_next_event() {
-                    Ok(Some(frame)) => {
-                        let refresh = state.apply_frame(&frame);
-                        dirty = true;
-                        if refresh {
-                            refresh_snapshot(client, state).await;
-                        }
-                    }
-                    Ok(None) => break,
-                    Err(error) => {
-                        state.mark_disconnected(&error);
-                        disconnected = true;
-                        dirty = true;
-                        break;
-                    }
-                }
-            }
+        let mut refresh = false;
+        // A busy stream must not starve terminal input or reconnect detection.
+        for _ in 0..64 {
+            let Some(frame) = client.try_next_event()? else {
+                break;
+            };
+            refresh |= state.apply_frame(&frame);
+            dirty = true;
+        }
+        if refresh {
+            refresh_snapshot(&mut client, state).await?;
         }
         if dirty {
             guard.draw(state)?;
             dirty = false;
         }
-        if !event::poll(Duration::from_millis(40))? {
+        if !event::poll(INPUT_TICK)? {
             continue;
         }
-        loop {
-            match event::read()? {
-                Event::Key(key) if key.kind != KeyEventKind::Release => {
-                    dirty = true;
-                    match state.handle_key(key) {
-                        TuiAction::None => {}
-                        TuiAction::Detach => return Ok(()),
-                        TuiAction::Respond { id, choice } => {
-                            let result = client.confirmation_respond(&id, &choice).await;
-                            let closed = matches!(result.as_ref().err(), Some(ClientError::Closed));
-                            dirty = true;
-                            if closed {
-                                state.fail_confirmation(&ClientError::Closed);
-                                state.mark_disconnected(&ClientError::Closed);
-                                disconnected = true;
-                            } else {
-                                if state.apply_confirmation_result(&id, &choice, result) {
-                                    dirty = true;
-                                }
-                                if refresh_confirmations(client, state).await {
-                                    dirty = true;
-                                }
-                            }
-                        }
-                        TuiAction::Submit(command) => {
-                            state.submit_started(&command);
-                            guard.draw(state)?;
-                            dirty = false;
-                            let result = client.exec(&command).await;
-                            let closed = matches!(result.as_ref().err(), Some(ClientError::Closed));
-                            state.apply_command_result(&command, result);
-                            if closed {
-                                state.mark_disconnected(&ClientError::Closed);
-                                disconnected = true;
-                            } else if !disconnected {
-                                refresh_snapshot(client, state).await;
-                                if refresh_confirmations(client, state).await {
-                                    dirty = true;
-                                }
-                            }
-                        }
+        match event::read()? {
+            Event::Key(key) if key.kind != KeyEventKind::Release => {
+                dirty = true;
+                match state.handle_key(key) {
+                    TuiAction::None => {}
+                    TuiAction::Detach => return Ok(()),
+                    TuiAction::Respond { id, choice } => {
+                        let result = client.confirmation_respond(&id, &choice).await;
+                        state.apply_confirmation_result(&id, &choice, write_result(result)?);
+                        refresh_confirmations(&mut client, state).await?;
+                    }
+                    TuiAction::Submit(command) => {
+                        state.submit_started(&command);
+                        guard.draw(state)?;
+                        let result = client.exec(&command).await;
+                        state.apply_command_result(&command, write_result(result)?);
+                        refresh_snapshot(&mut client, state).await?;
+                        refresh_confirmations(&mut client, state).await?;
                     }
                 }
-                Event::Resize(_, _) => dirty = true,
-                _ => {}
             }
-            if !event::poll(Duration::ZERO)? {
-                break;
+            Event::Resize(_, _) => dirty = true,
+            _ => {}
+        }
+    }
+}
+
+fn reconnect_delay(attempt: usize) -> Duration {
+    Duration::from_secs(match attempt {
+        0 => 1,
+        1 => 2,
+        _ => 5,
+    })
+}
+
+fn offline_detach(ctrl_b: &mut bool, key: KeyEvent) -> bool {
+    if key.kind == KeyEventKind::Release {
+        return false;
+    }
+    let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+    let prefix = std::mem::replace(ctrl_b, ctrl && key.code == KeyCode::Char('b'));
+    matches!(key.code, KeyCode::Esc | KeyCode::Char('q' | 'Q'))
+        || (ctrl && matches!(key.code, KeyCode::Char('c' | 'd')))
+        || (prefix && matches!(key.code, KeyCode::Char('d' | 'D')))
+}
+
+/// Drive a wait or a candidate connection without taking terminal input
+/// away from the operator. Detaching drops the future and any client it owns.
+async fn while_attached<T>(
+    work: impl Future<Output = T>,
+    mut detached: impl FnMut() -> io::Result<bool>,
+) -> io::Result<Option<T>> {
+    tokio::pin!(work);
+    loop {
+        if detached()? {
+            return Ok(None);
+        }
+        tokio::select! {
+            output = &mut work => return Ok((!detached()?).then_some(output)),
+            _ = tokio::time::sleep(INPUT_TICK) => {}
+        }
+    }
+}
+
+async fn attach_connection(
+    path: &Path,
+    token: Option<&str>,
+    mut state: TuiState,
+) -> anyhow::Result<(OpenUdsClient, TuiState)> {
+    let mut client = OpenUdsClient::connect(path, token).await?;
+    load_snapshot(&mut client, &mut state).await?;
+    client.subscribe_logs().await?;
+    client
+        .subscribe_events(crate::ui_client::ATTACH_EVENTS)
+        .await?;
+    match client.confirmation_list().await {
+        Ok(value) if confirmations_from_json(&value).is_some() => {
+            state.now_ms = now_ms();
+            state.apply_confirmations(&value);
+        }
+        Ok(_) => anyhow::bail!("confirmation.list RPC returned an invalid list"),
+        Err(ClientError::Remote { code, .. }) if code == "UNKNOWN_COMMAND" => {
+            state.mark_confirmations_unsupported();
+        }
+        Err(error) => return Err(error.into()),
+    }
+    state.last_confirmation_poll = Some(Instant::now());
+    state.set_attached();
+    Ok((client, state))
+}
+
+fn poll_offline_input(
+    ctrl_b: &mut bool,
+    state: &TuiState,
+    guard: &mut TerminalGuard,
+) -> io::Result<bool> {
+    // Bound the drain so repeated input cannot starve connection progress.
+    for _ in 0..64 {
+        if !event::poll(Duration::ZERO)? {
+            break;
+        }
+        match event::read()? {
+            Event::Key(key) if offline_detach(ctrl_b, key) => return Ok(true),
+            Event::Resize(_, _) => guard.draw(state)?,
+            _ => {}
+        }
+    }
+    Ok(false)
+}
+
+enum ReconnectUpdate {
+    Waiting(Duration),
+    Connecting,
+    Failed,
+    PollInput,
+}
+
+async fn retry_connection<T, Wait, Attempt>(
+    mut wait: impl FnMut(Duration) -> Wait,
+    mut attempt: impl FnMut() -> Attempt,
+    mut update: impl FnMut(ReconnectUpdate) -> io::Result<bool>,
+) -> io::Result<Option<T>>
+where
+    Wait: Future<Output = ()>,
+    Attempt: Future<Output = Option<T>>,
+{
+    let mut failures = 0usize;
+    loop {
+        let delay = reconnect_delay(failures);
+        if update(ReconnectUpdate::Waiting(delay))?
+            || while_attached(wait(delay), || update(ReconnectUpdate::PollInput))
+                .await?
+                .is_none()
+            || update(ReconnectUpdate::Connecting)?
+        {
+            return Ok(None);
+        }
+        match while_attached(attempt(), || update(ReconnectUpdate::PollInput)).await? {
+            None => return Ok(None),
+            Some(Some(session)) => return Ok(Some(session)),
+            Some(None) => {
+                failures = failures.saturating_add(1);
+                if update(ReconnectUpdate::Failed)? {
+                    return Ok(None);
+                }
             }
         }
     }
 }
 
-/// Attach the interactive TUI to `client`.
+async fn reconnect(
+    path: &Path,
+    token: Option<&str>,
+    state: &mut TuiState,
+    guard: &mut TerminalGuard,
+) -> anyhow::Result<Option<(OpenUdsClient, TuiState)>> {
+    let mut ctrl_b = false;
+    let (write, colors, plain_ui) = (state.write, state.colors, state.plain_ui);
+    let language = state.language.clone();
+    let session = retry_connection(
+        tokio::time::sleep,
+        || {
+            let mut candidate = TuiState::new(write, colors, plain_ui);
+            candidate.set_language(language.clone());
+            async move {
+                tokio::time::timeout(IO_TIMEOUT, attach_connection(path, token, candidate))
+                    .await
+                    .ok()
+                    .and_then(Result::ok)
+            }
+        },
+        |update| {
+            match update {
+                ReconnectUpdate::Waiting(delay) => {
+                    state.status = format!("retry in {}s", delay.as_secs());
+                }
+                ReconnectUpdate::Connecting => state.status = "reconnecting…".to_string(),
+                ReconnectUpdate::Failed => {
+                    // A remote authentication error could contain credentials.
+                    state.push_line(
+                        "reconnect failed; check the daemon and its local endpoint",
+                        Some(LineLevel::Warn),
+                    );
+                }
+                ReconnectUpdate::PollInput => {
+                    return poll_offline_input(&mut ctrl_b, state, guard);
+                }
+            }
+            guard.draw(state)?;
+            Ok(false)
+        },
+    )
+    .await?;
+    Ok(session.map(|(client, mut fresh)| {
+        fresh.status = "reconnected; log history may have gaps".to_string();
+        (client, fresh)
+    }))
+}
+
+/// Attach the interactive TUI to the resolved OpenUDS endpoint.
 ///
 /// The snapshot and daemon log ring are replayed before the terminal enters
 /// raw/alternate mode, so a failed handshake never leaves the terminal dirty.
-pub async fn run(mut client: OpenUdsClient, options: TuiOptions) -> anyhow::Result<()> {
+pub async fn run(path: &Path, token: Option<&str>, options: TuiOptions) -> anyhow::Result<()> {
     let profile = TerminalProfile::detect();
     let capabilities = match profile.console_mode() {
         ConsoleMode::Tui(capabilities) => capabilities,
@@ -1538,19 +1723,34 @@ pub async fn run(mut client: OpenUdsClient, options: TuiOptions) -> anyhow::Resu
     };
     let mut state = TuiState::new(options.write, capabilities.colors, capabilities.plain_ui);
     state.set_language(client_language());
-    load_snapshot(&mut client, &mut state).await?;
-    client.subscribe_logs().await?;
-    client
-        .subscribe_events(crate::ui_client::ATTACH_EVENTS)
-        .await?;
-    state.set_attached();
-    // Initial fetch before entering the alternate screen; an older daemon
-    // without `confirmation.list` is simply ignored.
-    refresh_confirmations(&mut client, &mut state).await;
+    let initial = tokio::time::timeout(IO_TIMEOUT, attach_connection(path, token, state));
+    let (mut client, mut state) = initial.await??;
     let mut guard = TerminalGuard::enter(capabilities.alternate_screen)?;
-    let result = run_loop(&mut client, &mut state, &mut guard).await;
-    drop(guard);
-    result
+    loop {
+        let uncertain = match run_connected(client, &mut state, &mut guard).await {
+            Ok(()) => return Ok(()),
+            Err(error) => match error.downcast::<ClientError>() {
+                Ok(error) => {
+                    let uncertain = matches!(
+                        &error,
+                        ClientError::Protocol(message) if message.starts_with(UNKNOWN_WRITE)
+                    );
+                    state.mark_disconnected(&error);
+                    uncertain
+                }
+                Err(error) => return Err(error),
+            },
+        };
+        let Some((next, mut fresh)) = reconnect(path, token, &mut state, &mut guard).await? else {
+            return Ok(());
+        };
+        if uncertain {
+            fresh.push_line(UNKNOWN_WRITE, Some(LineLevel::Warn));
+            fresh.status = format!("{UNKNOWN_WRITE}; logs may have gaps");
+        }
+        client = next;
+        state = fresh;
+    }
 }
 
 #[cfg(test)]
@@ -1887,6 +2087,184 @@ mod tests {
         let command_line = translate_with_args(&zh, "tui-confirm-command", &[("command", "exit")]);
         assert!(command_line.contains("exit"), "unexpected: {command_line}");
         assert!(command_line.contains('：'), "zh-CN must be localized");
+    }
+
+    #[test]
+    fn reconnect_backoff_caps_and_offline_keys_only_detach() {
+        let delays: Vec<u64> = (0..6)
+            .map(|attempt| reconnect_delay(attempt).as_secs())
+            .collect();
+        assert_eq!(delays, [1, 2, 5, 5, 5, 5]);
+        assert_eq!(reconnect_delay(usize::MAX), Duration::from_secs(5));
+        let mut prefix = false;
+        assert!(!offline_detach(&mut prefix, ctrl('b')));
+        assert!(offline_detach(
+            &mut prefix,
+            key(KeyCode::Char('d'), KeyModifiers::NONE)
+        ));
+        assert!(!offline_detach(
+            &mut prefix,
+            key(KeyCode::Char('y'), KeyModifiers::NONE)
+        ));
+        assert!(offline_detach(
+            &mut prefix,
+            key(KeyCode::Esc, KeyModifiers::NONE)
+        ));
+    }
+
+    #[tokio::test]
+    async fn retry_driver_recovers_after_repeated_failures() {
+        let mut delays = Vec::new();
+        let mut attempts = 0;
+        let session = retry_connection(
+            |delay| {
+                delays.push(delay.as_secs());
+                std::future::ready(())
+            },
+            || {
+                attempts += 1;
+                std::future::ready((attempts == 4).then_some("session"))
+            },
+            |_| Ok(false),
+        )
+        .await
+        .expect("retry driver");
+        assert_eq!(session, Some("session"));
+        assert_eq!(delays, [1, 2, 5, 5]);
+        assert_eq!(attempts, 4);
+    }
+
+    #[tokio::test]
+    async fn detach_drops_in_flight_candidate() {
+        use std::cell::Cell;
+
+        struct DropMark<'a>(&'a Cell<bool>);
+        impl Drop for DropMark<'_> {
+            fn drop(&mut self) {
+                self.0.set(true);
+            }
+        }
+
+        let started = Cell::new(false);
+        let dropped = Cell::new(false);
+        let result = while_attached(
+            async {
+                let _guard = DropMark(&dropped);
+                started.set(true);
+                std::future::pending::<()>().await;
+            },
+            || Ok(started.get()),
+        )
+        .await
+        .expect("detach");
+        assert!(result.is_none());
+        assert!(dropped.get(), "candidate future must not outlive detach");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn replacement_session_loads_fresh_state_without_replaying_a_write() {
+        use crate::openuds::{protocol, session::Session, socket};
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = std::env::temp_dir().join(format!("pmp-reconnect-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&dir).expect("create stub directory");
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700))
+            .expect("private stub directory");
+        let path = dir.join("pmp.sock");
+        let listener = socket::bind(&path).expect("bind stub");
+        let server = tokio::spawn(async move {
+            for generation in 0..2 {
+                let mut stream = listener.accept().await.expect("accept").stream;
+                let auth = protocol::read_frame_async(&mut stream).await.expect("auth");
+                assert_eq!(auth["type"], "authenticate");
+                protocol::write_frame_async(&mut stream, &json!({"type": "authenticated"}))
+                    .await
+                    .expect("authenticated");
+                for (method, data) in [
+                    (
+                        "server.status",
+                        json!({"version": format!("gen-{generation}")}),
+                    ),
+                    ("room.list", json!({"rooms": []})),
+                    ("users.list", json!({"users": []})),
+                    ("logs.history", json!({"entries": []})),
+                    (
+                        "commands",
+                        json!({"commands": [{"name": format!("cmd-{generation}")}]}),
+                    ),
+                    ("subscribe_stream", json!({"type": "stream_subscribed"})),
+                    ("subscribe", json!({"type": "subscribed"})),
+                    (
+                        "confirmation.list",
+                        json!({"confirmations": [
+                            host_confirmation(&format!("cfm-{generation}"), "Test", 0)
+                        ]}),
+                    ),
+                ] {
+                    let frame = protocol::read_frame_async(&mut stream)
+                        .await
+                        .expect("request");
+                    let reply = if method.starts_with("subscribe") {
+                        assert_eq!(frame["type"], method);
+                        data
+                    } else {
+                        assert_eq!(frame["command"], method);
+                        Session::success_response(frame["id"].as_str(), data)
+                    };
+                    protocol::write_frame_async(&mut stream, &reply)
+                        .await
+                        .expect("reply");
+                }
+                if generation == 0 {
+                    let frame = protocol::read_frame_async(&mut stream)
+                        .await
+                        .expect("old write");
+                    assert_eq!(frame["command"], "confirmation.respond");
+                    // Simulate a lost response after the write was received.
+                } else {
+                    assert!(protocol::read_frame_async(&mut stream).await.is_err());
+                }
+            }
+        });
+        let (mut client, mut old) =
+            attach_connection(&path, None, TuiState::new(false, false, false))
+                .await
+                .expect("first attach");
+        assert_eq!(old.modal.as_ref().and_then(Modal::id), Some("cfm-0"));
+        let result = client.confirmation_respond("cfm-0", "approve").await;
+        let error = write_result(result).expect_err("lost response");
+        assert!(error.to_string().contains(UNKNOWN_WRITE));
+        drop(client);
+        old.mark_disconnected(&error);
+        assert!(!old.connected);
+        assert!(old.modal.is_none());
+        assert!(old.confirmations.is_empty());
+        let (client, fresh) = retry_connection(
+            |_| std::future::ready(()),
+            || async {
+                Some(
+                    attach_connection(&path, None, TuiState::new(old.write, false, false))
+                        .await
+                        .expect("replacement attach"),
+                )
+            },
+            |_| Ok(false),
+        )
+        .await
+        .expect("retry driver")
+        .expect("replacement session");
+        assert!(fresh.connected);
+        assert!(!fresh.write);
+        assert_eq!(fresh.server_version, "gen-1");
+        assert_eq!(fresh.commands[0].name, "cmd-1");
+        assert_eq!(fresh.modal.as_ref().and_then(Modal::id), Some("cfm-1"));
+        drop(client);
+        tokio::time::timeout(IO_TIMEOUT, server)
+            .await
+            .expect("stub deadline")
+            .expect("stub completed without another write");
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[tokio::test]
