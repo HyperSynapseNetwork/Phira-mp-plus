@@ -1936,7 +1936,7 @@ mod tests {
     #[test]
     fn palette_completion_and_detach_paths_with_dangerous_commands() {
         let mut state = TuiState::new(true, true, false);
-        state.set_commands(catalog(&[("exit", true), ("rooms", false)]));
+        state.set_commands(catalog(&[("rooms", false), ("exit", true)]));
         state.set_attached();
         // Palette inserts the dangerous command; the following Enter asks for
         // confirmation instead of submitting.
