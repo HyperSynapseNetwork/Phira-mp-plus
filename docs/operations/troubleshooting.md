@@ -55,6 +55,7 @@ journalctl -u pmpd -n 100 --no-pager
 
 - 数据库连接失败：`database_mode` 为 `external` 时检查 `database_url`（或 `PM_DATABASE_URL`）与外部 PostgreSQL 状态；为 `embedded` 时检查本机 PostgreSQL 服务端二进制与内嵌集群日志；权威写入失败时日志会出现 `authoritative persistence write failed`，`/health/ready` 降级，恢复后的下一次权威写入成功会清除降级
 - 数据库选择不符合预期：默认无外部 URL 时走内嵌 PG；只要 YAML/env 中存在非空 `database_url`（含 `PM_DATABASE_URL`/`PM_DATABASE_URL_FILE`）外部 PostgreSQL 就优先；`embedded_postgres.enabled: false` 且无外部 URL 会 fail-closed 并提示缺少数据库
+- 一键安装器数据库模式：`install.sh` 未传 `--db-url`/`--db-url-file` 且已有配置/`$ETC_DIR/database_url` 中没有外部 URL 时默认写入内嵌配置（不写 `/etc/pmpd/database_url`、不启动系统 PostgreSQL 服务，systemd unit 不含 `postgresql.service`）；显式 `--db-url`/`--db-url-file` 或已有外部配置保持 external。`install.sh doctor` 对内嵌模式检查 PostgreSQL 服务端二进制与 `embedded_postgres` 配置，不会因缺少外部 URL 报连接失败；缺失二进制时安装 PostgreSQL 服务端包或设置 `embedded_postgres.binaries_dir` / `PMP_PG_SERVER_BIN`
 - 遗留 WAL/DLQ：启动日志出现 `legacy WAL/dead-letter persistence artifacts` 时按[部署与运维](../deployment.md)的「从旧版本升级（遗留 WAL/DLQ）」一节处理（先用旧版本清空，或确认可丢弃后传 `--ignore-legacy-wal`；文件不会被删除）
 - 非权威审计/统计事件丢失：检查 `runtime` 诊断中的 `dropped` 与 `db_dispatch_failures`；这些事件为 best-effort，不影响就绪状态
 - 内嵌 PG 启动失败：查看 `<data_dir>/pmpd-postgres.log`；确认以非 root 运行、`initdb`/`pg_ctl`/`createdb` 在 PATH 或 `embedded_postgres.binaries_dir` 中、端口未被占用、`data_dir` 权限可写；确认没有意外的外部 `database_url`/`PM_DATABASE_URL`/`PM_DATABASE_URL_FILE`（外部 URL 优先，会导致不进入内嵌模式）
@@ -108,4 +109,3 @@ plugin reload         # 重载全部插件
 2. 逐个 `plugin disable` 定位问题插件
 3. 检查插件日志和 `wasm_runtime` 配置
 4. 降低 `fuel_per_call` 或 `max_event_concurrency`
-
