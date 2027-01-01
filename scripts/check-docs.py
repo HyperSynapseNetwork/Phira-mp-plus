@@ -9,6 +9,7 @@ and exits non-zero on any mismatch.
 
 from __future__ import annotations
 
+import json
 import re
 import sys
 from pathlib import Path
@@ -44,6 +45,149 @@ README_BENCHMARK_PLACEHOLDERS = [
     "ENVIRONMENT",
 ]
 README_BENCHMARK_SANDBOX_NOTE = "不是服务器容量承诺或 SLO"
+
+CONFIG_SCHEMA = ROOT / "docs" / "operations" / "config-schema.json"
+CONFIG_REFERENCE = ROOT / "docs" / "reference" / "config.md"
+SERVER_CONFIG = ROOT / "server_config.yml"
+SERVER_CONFIG_RS = (
+    ROOT / "phira-mp-plus-server" / "src" / "server" / "config.rs"
+)
+
+CONFIG_TIERS = ("necessary", "main", "side")
+CONFIG_TIER_COUNTS = {"necessary": 6, "main": 19, "side": 19}
+CONFIG_TIER_KEYS = {
+    "necessary": {
+        "database_url",
+        "embedded_postgres",
+        "port",
+        "http_port",
+        "http_bind_address",
+        "phira_api_endpoint",
+    },
+    "main": {
+        "max_rooms",
+        "max_users_per_room",
+        "ready_countdown_secs",
+        "playing_timeout_offset_secs",
+        "room_creation_enabled",
+        "chat_enabled",
+        "chat_history_limit",
+        "play_history_cache_size",
+        "welcome",
+        "server_name",
+        "admin_phira_ids",
+        "monitors",
+        "filtered_player_ids",
+        "openuds",
+        "connection_rate_limit",
+        "connection_rate_window",
+        "auto_update",
+        "log_retention_days",
+        "plugins_dir",
+    },
+    "side": {
+        "profile",
+        "max_sessions",
+        "max_pending_auth",
+        "graceful_shutdown_timeout_secs",
+        "cors_allow_origins",
+        "trusted_forwarded_http_port",
+        "proxy_allow_cidr",
+        "db_max_connections",
+        "db_acquire_timeout_ms",
+        "db_statement_timeout_ms",
+        "db_lock_timeout_ms",
+        "db_idle_in_transaction_timeout_ms",
+        "extensions_file",
+        "cli_enabled",
+        "table_retention",
+        "wasm_runtime",
+        "runtime",
+        "idle",
+        "compatibility",
+    },
+}
+CONFIG_REFERENCE_HEADINGS = {
+    "necessary": "### necessary（必要）",
+    "main": "### main（常用）",
+    "side": "### side（高级）",
+}
+SERVER_CONFIG_HEADINGS = {
+    "necessary": "# ═══ 1. 必要配置（necessary）═══",
+    "main": "# ═══ 2. 常用配置（main）═══",
+    "side": "# ═══ 3. 高级配置（side，默认无需修改）═══",
+}
+
+# (schema path, expected default, code anchor) where code anchor is
+# ("field", name) for an inline Default impl field or ("fn", helper) for a
+# default_* helper function in server/config.rs.
+CONFIG_DEFAULT_SAMPLES = [
+    (("port",), 12346, ("field", "port")),
+    (("http_port",), 12347, ("fn", "default_http_port")),
+    (("max_sessions",), 4096, ("fn", "default_max_sessions")),
+    (("max_pending_auth",), 256, ("fn", "default_max_pending_auth")),
+    (("ready_countdown_secs",), 60, ("fn", "default_ready_countdown_secs")),
+    (
+        ("playing_timeout_offset_secs",),
+        60,
+        ("fn", "default_playing_timeout_offset_secs"),
+    ),
+    (
+        ("graceful_shutdown_timeout_secs",),
+        20,
+        ("fn", "default_graceful_shutdown_timeout_secs"),
+    ),
+    (("log_retention_days",), 7, ("fn", "default_log_retention_days")),
+    (("db_max_connections",), 10, ("fn", "default_db_max_connections")),
+    (("connection_rate_limit",), 30, ("field", "connection_rate_limit")),
+    (("connection_rate_window",), 10, ("field", "connection_rate_window")),
+    (
+        ("runtime", "persistence_queue_capacity"),
+        2048,
+        ("fn", "default_runtime_persistence_queue_capacity"),
+    ),
+    (
+        ("compatibility", "session_command_deadline_ms"),
+        4500,
+        ("fn", "default_session_command_deadline_ms"),
+    ),
+    (
+        ("compatibility", "commit_response_reserve_ms"),
+        1000,
+        ("fn", "default_commit_response_reserve_ms"),
+    ),
+    (
+        ("compatibility", "auth_deadline_ms"),
+        5000,
+        ("fn", "default_auth_deadline_ms"),
+    ),
+    (
+        ("compatibility", "gate_max_pending_events"),
+        256,
+        ("fn", "default_gate_max_pending_events"),
+    ),
+    (
+        ("compatibility", "gate_max_pending_bytes"),
+        1048576,
+        ("fn", "default_gate_max_pending_bytes"),
+    ),
+    (
+        ("compatibility", "gate_max_auth_duration_ms"),
+        8000,
+        ("fn", "default_gate_max_auth_duration_ms"),
+    ),
+]
+
+CONFIG_RANGE_SAMPLES = {
+    ("compatibility", "minimum_response_latency_ms"): (0, 1000),
+    ("compatibility", "session_command_deadline_ms"): (100, 6000),
+    ("compatibility", "commit_response_reserve_ms"): (200, 2500),
+    ("compatibility", "auth_deadline_ms"): (1000, 6500),
+    ("compatibility", "gate_max_pending_events"): (64, 4096),
+    ("compatibility", "gate_max_pending_bytes"): (65536, 8388608),
+    ("compatibility", "gate_max_auth_duration_ms"): (1000, 15000),
+    ("compatibility", "protocol_hack_delay_ms"): (0, 1000),
+}
 
 FORBIDDEN_PHRASES = [
     "round_data_retention_days",
@@ -500,6 +644,413 @@ def check_readme_benchmark_section() -> None:
         )
 
 
+
+def config_schema_default(schema: dict, path: tuple[str, ...]):
+    """Return (found, value) for the schema `default` at a property path."""
+    node = schema
+    for part in path:
+        properties = node.get("properties") if isinstance(node, dict) else None
+        if not isinstance(properties, dict) or part not in properties:
+            return False, None
+        node = properties[part]
+    if isinstance(node, dict) and "default" in node:
+        return True, node["default"]
+    return False, None
+
+
+def config_yaml_top_level_keys(text: str) -> set[str]:
+    """Collect top-level keys from active or commented YAML lines."""
+    keys: set[str] = set()
+    for raw in text.splitlines():
+        if not raw.strip():
+            continue
+        uncommented = re.sub(r"^#\s?", "", raw)
+        match = re.match(r"^([a-z][a-z0-9_]*)\s*:", uncommented)
+        if match:
+            keys.add(match.group(1))
+    return keys
+
+
+def config_split_sections(
+    text: str, headings: dict[str, str], source: str
+) -> dict[str, str] | None:
+    positions: list[tuple[int, str]] = []
+    for tier in CONFIG_TIERS:
+        heading = headings[tier]
+        count = text.count(heading)
+        if count != 1:
+            fail(
+                f"{source}: tier heading for '{tier}' must occur exactly once "
+                f"(found {count}): {heading}"
+            )
+            return None
+        positions.append((text.index(heading), tier))
+    if positions != sorted(positions):
+        fail(
+            f"{source}: tier headings must appear in order "
+            f"{', '.join(CONFIG_TIERS)}"
+        )
+        return None
+    positions.sort()
+    boundaries = [pos + len(headings[tier]) for pos, tier in positions]
+    sections: dict[str, str] = {}
+    for index, (pos, tier) in enumerate(positions):
+        start = boundaries[index]
+        if index + 1 < len(positions):
+            end = positions[index + 1][0]
+        else:
+            match = re.search(r"(?m)^## ", text[start:])
+            end = start + match.start() if match else len(text)
+        sections[tier] = text[start:end]
+    return sections
+
+
+def config_reference_rows(section: str) -> dict[str, str]:
+    rows: dict[str, str] = {}
+    for line in section.splitlines():
+        match = re.match(r"^\|\s*`([a-z][a-z0-9_]*)`\s*\|", line)
+        if not match:
+            continue
+        cells = line.split("|")
+        rows[match.group(1)] = cells[3].strip() if len(cells) > 3 else ""
+    return rows
+
+
+def doc_default_token(cell: str) -> str:
+    raw = cell.strip()
+    match = re.match(r"`([^`]*)`", raw)
+    if match:
+        return match.group(1).strip()
+    return raw.split()[0].strip() if raw else ""
+
+
+def config_doc_default_matches(value: object, cell: str) -> bool | None:
+    """Compare a schema default with the reference table default cell.
+
+    Returns None when the value is an object (documented in a dedicated
+    section/table rather than as a compact literal).
+    """
+    raw = cell.strip()
+    if isinstance(value, dict):
+        return None
+    if isinstance(value, list):
+        token = doc_default_token(raw)
+        try:
+            return json.loads(token) == value
+        except json.JSONDecodeError:
+            compact = json.dumps(value, ensure_ascii=False, separators=(",", ":"))
+            return token.replace(" ", "") == compact
+    if value is None:
+        return raw in {"无", "未设置", "不限制"}
+    if isinstance(value, bool):
+        return doc_default_token(raw) == ("true" if value else "false")
+    if isinstance(value, (int, float)):
+        return doc_default_token(raw) == str(value)
+    if isinstance(value, str):
+        token = doc_default_token(raw)
+        if value == "":
+            return token in {'""', "''"}
+        return token == value
+    return None
+
+
+def rust_fn_body(source: str, name: str) -> str | None:
+    match = re.search(rf"fn\s+{re.escape(name)}\s*\(\)[^{{]*\{{", source)
+    if not match:
+        return None
+    depth = 0
+    for index in range(match.end() - 1, len(source)):
+        char = source[index]
+        if char == "{":
+            depth += 1
+        elif char == "}":
+            depth -= 1
+            if depth == 0:
+                return source[match.end() : index]
+    return None
+
+
+def check_config_nested_tiers(
+    path: str, spec: dict, inherited_tier: str
+) -> None:
+    properties = spec.get("properties")
+    if not isinstance(properties, dict):
+        return
+    for name, child in properties.items():
+        if not isinstance(child, dict):
+            continue
+        child_path = f"{path}.{name}"
+        child_tier = child.get("x-pmp-tier")
+        if child_tier is not None and child_tier not in CONFIG_TIERS:
+            fail(
+                f"docs/operations/config-schema.json: {child_path} has invalid "
+                f"x-pmp-tier '{child_tier}'"
+            )
+        if child_tier is not None and child_tier != inherited_tier:
+            fail(
+                f"docs/operations/config-schema.json: nested group {child_path} "
+                f"tier '{child_tier}' overrides inherited tier '{inherited_tier}'"
+            )
+        if isinstance(child.get("properties"), dict):
+            if child_tier is None:
+                fail(
+                    "docs/operations/config-schema.json: nested group "
+                    f"{child_path} missing x-pmp-tier"
+                )
+            check_config_nested_tiers(
+                child_path, child, child_tier or inherited_tier
+            )
+
+
+def check_config_drift() -> None:
+    """Keep the config schema, code defaults, template and reference in sync.
+
+    Checks schema top-level keys and tier metadata against server_config.yml,
+    docs/reference/config.md and CONFIG_SUMMARY_ROWS, samples key default
+    values from server/config.rs, and guards the forbidden schema fields.
+    """
+    for path in (
+        CONFIG_SCHEMA,
+        CONFIG_REFERENCE,
+        SERVER_CONFIG,
+        SERVER_CONFIG_RS,
+    ):
+        if not path.is_file():
+            fail(f"missing config source file: {rel(path)}")
+            return
+
+    try:
+        schema = json.loads(read(CONFIG_SCHEMA))
+    except json.JSONDecodeError as exc:
+        fail(f"{rel(CONFIG_SCHEMA)}: invalid JSON at line {exc.lineno}: {exc.msg}")
+        return
+    if not isinstance(schema, dict) or not isinstance(schema.get("properties"), dict):
+        fail(f"{rel(CONFIG_SCHEMA)}: missing top-level properties object")
+        return
+    properties: dict[str, dict] = schema["properties"]
+    schema_text = read(CONFIG_SCHEMA)
+    if "config_version" in schema_text:
+        fail(f"{rel(CONFIG_SCHEMA)}: must not invent config_version")
+    if re.search(r'"required"\s*:\s*\[\s*"time_col"\s*\]', schema_text):
+        fail(f"{rel(CONFIG_SCHEMA)}: table_retention.time_col must not be required")
+    if schema.get("additionalProperties") is not True:
+        fail(f"{rel(CONFIG_SCHEMA)}: additionalProperties must stay true")
+
+    expected_by_key = {
+        key: tier for tier in CONFIG_TIERS for key in CONFIG_TIER_KEYS[tier]
+    }
+    if set(expected_by_key) != set(properties):
+        fail(
+            f"{rel(CONFIG_SCHEMA)}: top-level key set drift: "
+            f"missing={sorted(set(expected_by_key) - set(properties))}, "
+            f"extra={sorted(set(properties) - set(expected_by_key))}"
+        )
+    counts = {tier: 0 for tier in CONFIG_TIERS}
+    for key, spec in properties.items():
+        if not isinstance(spec, dict):
+            fail(f"{rel(CONFIG_SCHEMA)}: property '{key}' is not an object")
+            continue
+        tier = spec.get("x-pmp-tier")
+        if tier not in CONFIG_TIERS:
+            fail(
+                f"{rel(CONFIG_SCHEMA)}: key '{key}' missing/invalid x-pmp-tier "
+                f"(found {tier!r})"
+            )
+            continue
+        counts[tier] += 1
+        if key in expected_by_key and tier != expected_by_key[key]:
+            fail(
+                f"{rel(CONFIG_SCHEMA)}: key '{key}' tier '{tier}' disagrees "
+                f"with expected tier '{expected_by_key[key]}'"
+            )
+        check_config_nested_tiers(key, spec, tier)
+    for tier in CONFIG_TIERS:
+        expected = CONFIG_TIER_COUNTS[tier]
+        if counts[tier] != expected:
+            fail(
+                f"{rel(CONFIG_SCHEMA)}: tier '{tier}' has {counts[tier]} "
+                f"top-level keys, expected {expected}"
+            )
+
+    # server_config.yml: keys and three tier sections.
+    yaml_text = read(SERVER_CONFIG)
+    yaml_keys = config_yaml_top_level_keys(yaml_text)
+    if yaml_keys != set(properties):
+        fail(
+            f"{rel(SERVER_CONFIG)}: top-level key set drift vs schema: "
+            f"missing={sorted(set(properties) - yaml_keys)}, "
+            f"extra={sorted(yaml_keys - set(properties))}"
+        )
+    yaml_sections = config_split_sections(
+        yaml_text, SERVER_CONFIG_HEADINGS, rel(SERVER_CONFIG)
+    )
+    if yaml_sections is not None:
+        for tier in CONFIG_TIERS:
+            found = config_yaml_top_level_keys(yaml_sections[tier])
+            expected = CONFIG_TIER_KEYS[tier]
+            if found != expected:
+                fail(
+                    f"{rel(SERVER_CONFIG)}: tier section '{tier}' key drift: "
+                    f"missing={sorted(expected - found)}, "
+                    f"unexpected={sorted(found - expected)}"
+                )
+
+    # docs/reference/config.md: grouped tables and default values.
+    doc_text = read(CONFIG_REFERENCE)
+    doc_sections = config_split_sections(
+        doc_text, CONFIG_REFERENCE_HEADINGS, rel(CONFIG_REFERENCE)
+    )
+    doc_defaults: dict[str, str] = {}
+    if doc_sections is not None:
+        for tier in CONFIG_TIERS:
+            rows = config_reference_rows(doc_sections[tier])
+            expected = CONFIG_TIER_KEYS[tier]
+            if set(rows) != expected:
+                fail(
+                    f"{rel(CONFIG_REFERENCE)}: tier section '{tier}' table drift: "
+                    f"missing={sorted(expected - set(rows))}, "
+                    f"unexpected={sorted(set(rows) - expected)}"
+                )
+            for key, cell in rows.items():
+                if key in doc_defaults:
+                    fail(
+                        f"{rel(CONFIG_REFERENCE)}: key '{key}' is documented in "
+                        "multiple tier sections"
+                    )
+                doc_defaults[key] = cell
+    for key, spec in properties.items():
+        if not isinstance(spec, dict) or "default" not in spec:
+            continue
+        if key not in doc_defaults:
+            fail(f"{rel(CONFIG_REFERENCE)}: key '{key}' missing from config table")
+            continue
+        matches = config_doc_default_matches(spec["default"], doc_defaults[key])
+        if matches is False:
+            fail(
+                f"{rel(CONFIG_REFERENCE)}: key '{key}' default cell "
+                f"'{doc_defaults[key]}' does not match schema default "
+                f"{spec['default']!r}"
+            )
+
+    # CONFIG_SUMMARY_ROWS in main.rs must agree with schema tiers.
+    main_text = read(MAIN_RS)
+    match = re.search(
+        r"const CONFIG_SUMMARY_ROWS: &\[\(&str, &str\)\] = &\[(.*?)\];",
+        main_text,
+        re.S,
+    )
+    if not match:
+        fail("phira-mp-plus-server/src/main.rs: CONFIG_SUMMARY_ROWS not found")
+    else:
+        rows = re.findall(r'\("([^"]+)",\s*"(necessary|main|side)"\)', match.group(1))
+        if not rows:
+            fail(
+                "phira-mp-plus-server/src/main.rs: CONFIG_SUMMARY_ROWS is empty "
+                "or unparseable"
+            )
+        for row_path, row_tier in rows:
+            root = row_path.split(".", 1)[0]
+            spec = properties.get(root)
+            if not isinstance(spec, dict):
+                fail(
+                    "phira-mp-plus-server/src/main.rs: CONFIG_SUMMARY_ROWS key "
+                    f"'{row_path}' has no schema root '{root}'"
+                )
+                continue
+            expected_tier = spec.get("x-pmp-tier")
+            if row_tier != expected_tier:
+                fail(
+                    f"{rel(MAIN_RS)}: CONFIG_SUMMARY_ROWS '{row_path}' tier "
+                    f"'{row_tier}' != schema tier '{expected_tier}'"
+                )
+            node = spec
+            for part in row_path.split(".")[1:]:
+                nested = node.get("properties") if isinstance(node, dict) else None
+                node = nested.get(part) if isinstance(nested, dict) else None
+                if not isinstance(node, dict):
+                    fail(
+                        f"{rel(MAIN_RS)}: CONFIG_SUMMARY_ROWS path '{row_path}' "
+                        "is not described by the schema"
+                    )
+                    break
+
+    # Schema default values sampled against server/config.rs and docs.
+    config_rs = read(SERVER_CONFIG_RS)
+    for path, expected, anchor in CONFIG_DEFAULT_SAMPLES:
+        root = path[0]
+        found, actual = config_schema_default(schema, path)
+        dotted = ".".join(path)
+        if not found:
+            fail(f"{rel(CONFIG_SCHEMA)}: {dotted} missing default")
+        elif actual != expected:
+            fail(
+                f"{rel(CONFIG_SCHEMA)}: {dotted} default {actual!r}, "
+                f"expected {expected!r}"
+            )
+        kind, name = anchor
+        if kind == "field":
+            if not re.search(
+                rf"(?<![A-Za-z0-9_]){re.escape(name)}:\s*{expected}\b",
+                config_rs,
+            ):
+                fail(
+                    f"{rel(SERVER_CONFIG_RS)}: {name} default does not match "
+                    f"schema default {expected}"
+                )
+        else:
+            body = rust_fn_body(config_rs, name)
+            if body is None:
+                fail(f"{rel(SERVER_CONFIG_RS)}: default helper '{name}' not found")
+            else:
+                cleaned = re.sub(r"//[^\n]*", "", body).replace("_", "")
+                if not re.search(rf"(?<![\w.]){expected}(?![\w.])", cleaned):
+                    fail(
+                        f"{rel(SERVER_CONFIG_RS)}: {name}() default does not "
+                        f"match schema default {expected}"
+                    )
+        leaf = path[-1]
+        if not re.search(
+            rf"(?m)^\s*(?:#\s*)?{re.escape(leaf)}\s*:\s*{expected}\b", yaml_text
+        ):
+            fail(
+                f"{rel(SERVER_CONFIG)}: sample default {dotted}={expected} "
+                "not documented as key: value"
+            )
+        if not re.search(
+            rf"(?m)(?:[^\n]*\b{re.escape(leaf)}\b[^\n]*\b{expected}\b"
+            rf"|[^\n]*\b{expected}\b[^\n]*\b{re.escape(leaf)}\b)",
+            doc_text,
+        ):
+            fail(
+                f"{rel(CONFIG_REFERENCE)}: sample default {dotted}={expected} "
+                "not documented"
+            )
+
+    # Schema range samples must match validate() / documented bounds.
+    for path, (min_expected, max_expected) in CONFIG_RANGE_SAMPLES.items():
+        node: object = schema
+        for part in path:
+            nested = node.get("properties") if isinstance(node, dict) else None
+            node = nested.get(part) if isinstance(nested, dict) else None
+        if not isinstance(node, dict):
+            fail(f"{rel(CONFIG_SCHEMA)}: range sample {'.'.join(path)} missing")
+            continue
+        if "oneOf" in node:
+            branches = [
+                branch
+                for branch in node.get("oneOf", [])
+                if isinstance(branch, dict) and branch.get("type") == "integer"
+            ]
+            node = branches[0] if len(branches) == 1 else {}
+        minimum = node.get("minimum")
+        maximum = node.get("maximum")
+        if (minimum, maximum) != (min_expected, max_expected):
+            fail(
+                f"{rel(CONFIG_SCHEMA)}: {'.'.join(path)} range "
+                f"{minimum}..={maximum}, expected {min_expected}..={max_expected}"
+            )
+
+
 def main() -> int:
     check_links()
     check_repo_paths()
@@ -511,6 +1062,7 @@ def main() -> int:
     check_cli_commands()
     check_forbidden_phrases()
     check_readme_benchmark_section()
+    check_config_drift()
 
     if failures:
         print(f"docs check failed ({len(failures)} issue(s)):", file=sys.stderr)
@@ -519,7 +1071,8 @@ def main() -> int:
         return 1
     print(
         "docs check passed: links, paths, cargo test targets, install/startup "
-        "options, WIT/CLI surfaces, capability table drift, README benchmark block"
+        "options, WIT/CLI surfaces, capability table drift, config schema/tier "
+        "drift, README benchmark block"
     )
     return 0
 

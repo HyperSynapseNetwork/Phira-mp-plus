@@ -19,7 +19,7 @@
 | CLI / 客户端 | [cli.md](../cli.md) | `pmpd`/`pmp` 选项、管理控制台命令、benchmark、update |
 | 版本与兼容 | [versioning.md](../versioning.md) | 六轴版本、兼容/弃用记录 |
 | 架构与实现 | [architecture.md](architecture.md) | 系统边界、代码地图、调用链、不变量 |
-| 测试 | [testing.md](testing.md) | 23 个集成 target、PG/内嵌 PG、CI job（测试入口的唯一维护点） |
+| 测试 | [testing.md](testing.md) | 24 个集成 target、PG/内嵌 PG、CI job（测试入口的唯一维护点） |
 | 错误码/退出码参考 | [error-codes.en.md](error-codes.en.md) | 二进制/安装器退出码、错误消息格式（英文）；命令语法统一链到 `cli.md` |
 | 隐私与安全 | [privacy-policy.md](../privacy-policy.md)、[SECURITY](../../SECURITY.md) | 数据收集/保留/共享、漏洞报告 |
 
@@ -51,11 +51,12 @@
 python3 scripts/check-docs.py
 ```
 
-它检查：Markdown 相对链接、`docs/`/`src/`/`scripts/` 路径、`cargo test --test` target、`install.sh` 选项、`pmpd [OPTIONS]` 块、WIT 接口/宿主函数计数（16 接口 / 72 函数）、能力表三处一致性（`api.md` / `plugin-dev.md` / `features.md` 对照 `capabilities/mod.rs`）、`cli.md` 命令标题与注册表、README 性能块标记与免责声明、禁用词表。
+它检查：Markdown 相对链接、`docs/`/`src/`/`scripts/` 路径、`cargo test --test` target、`install.sh` 选项、`pmpd [OPTIONS]` 块、WIT 接口/宿主函数计数（16 接口 / 72 函数）、能力表三处一致性（`api.md` / `plugin-dev.md` / `features.md` 对照 `capabilities/mod.rs`）、`cli.md` 命令标题与注册表、配置 schema/`server_config.yml`/`reference/config.md`/`CONFIG_SUMMARY_ROWS` 的键、tier 分组、默认值抽检与范围样本、README 性能块标记与免责声明、禁用词表。
 
 Rust 侧契约由 CI `check` job 的 `cargo test --locked --workspace --all-features` 执行，重点是：
 
 - `phira-mp-plus-server/tests/docs_contracts.rs`：README/docs/`server_config.yml`/`config-schema.json` 的内容断言与负对照（例如 README 不得出现旧容量数字/已移除短语；deployment 必须保留遗留 WAL 升级与内嵌 PG 关键说明；config-schema 不得发明字段）。
+- `phira-mp-plus-server/tests/config_schema_contracts.rs`：配置 schema 默认值 ↔ `PlusConfig::default()` / `PhiraHttpPolicy::default()`、顶层键往返、`CONFIG_SUMMARY_ROWS` tier 覆盖/计数与 `validate()` 范围边界的契约测试与负对照。
 - `phira-mp-plus-server/tests/wit_abi_contracts.rs`、`scripts/check-versioning.py --check`：WIT/ABI 与六轴版本一致性。
 - `scripts/sync-workspace-version.py --check`：版本号在源码、`Cargo.lock` 与 `versioning.json` 间一致。
 
@@ -69,7 +70,7 @@ Rust 侧契约由 CI `check` job 的 `cargo test --locked --workspace --all-feat
 
 | 改动 | 需要同步的位置 |
 |---|---|
-| 配置键 / 默认值 / 范围 | `server/config.rs`（类型/默认/校验）、`docs/operations/config-schema.json`、`server_config.yml`、`docs/reference/config.md` 配置表/示例、`docs/deployment.md`（部署相关说明，若涉及）、`docs/features.md` 配置摘要（若涉及）、`server/config.rs` 单测、`docs_contracts` 相关断言 |
+| 配置键 / 默认值 / 范围 | `server/config.rs`（类型/默认/校验）、`docs/operations/config-schema.json`（含 `x-pmp-tier`/`x-pmp-order`）、`server_config.yml`、`docs/reference/config.md` 配置表/示例、`docs/deployment.md`（部署相关说明，若涉及）、`docs/features.md` 配置摘要（若涉及）、`server/config.rs` 单测、`docs_contracts` 与 `config_schema_contracts`、`scripts/check-docs.py` 的 `check_config_drift` |
 | CLI 命令 / 选项 | `src/cli/commands/specs/*.rs`（注册/usage/audience）、实现、`docs/cli.md`（`### \`usage\`` 标题须与注册表匹配）、`tests/command_surface_contracts.rs`（数量上限/帮助文本）、必要时的 `error-codes.en.md`（仅退出码/格式） |
 | 对外接口（HTTP/SSE/WS、OpenUDS） | 总览与能力表：`docs/api.md`（hub）；HTTP/SSE/WS 细节：`docs/reference/http-api.md`；插件 WIT 逐接口：`docs/reference/plugin-api.md`；OpenUDS：`docs/reference/openuds.md`；入口索引：`docs/README.md`；涉及契约时确认 `scripts/check-docs.py` 与 `tests/docs_contracts.rs` 仍通过 |
 | WIT / 插件能力 | `wit/phira-plugin.wit`、`src/capabilities/mod.rs`、`docs/api.md`（接口概览/能力表；能力表仍在 api.md）、`docs/reference/plugin-api.md`（WIT 逐接口参考）、`docs/plugin-dev.md`（能力允许值/默认授予/WIT 概览）、`docs/features.md`（能力计数/插件概览）、`tests/wit_abi_contracts.rs`；涉及兼容性时更新 `versioning.json`/`docs/versioning.md`/`CHANGELOG.md` |

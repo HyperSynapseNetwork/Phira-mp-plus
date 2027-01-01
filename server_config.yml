@@ -6,12 +6,12 @@
 # 外部 PostgreSQL 为可选方案（大服/托管数据库/已有实例）：设置 database_url 或 PM_DATABASE_URL 即优先使用外部数据库。
 # 完整说明见 docs/reference/config.md、docs/deployment.md 与 docs/operations/config-schema.json。
 # 离线校验样例：`pmpd --check-config --config server_config.yml`（默认内嵌配置可直接通过，无需占位符）。
+#
+# 配置按三层组织：necessary（必要）→ main（常用）→ side（高级，默认无需修改）。
+# 这只是展示分组；YAML 仍使用顶层键（不存在 necessary:/main:/side: 嵌套键），
+# 与 `pmpd --check-config` 摘要分组及 docs/operations/config-schema.json 的 x-pmp-tier 一致。
 
-# ---- 安全配置 ----
-
-# 运行配置档：development（默认）/ staging / production。
-# production 会额外校验：http_bind_address 不能为 0.0.0.0，且必须设置有限的 max_rooms。
-# profile: production
+# ═══ 1. 必要配置（necessary）═══
 
 # ---- 网络 ----
 
@@ -24,52 +24,12 @@ http_port: 12347
 # HTTP/SSE 监听地址。默认 127.0.0.1（仅本机）；需要直接对外时显式改为
 # 0.0.0.0（或具体网卡地址），并配合 proxy_allow_cidr 与防火墙。
 # http_bind_address: "127.0.0.1"
-# cors_allow_origins: ["https://hns.example"]  # 浏览器跨域访问 API 时配置；默认同源
-
-# 可信转发头兼容监听端口。该端口读取 X-Forwarded-For；它不是 HAProxy PROXY protocol v1/v2。
-# 只能放在可信反向代理之后，禁止直接暴露给不可信客户端。设为 0 禁用。
-# trusted_forwarded_http_port: 12344
-
-# HAProxy PROXY protocol v1/v2 来源 CIDR 白名单。
-# 启用后，从这些 CIDR 来源的连接会先读取 PROXY protocol 头部并用其中转发的
-# 客户端地址替代 socket peer 地址进行认证与限速。
-# 必须在可信网络内部署（如负载均衡器->后端服务器）。
-#
-# 示例：
-#   proxy_allow_cidr: "10.0.0.0/8"
-#   proxy_allow_cidr: "10.0.0.0/8,192.168.0.0/16"
-# 设为空或注释掉即禁用。
-# proxy_allow_cidr: "10.0.0.0/8"
-
-# 认证完成前与在线会话容量。认证任务通过有界并发执行，避免慢认证阻塞 TCP accept。
-max_sessions: 4096
-max_pending_auth: 256
-
-# SIGTERM/Ctrl+C 后，通知会话、插件事件、持久化 flush 与受监督任务退出共享的总时限。
-graceful_shutdown_timeout_secs: 20
 
 # ---- 认证 / Phira API ----
-
-# 允许以只读旁观身份加入的 Phira 用户 ID 列表（默认空）。
-# 普通账号携带 JoinRoom{monitor:true} 时只有在此列表中的 ID 才会被接受；
-# GameMonitor 认证使用独立的负 ID 身份，不受此列表限制。
-monitors: []
 
 # 全局 Phira API 端点。认证默认使用它；房间未设置覆盖时，查谱面、查成绩也使用它。
 # 单个房间可用 `room set <房间ID> phira_api_endpoint <url>` 临时覆盖，设置后立即生效。
 phira_api_endpoint: "https://phira.5wyxi.com"
-
-# ---- 基准测试 ----
-# benchmark run 为进程内沙箱压测（fixed/ramp 两种模式），不访问真实网络、数据库或生产插件；
-# 仅用于版本间参考，对外容量请以真实外压为准。详见 docs/cli.md 基准测试一节。
-
-# ---- 插件 / 数据 ----
-
-# 插件目录路径（存放 .wasm 文件）
-plugins_dir: plugins
-
-# 扩展数据持久化 JSON 文件路径
-# extensions_file: data/extensions.json
 
 # ---- 数据库（默认：内嵌 PostgreSQL 子进程；外部 PostgreSQL 可选）----
 
@@ -92,82 +52,7 @@ embedded_postgres:
 # 如改回默认内嵌模式，请保持 database_url 为空（或删除该行）且不要设置 PM_DATABASE_URL。
 # database_url: "postgres://pmp:CHANGE_ME@127.0.0.1:5432/phira_mp_plus"
 
-# PostgreSQL 连接池与每条连接的会话超时（毫秒）。
-# 三个超时设为 0 表示禁用对应 PostgreSQL 限制；连接数与获取超时必须为正。
-# 高并发部署按实际连接需求提高 db_max_connections。
-# db_max_connections: 10
-# db_acquire_timeout_ms: 5000
-# db_statement_timeout_ms: 15000
-# db_lock_timeout_ms: 5000
-# db_idle_in_transaction_timeout_ms: 30000
-
-# runtime:
-#   # 有界持久化队列容量。PostgreSQL 是唯一持久化权威：权威事件等待事务提交成功后才确认，
-#   # 非权威审计/统计事件 best-effort 写入，队列满或写入失败时丢弃并计入 dropped。
-#   persistence_queue_capacity: 2048
-#   # 持久空房恢复失败时是否中止启动（默认 false：记录错误但不阻塞启动）。
-#   persistent_rooms_required: false
-#   phira_http:
-#     timeout_ms: 5000
-#     max_retries: 3
-#     base_backoff_ms: 200
-#     max_backoff_ms: 3000
-#     circuit_breaker:
-#       enabled: true
-#       failure_threshold: 8
-#       open_duration_ms: 20000
-#   # Touch/Judge 高频批写通道（写 mp_round_player_data 与 mp_runtime_telemetry_*）。
-#   high_frequency:
-#     channel_capacity: 4096
-#     max_batch_size: 256
-#     flush_interval_ms: 500
-#     max_retries: 3
-#     overflow_capacity: 1024
-#     overflow_max_age_ms: 5000
-#     retry_max_age_ms: 30000
-
-# ---- 官方客户端兼容 ----
-
-# 官方 Phira 客户端为不可变兼容目标。PMP 必须复现官方 phira-mp 的可观察行为。
-compatibility:
-  # 是否针对未修改的官方客户端启用兼容延迟。设为 false 可做差分/压测。
-  official_phira_client: true
-  # 请求型命令响应的最低服务端延迟（毫秒），从收到命令开始计时。
-  # 默认 0：官方客户端 rcall 在 send 后本地注册回调（微秒级），远快于
-  # 网络响应往返，无回调安装竞态。
-  minimum_response_latency_ms: 0
-  # 单条普通客户端命令的总业务 deadline（毫秒），覆盖 mailbox 发送与 reply
-  # 两个阶段。必须明显小于官方客户端约 7 秒的固定等待。
-  session_command_deadline_ms: 4500
-  # 权威提交后保留的响应/发送/flush 预算（毫秒）。总命令 deadline
-  # 拆分为 commit budget（= 总预算 - 本值）与 response budget（= 本值）。
-  # authoritative 提交必须在 commit deadline 前完成，留下本值时间用于最小响应
-  # 时延与 flush——避免「服务端已提交、客户端已超时」。范围 200..=2500ms，
-  # 且必须严格小于 session_command_deadline_ms。
-  commit_response_reserve_ms: 1000
-  # 认证绝对预算（毫秒）。认证流程（Phira API + 重试 + 退避 + 最低响应时延 +
-  # 响应 flush）共用该预算，必须早于官方客户端约 7 秒 deadline。
-  auth_deadline_ms: 5000
-  # 出站认证屏障（SessionOutboundGate）缓冲上限。认证握手期间
-  # 房间广播进入该缓冲；超过上限丢弃高频事件（或按 drop-oldest 策略处理）。
-  gate_max_pending_events: 256
-  gate_max_pending_bytes: 1048576
-  # 认证屏障最大持续时间（毫秒）。超过后强制关闭认证（fail-closed）。
-  gate_max_auth_duration_ms: 8000
-  # ProtocolHack 补偿消息延迟（毫秒）。省略时回退到 minimum_response_latency_ms
-  # （默认 0ms）；设为 0 可做差分测试（与官方/无补偿时序对比）。
-  # 补偿消息（ChangeHost/ChangeState/持久房间/回放模拟）在官方响应 flush 后
-  # 按固定顺序调度，不阻塞 Room Actor。
-  # protocol_hack_delay_ms: 10
-
-# ---- 功能开关 ----
-
-# 是否启用聊天功能
-chat_enabled: true
-
-# 已弃用：管理控制台已拆分到独立 pmp 客户端（经 OpenUDS 连接）；该键保留用于兼容旧配置，
-# 不再启动进程内控制台（--no-cli 已移除）。
-cli_enabled: true
+# ═══ 2. 常用配置（main）═══
 
 # ---- 房间 / 游玩 / 公开展示 ----
 
@@ -182,14 +67,17 @@ cli_enabled: true
 # 每房间最大玩家数（不设则使用默认 100）
 # max_users_per_room: 100
 
-# 是否允许玩家建房（false 时只有管理员可通过 CLI 创建房间）
-# room_creation_enabled: true
-
 # 准备倒计时（秒）：发起游戏后未在此时长内准备的玩家自动弃权
 # ready_countdown_secs: 60
 
 # 对局超时相对谱面时长的额外宽限（秒）；谱面时长未知时回退 10000s
 # playing_timeout_offset_secs: 60
+
+# 是否允许玩家建房（false 时只有管理员可通过 CLI 创建房间）
+# room_creation_enabled: true
+
+# 是否启用聊天功能
+chat_enabled: true
 
 # 每房间聊天历史缓存条数（新人加入时回放；0 = 不缓存）
 # chat_history_limit: 50
@@ -197,28 +85,142 @@ cli_enabled: true
 # 每房间内存保留的最近游玩轮次上限（房间信息 rounds 展示用，默认 100）
 # play_history_cache_size: 100
 
-# ---- 会话 / 断线超时（配置组 idle；历史命名，不是低功耗开关）----
+# ---- 欢迎语 / 服务器展示 / 管理 ----
 
-# idle:
-#   # 心跳超时（秒；最小生效值 10）。
-#   heartbeat_timeout_secs: 30
-#   # 未认证连接超时（秒；最小生效值 5）。
-#   auth_timeout_secs: 15
-#   # 断线重连宽限（秒；最小生效值 5）。
-#   dangle_grace_secs: 10
-#   # Playing 状态断线重连宽限（秒；0 = 立即踢出）。
-#   playing_reconnect_grace_secs: 15
+# 欢迎语（单文件配置）。缺省 = 内置国际化默认（随版本更新，按用户语言渲染）。
+# messages 为 lang → 模板列表；可用占位符如 [user_name]、[player-count]、[active_rooms]。
+# 人文化（humanize，默认 true）：该用户语言未配置 messages（回落内置）时，内置默认欢迎语自动加
+# [greeting]（按本地时段）与末尾 [random]（随机一句）；自定义 messages 不自动加句，
+# 但可显式使用 [greeting]/[random]；humanize=false 恢复旧输出（按字面保留新占位符）。
+# random_messages 可自定义 [random] 候选；缺省使用内置三语（zh-CN/en-US/zh-TW）。
+# 占位符清单见 `welcome-config`。
+# welcome:
+#   messages:
+#     zh-CN: ["欢迎 [user_name] 来到本服！当前在线 [player-count] 人。", "活跃房间：[active_rooms]"]
+#     en-US: ["Welcome [user_name]! [player-count] online.", "Active rooms: [active_rooms]"]
+#   show_time: true
+#   time_format: "%Y-%m-%d %H:%M"
+#   humanize: true
+#   random_messages:
+#     zh-CN: ["今天也要开心地打歌哦～"]
+#     en-US: ["Have a lovely chart today~"]
 
-# ---- 日志 / 限速 / 数据保留 ----
+# 服务器名称（显示在欢迎语等位置）
+# server_name: "My Phira Server"
 
-# log/ 日志保留天数（已完成日打包为 tar.gz，超期删除；0 = 不清理）
-# log_retention_days: 7
+# 游戏内管理员 Phira ID。管理员在创建房间弹窗输入 _<CLI命令> 时不会创建房间，
+# 而是执行服务端 CLI 命令，并把输出通过聊天消息发回该客户端。
+# 也可通过 CLI admin-id 或 WIT/host admin.* 动态维护。
+admin_phira_ids: []
+
+# 允许以只读旁观身份加入的 Phira 用户 ID 列表（默认空）。
+# 普通账号携带 JoinRoom{monitor:true} 时只有在此列表中的 ID 才会被接受；
+# GameMonitor 认证使用独立的负 ID 身份，不受此列表限制。
+monitors: []
+
+# 游玩时间排行榜过滤用户（不显示的 Phira ID，如测试站 Bot）。
+# 全局过滤玩家（如测试站 Bot）：不计游玩时长/排行榜/房间历史/领域事件，
+# 只计入在线数与访问人次；自动更新空闲判定也剔除。已有数据启动时自动清除。
+# filtered_player_ids: []
+
+# ---- OpenUDS 本地控制面（唯一本地 RPC；`pmp` 客户端与外部工具使用）----
+# 默认启用。Unix：路径留空按 $PMP_SOCKET → $XDG_RUNTIME_DIR/pmp/pmp.sock →
+# /run/pmp/pmp.sock 解析，socket 0600、目录 0700，只接受同 UID 对端。
+# Windows：命名管道 \\.\pipe\pmp-<user-sid>-<hash>（$PMP_SOCKET 优先，完整管道名
+# 或裸名字均可），默认管道 ACL + 客户端进程 token 校验（同用户或 Administrators）。
+# openuds:
+#   enabled: true
+#   socket_path: ""
+#   auth_token: ""
+#   max_connections: 4
+#   event_buffer_size: 1024
+#   heartbeat_interval_secs: 60
+
+# ---- 连接限速 ----
 
 # 连接速率限制（每个窗口内允许的连接次数）
 connection_rate_limit: 30
 
 # 连接速率统计窗口（秒）
 connection_rate_window: 10
+
+# ---- 自动更新 ----
+
+# 自动更新默认关闭，需显式开启。开启后启动时与每隔 check_interval_secs 检查
+# GitHub 最新 Release；检测到新版本且无在线玩家超过 min_idle_minutes 时，
+# 自动下载匹配平台的资产、校验后替换自身可执行文件，并走优雅停机以退出码 10 退出
+# （不会自行拉起新进程；需操作者或自管 supervisor 重启；systemd/容器形态会拒绝自替换）。
+# 也可通过 CLI `update auto on|off` 运行时开关。
+# auto_update:
+#   enabled: false
+#   check_interval_secs: 3600
+#   min_idle_minutes: 10
+#   github_repo: "HyperSynapseNetwork/Phira-mp-plus"
+
+# ---- 日志 / 插件目录 ----
+
+# log/ 日志保留天数（已完成日打包为 tar.gz，超期删除；0 = 不清理）
+# log_retention_days: 7
+
+# 插件目录路径（存放 .wasm 文件）
+plugins_dir: plugins
+
+# ═══ 3. 高级配置（side，默认无需修改）═══
+
+# ---- 安全配置 / 容量 / 关闭时限 ----
+
+# 运行配置档：development（默认）/ staging / production。
+# production 会额外校验：http_bind_address 不能为 0.0.0.0，且必须设置有限的 max_rooms。
+# profile: production
+
+# 认证完成前与在线会话容量。认证任务通过有界并发执行，避免慢认证阻塞 TCP accept。
+max_sessions: 4096
+max_pending_auth: 256
+
+# SIGTERM/Ctrl+C 后，通知会话、插件事件、持久化 flush 与受监督任务退出共享的总时限。
+graceful_shutdown_timeout_secs: 20
+
+# ---- CORS / 可信转发 / PROXY protocol ----
+
+# 浏览器跨域访问 API 时可配置允许的 Origin；默认同源。
+# cors_allow_origins: ["https://hns.example"]
+
+# 可信转发头兼容监听端口。该端口读取 X-Forwarded-For；它不是 HAProxy PROXY protocol v1/v2。
+# 只能放在可信反向代理之后，禁止直接暴露给不可信客户端。设为 0 禁用。
+# trusted_forwarded_http_port: 12344
+
+# HAProxy PROXY protocol v1/v2 来源 CIDR 白名单。
+# 启用后，从这些 CIDR 来源的连接会先读取 PROXY protocol 头部并用其中转发的
+# 客户端地址替代 socket peer 地址进行认证与限速。
+# 必须在可信网络内部署（如负载均衡器->后端服务器）。
+#
+# 示例：
+#   proxy_allow_cidr: "10.0.0.0/8"
+#   proxy_allow_cidr: "10.0.0.0/8,192.168.0.0/16"
+# 设为空或注释掉即禁用。
+# proxy_allow_cidr: "10.0.0.0/8"
+
+# ---- PostgreSQL 连接池与会话超时 ----
+
+# PostgreSQL 连接池与每条连接的会话超时（毫秒）。
+# 三个超时设为 0 表示禁用对应 PostgreSQL 限制；连接数与获取超时必须为正。
+# 高并发部署按实际连接需求提高 db_max_connections。
+# db_max_connections: 10
+# db_acquire_timeout_ms: 5000
+# db_statement_timeout_ms: 15000
+# db_lock_timeout_ms: 5000
+# db_idle_in_transaction_timeout_ms: 30000
+
+# ---- 扩展数据路径 / 兼容旧配置 ----
+
+# 扩展数据持久化 JSON 文件路径
+# extensions_file: data/extensions.json
+
+# 已弃用：管理控制台已拆分到独立 pmp 客户端（经 OpenUDS 连接）；该键保留用于兼容旧配置，
+# 不再启动进程内控制台（--no-cli 已移除）。
+cli_enabled: true
+
+# ---- 每表保留策略 ----
 
 # 每表保留策略：仅对内置白名单表（db.rs 的 RETENTION_TABLES）与合法时间列生效；
 # 未知表/未知时间列会跳过并记录告警。time_col = 表的时间列（BIGINT 毫秒，必填；缺省该表跳过）；
@@ -254,61 +256,75 @@ table_retention:
 #   call_timeout_ms: 2000
 #   init_timeout_ms: 10000
 
-# ---- 自动更新 ----
+# ---- 持久化内部策略（runtime）----
 
-# 自动更新默认关闭，需显式开启。开启后启动时与每隔 check_interval_secs 检查
-# GitHub 最新 Release；检测到新版本且无在线玩家超过 min_idle_minutes 时，
-# 自动下载匹配平台的资产、校验后替换自身可执行文件，并走优雅停机以退出码 10 退出
-# （不会自行拉起新进程；需操作者或自管 supervisor 重启；systemd/容器形态会拒绝自替换）。
-# 也可通过 CLI `update auto on|off` 运行时开关。
-# auto_update:
-#   enabled: false
-#   check_interval_secs: 3600
-#   min_idle_minutes: 10
-#   github_repo: "HyperSynapseNetwork/Phira-mp-plus"
+# runtime:
+#   # 有界持久化队列容量。PostgreSQL 是唯一持久化权威：权威事件等待事务提交成功后才确认，
+#   # 非权威审计/统计事件 best-effort 写入，队列满或写入失败时丢弃并计入 dropped。
+#   persistence_queue_capacity: 2048
+#   # 持久空房恢复失败时是否中止启动（默认 false：记录错误但不阻塞启动）。
+#   persistent_rooms_required: false
+#   phira_http:
+#     timeout_ms: 5000
+#     max_retries: 3
+#     base_backoff_ms: 200
+#     max_backoff_ms: 3000
+#     circuit_breaker:
+#       enabled: true
+#       failure_threshold: 8
+#       open_duration_ms: 20000
+#   # Touch/Judge 高频批写通道（写 mp_round_player_data 与 mp_runtime_telemetry_*）。
+#   high_frequency:
+#     channel_capacity: 4096
+#     max_batch_size: 256
+#     flush_interval_ms: 500
+#     max_retries: 3
+#     overflow_capacity: 1024
+#     overflow_max_age_ms: 5000
+#     retry_max_age_ms: 30000
 
-# ---- 定制 / 管理 ----
+# ---- 会话 / 断线超时（配置组 idle；历史命名，不是低功耗开关）----
 
-# 服务器名称（显示在欢迎语等位置）
-# server_name: "My Phira Server"
+# idle:
+#   # 心跳超时（秒；最小生效值 10）。
+#   heartbeat_timeout_secs: 30
+#   # 未认证连接超时（秒；最小生效值 5）。
+#   auth_timeout_secs: 15
+#   # 断线重连宽限（秒；最小生效值 5）。
+#   dangle_grace_secs: 10
+#   # Playing 状态断线重连宽限（秒；0 = 立即踢出）。
+#   playing_reconnect_grace_secs: 15
 
-# 欢迎语（单文件配置）。缺省 = 内置国际化默认（随版本更新，按用户语言渲染）。
-# messages 为 lang → 模板列表；可用占位符如 [user_name]、[player-count]、[active_rooms]。
-# 人文化（humanize，默认 true）：该用户语言未配置 messages（回落内置）时，内置默认欢迎语自动加
-# [greeting]（按本地时段）与末尾 [random]（随机一句）；自定义 messages 不自动加句，
-# 但可显式使用 [greeting]/[random]；humanize=false 恢复旧输出（按字面保留新占位符）。
-# random_messages 可自定义 [random] 候选；缺省使用内置三语（zh-CN/en-US/zh-TW）。
-# 占位符清单见 `welcome-config`。
-# welcome:
-#   messages:
-#     zh-CN: ["欢迎 [user_name] 来到本服！当前在线 [player-count] 人。", "活跃房间：[active_rooms]"]
-#     en-US: ["Welcome [user_name]! [player-count] online.", "Active rooms: [active_rooms]"]
-#   show_time: true
-#   time_format: "%Y-%m-%d %H:%M"
-#   humanize: true
-#   random_messages:
-#     zh-CN: ["今天也要开心地打歌哦～"]
-#     en-US: ["Have a lovely chart today~"]
+# ---- 官方客户端兼容 ----
 
-# 游戏内管理员 Phira ID。管理员在创建房间弹窗输入 _<CLI命令> 时不会创建房间，
-# 而是执行服务端 CLI 命令，并把输出通过聊天消息发回该客户端。
-# 也可通过 CLI admin-id 或 WIT/host admin.* 动态维护。
-admin_phira_ids: []
-
-# 游玩时间排行榜过滤用户（不显示的 Phira ID，如测试站 Bot）。
-# 全局过滤玩家（如测试站 Bot）：不计游玩时长/排行榜/房间历史/领域事件，
-# 只计入在线数与访问人次；自动更新空闲判定也剔除。已有数据启动时自动清除。
-# filtered_player_ids: []
-
-# ---- OpenUDS 本地控制面（唯一本地 RPC；`pmp` 客户端与外部工具使用）----
-# 默认启用。Unix：路径留空按 $PMP_SOCKET → $XDG_RUNTIME_DIR/pmp/pmp.sock →
-# /run/pmp/pmp.sock 解析，socket 0600、目录 0700，只接受同 UID 对端。
-# Windows：命名管道 \\.\pipe\pmp-<user-sid>-<hash>（$PMP_SOCKET 优先，完整管道名
-# 或裸名字均可），默认管道 ACL + 客户端进程 token 校验（同用户或 Administrators）。
-# openuds:
-#   enabled: true
-#   socket_path: ""
-#   auth_token: ""
-#   max_connections: 4
-#   event_buffer_size: 1024
-#   heartbeat_interval_secs: 60
+# 官方 Phira 客户端为不可变兼容目标。PMP 必须复现官方 phira-mp 的可观察行为。
+compatibility:
+  # 是否针对未修改的官方客户端启用兼容延迟。设为 false 可做差分/压测。
+  official_phira_client: true
+  # 请求型命令响应的最低服务端延迟（毫秒），从收到命令开始计时。
+  # 默认 0：官方客户端 rcall 在 send 后本地注册回调（微秒级），远快于
+  # 网络响应往返，无回调安装竞态。
+  minimum_response_latency_ms: 0
+  # 单条普通客户端命令的总业务 deadline（毫秒），覆盖 mailbox 发送与 reply
+  # 两个阶段。必须明显小于官方客户端约 7 秒的固定等待。
+  session_command_deadline_ms: 4500
+  # 权威提交后保留的响应/发送/flush 预算（毫秒）。总命令 deadline
+  # 拆分为 commit budget（= 总预算 - 本值）与 response budget（= 本值）。
+  # authoritative 提交必须在 commit deadline 前完成，留下本值时间用于最小响应
+  # 时延与 flush——避免「服务端已提交、客户端已超时」。范围 200..=2500ms，
+  # 且必须严格小于 session_command_deadline_ms。
+  commit_response_reserve_ms: 1000
+  # 认证绝对预算（毫秒）。认证流程（Phira API + 重试 + 退避 + 最低响应时延 +
+  # 响应 flush）共用该预算，必须早于官方客户端约 7 秒 deadline。
+  auth_deadline_ms: 5000
+  # 出站认证屏障（SessionOutboundGate）缓冲上限。认证握手期间
+  # 房间广播进入该缓冲；超过上限丢弃高频事件（或按 drop-oldest 策略处理）。
+  gate_max_pending_events: 256
+  gate_max_pending_bytes: 1048576
+  # 认证屏障最大持续时间（毫秒）。超过后强制关闭认证（fail-closed）。
+  gate_max_auth_duration_ms: 8000
+  # ProtocolHack 补偿消息延迟（毫秒）。省略时回退到 minimum_response_latency_ms
+  # （默认 0ms）；设为 0 可做差分测试（与官方/无补偿时序对比）。
+  # 补偿消息（ChangeHost/ChangeState/持久房间/回放模拟）在官方响应 flush 后
+  # 按固定顺序调度，不阻塞 Room Actor。
+  # protocol_hack_delay_ms: 10

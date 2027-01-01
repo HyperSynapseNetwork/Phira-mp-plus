@@ -90,7 +90,7 @@ cargo test --locked -p phira-mp-plus-server --all-features --test embedded_postg
 
 ## 测试入口
 
-23 个集成测试 target（`phira-mp-plus-server/tests/*.rs`）的逐项说明、额外依赖（PG/内嵌 PG/WASM fixture）与单跑命令见 [`docs/development/testing.md`](docs/development/testing.md)；该页是测试入口的唯一维护点，新增/重命名 target 时同步更新它。
+24 个集成测试 target（`phira-mp-plus-server/tests/*.rs`）的逐项说明、额外依赖（PG/内嵌 PG/WASM fixture）与单跑命令见 [`docs/development/testing.md`](docs/development/testing.md)；该页是测试入口的唯一维护点，新增/重命名 target 时同步更新它。
 
 最常用：
 
@@ -102,6 +102,7 @@ cargo test --locked -p phira-mp-plus-server --all-features --test <target>
 # 文档/契约
 python3 scripts/check-docs.py
 cargo test --locked -p phira-mp-plus-server --all-features --test docs_contracts
+cargo test --locked -p phira-mp-plus-server --all-features --test config_schema_contracts
 ```
 
 ## WASM fixture

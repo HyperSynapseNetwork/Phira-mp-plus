@@ -34,7 +34,7 @@ cargo test --locked -p phira-mp-plus-server --all-features --test <target>
 cargo test --locked -p phira-mp-plus-server --all-features --test <target> <test_name> -- --nocapture
 ```
 
-`phira-mp-plus-server/tests/*.rs` 共 23 个 target：
+`phira-mp-plus-server/tests/*.rs` 共 24 个 target：
 
 | target | 内容 | 额外依赖 |
 |---|---|---|
@@ -44,6 +44,7 @@ cargo test --locked -p phira-mp-plus-server --all-features --test <target> <test
 | `chart_duration_tests` | 谱面时长状态机：切图清旧时长/忽略过期探测、失败回退、合理性闸门与进度通知去重 | — |
 | `command_surface_contracts` | 命令 audience、数量上限、帮助文本；已移除旧命令/能力的守卫 | — |
 | `config_cli_tests` | `pmpd --check-config` / `--init-config` / 首启模板的进程级契约：默认内嵌、`--external`、默认配置走内嵌、显式外部 URL/`PM_DATABASE_URL` 优先、显式禁用/非法内嵌 fail-closed、`database_mode` 报告 | — |
+| `config_schema_contracts` | 配置 schema 默认值 ↔ `PlusConfig::default()` / `PhiraHttpPolicy::default()`、顶层键往返与 `CONFIG_SUMMARY_ROWS` tier 计数、`compatibility` 范围与 `validate()` 边界（含负对照） | — |
 | `control_plane_contracts` | OpenUDS 单一控制面/headless 守卫；`pmp` 经 daemon 获取目录、无硬编码命令列表 | — |
 | `core_service_adapters` | OpenUDS 只读方法经 CoreService 分发与 parity（含 `capabilities`/`commands`） | — |
 | `docs_contracts` | README、`docs/`、`server_config.yml`、`config-schema.json` 与代码契约（含负对照） | — |
@@ -73,14 +74,14 @@ cargo test --locked -p phira-mp-plus-server --all-features --test <target> <test
 |---|---|
 | `session*.rs`、认证、命令分发 | `auth_concurrency_contracts`、`pmp_client_cli`、`session.rs` 内单元测试、`room_state_machine_tests` |
 | `room_actor/`、房间命令 | `room_state_machine_tests`（`test_harness`）、`admin_command_contracts`、`command_surface_contracts` |
-| `server/config.rs`、`server/reload.rs` | `reload_contracts`、`config.rs` 单测、`docs_contracts` |
+| `server/config.rs`、`server/reload.rs` | `reload_contracts`、`config.rs` 单测、`docs_contracts`、`config_schema_contracts` |
 | `persistence/`、`db.rs`、`migrations/` | `persistence_contracts`（`db-tests`）、`embedded_postgres_tests`、`backup_admin_tests` |
 | `plugin*.rs`、`wasm_host.rs`、`wit_host/`、`wit/` | `wasm_api_tests`、`wasm_lifecycle_tests`、`wit_abi_contracts`、`plugin_updater`、`plugin_timeout_tests` |
 | `openuds/`、`core_service/`、`capabilities/` | `control_plane_contracts`、`core_service_adapters`、`pmp_client_cli`、`openuds` 内单元测试 |
 | `cli/commands/`、`cli.rs` | `command_surface_contracts`、`admin_command_contracts`、`pmp_client_cli` |
 | `server/snapshot.rs`、`server/query.rs` | `core_service_adapters`、`phira_http_contracts`、`server/query.rs` 内 parity 单测 |
 | `benchmark/`、README 性能块 | `build.yml` 的 headless benchmark smoke、`scripts/update-readme-benchmark.py --self-test` |
-| `docs/`、README、`server_config.yml`、`config-schema.json` | `docs_contracts` + `scripts/check-docs.py` |
+| `docs/`、README、`server_config.yml`、`config-schema.json` | `docs_contracts` + `config_schema_contracts` + `scripts/check-docs.py` |
 | `install.sh`/`install.ps1` | `install.sh --self-test`、`install.ps1 -SelfTest`、`deploy-config` job |
 
 该表是导航而非穷举；新增/重命名 target 时同步本表。
