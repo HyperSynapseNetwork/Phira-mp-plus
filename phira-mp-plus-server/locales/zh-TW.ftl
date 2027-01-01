@@ -168,3 +168,17 @@ tui-confirm-choice-later = 稍後
 tui-confirm-hint = ↑/↓ 選擇  Enter 確認  Esc 取消  y/n 快捷
 tui-confirm-cancelled = 已取消：未執行 `{ $command }`
 tui-palette-danger = [危險]
+
+# ── 宿主待確認（confirmation.list / respond） ──
+
+confirm-choice-approve = 批准
+confirm-choice-reject = 拒絕
+confirm-choice-confirm = 確認
+tui-confirm-host-title = 待確認
+tui-confirm-pending-badge = [! 待確認 { $count }]
+tui-confirm-result = 已處理：{ $choice }
+tui-confirm-error = 處理確認失敗：{ $error }
+tui-confirm-deferred = 已稍後處理，待確認仍保留
+pmp-confirm-pending-notice = 有 { $count } 條待確認：
+pmp-confirm-pending-item = - { $id }（{ $kind }）：{ $title }
+pmp-confirm-pending-hint = 用 `pmp confirm list` 查看，`pmp confirm approve <id>` / `pmp confirm reject <id>` 處理

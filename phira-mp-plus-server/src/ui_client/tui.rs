@@ -8,10 +8,13 @@
 //! The default attach mode is a read-only viewer; `--write` unlocks the
 //! command prompt and the command palette.
 
-use crate::l10n::{try_translate, try_translate_with_args, Language};
 use crate::terminal::{strip_ansi, ConsoleMode, TerminalProfile, TuiCapabilities};
 use crate::ui_client::client::{ClientError, OpenUdsClient};
-use crate::ui_client::modal::{Modal, ModalChoice, ModalInput};
+use crate::ui_client::modal::{ChoiceStyle, Modal, ModalChoice, ModalInput};
+use crate::ui_client::{
+    client_language, translate_client as translate,
+    translate_client_with_args as translate_with_args,
+};
 use crossterm::cursor::{Hide, Show};
 use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use crossterm::execute;
@@ -136,12 +139,52 @@ struct TuiCommand {
     dangerous: bool,
 }
 
+/// One pending host confirmation from the `confirmation.list` RPC.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct PendingConfirmation {
+    id: String,
+    kind: String,
+    origin: String,
+    title: String,
+    body_lines: Vec<String>,
+    choices: Vec<ModalChoice>,
+    expires_at_ms: u64,
+    danger: bool,
+}
+
+/// What the TUI is doing with one host confirmation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ConfirmationPhase {
+    Pending,
+    Deferred,
+}
+
+/// What the currently open modal is acting on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ModalPurpose {
+    /// Dangerous-command confirmation (client-side, no daemon state).
+    CommandConfirm,
+    /// Host confirmation from `confirmation.list`.
+    HostConfirmation,
+}
+
+fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| duration.as_millis() as u64)
+        .unwrap_or(0)
+}
+
 /// One key press outcome for the TUI loop.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TuiAction {
     None,
     Detach,
     Submit(String),
+    Respond {
+        id: String,
+        choice: String,
+    },
 }
 
 /// Pure TUI state: snapshot, log ring, input, palette, modal and key handling.
@@ -162,6 +205,13 @@ pub struct TuiState {
     palette_index: usize,
     modal: Option<Modal>,
     pending_command: Option<String>,
+    /// What the current modal is acting on.
+    modal_purpose: Option<ModalPurpose>,
+    confirmations: Vec<PendingConfirmation>,
+    confirmation_phase: Vec<ConfirmationPhase>,
+    confirmations_unsupported: bool,
+    last_confirmation_refresh_ms: u64,
+    now_ms: u64,
     ctrl_b: bool,
     connected: bool,
     status: String,
@@ -186,6 +236,12 @@ impl TuiState {
             palette_index: 0,
             modal: None,
             pending_command: None,
+            modal_purpose: None,
+            confirmations: Vec::new(),
+            confirmation_phase: Vec::new(),
+            confirmations_unsupported: false,
+            last_confirmation_refresh_ms: 0,
+            now_ms: now_ms(),
             ctrl_b: false,
             connected: false,
             status: String::new(),
@@ -377,9 +433,11 @@ impl TuiState {
                 if choice == "confirm" && self.write {
                     let Some(command) = self.pending_command.take() else {
                         self.modal = None;
+                        self.modal_purpose = None;
                         return TuiAction::None;
                     };
                     self.modal = None;
+                    self.modal_purpose = None;
                     self.input.clear();
                     self.status.clear();
                     TuiAction::Submit(command)
@@ -391,8 +449,230 @@ impl TuiState {
         }
     }
 
+    /// Routes modal key handling to whichever modal is open.
+    fn handle_open_modal_key(&mut self, key: KeyEvent) -> TuiAction {
+        match self.modal_purpose {
+            Some(ModalPurpose::HostConfirmation) => self.handle_host_confirmation_key(key),
+            _ => self.handle_modal_key(key),
+        }
+    }
+
+    /// Handle a key while a host confirmation modal is open.
+    fn handle_host_confirmation_key(&mut self, key: KeyEvent) -> TuiAction {
+        let outcome = match self.modal.as_mut() {
+            Some(modal) => modal.handle_key(key),
+            None => return TuiAction::None,
+        };
+        match outcome {
+            ModalInput::Ignored | ModalInput::Updated => TuiAction::None,
+            ModalInput::Dismissed => {
+                // No later/cancel choice: close the modal and keep the entry
+                // hidden in this attach session without answering.
+                if let Some(index) = self.modal_confirmation_index() {
+                    self.confirmation_phase[index] = ConfirmationPhase::Deferred;
+                }
+                self.modal = None;
+                self.modal_purpose = None;
+                TuiAction::None
+            }
+            ModalInput::Chosen(choice) => {
+                let Some(index) = self.modal_confirmation_index() else {
+                    self.modal = None;
+                    self.modal_purpose = None;
+                    return TuiAction::None;
+                };
+                let id = self.confirmations[index].id.clone();
+                self.modal = None;
+                self.modal_purpose = None;
+                // approve/reject/confirm/cancel/later all go back to the
+                // broker; the run loop sends `confirmation.respond`, shows
+                // the result and refreshes the queue.
+                TuiAction::Respond { id, choice }
+            }
+        }
+    }
+
+    /// Index in `self.confirmations` of the confirmation shown in the modal.
+    fn modal_confirmation_index(&self) -> Option<usize> {
+        self.modal
+            .as_ref()
+            .and_then(|modal| modal.id())
+            .and_then(|id| self.confirmations.iter().position(|item| item.id == id))
+    }
+
+    /// Apply a `confirmation.list` response. Returns `true` when the modal
+    /// opened or closed so the caller redraws.
+    fn apply_confirmations(&mut self, value: &Value) -> bool {
+        self.confirmations_unsupported = false;
+        self.last_confirmation_refresh_ms = self.now_ms;
+        let existed =
+            self.modal_purpose == Some(ModalPurpose::HostConfirmation) && self.modal.is_some();
+        let parsed = confirmations_from_json(value).unwrap_or_default();
+        let old_ids: Vec<String> = self
+            .confirmations
+            .iter()
+            .map(|item| item.id.clone())
+            .collect();
+        let new_ids: Vec<String> = parsed.iter().map(|item| item.id.clone()).collect();
+        // Keep the phase of confirmations that were already known.
+        let old_phases = std::mem::take(&mut self.confirmation_phase);
+        self.confirmation_phase = new_ids
+            .iter()
+            .map(|id| {
+                old_ids
+                    .iter()
+                    .position(|old| old == id)
+                    .and_then(|index| old_phases.get(index).copied())
+                    .unwrap_or(ConfirmationPhase::Pending)
+            })
+            .collect();
+        let old_phase_snapshot = self.confirmation_phase.clone();
+        self.confirmations = parsed;
+
+        let now = self.now_ms;
+        for (index, confirmation) in self.confirmations.iter().enumerate() {
+            // A deferred confirmation becomes visible again once its original
+            // deadline passes; it stays in the list while the daemon keeps
+            // sending it.
+            if self.confirmation_phase[index] == ConfirmationPhase::Deferred
+                && confirmation.expires_at_ms > 0
+                && confirmation.expires_at_ms <= now
+            {
+                self.confirmation_phase[index] = ConfirmationPhase::Pending;
+            }
+        }
+
+        let changed = old_ids != new_ids || old_phase_snapshot != self.confirmation_phase;
+        if existed {
+            let still_present = self
+                .modal
+                .as_ref()
+                .and_then(|modal| modal.id())
+                .is_some_and(|id| new_ids.iter().any(|new_id| new_id == id));
+            if still_present {
+                return changed;
+            }
+            self.modal = None;
+            self.modal_purpose = None;
+        }
+        self.open_next_confirmation() || changed
+    }
+
+    /// Mark confirmations as unsupported (older daemon without the RPC).
+    fn mark_confirmations_unsupported(&mut self) {
+        self.confirmations_unsupported = true;
+        self.last_confirmation_refresh_ms = self.now_ms;
+    }
+
+    fn open_host_confirmation(&mut self, index: usize) {
+        let Some(confirmation) = self.confirmations.get(index).cloned() else {
+            return;
+        };
+        let title = if confirmation.title.is_empty() {
+            translate(&self.language, "tui-confirm-host-title")
+        } else {
+            confirmation.title.clone()
+        };
+        let body: Vec<String> = confirmation.body_lines.clone();
+        let choices = confirmation.choices.clone();
+        if choices.is_empty() {
+            return;
+        }
+        self.modal = Some(Modal::new(title, body, choices).with_id(confirmation.id.clone()));
+        self.modal_purpose = Some(ModalPurpose::HostConfirmation);
+        self.pending_command = None;
+        self.status.clear();
+    }
+
+    /// Number of pending confirmations shown in the header badge.
+    fn pending_confirmation_count(&self) -> usize {
+        self.confirmations.len()
+    }
+
+    /// Remove a confirmation whose response was accepted.
+    fn finish_confirmation(&mut self, id: &str, choice: &str) {
+        if let Some(index) = self.confirmations.iter().position(|item| item.id == id) {
+            self.confirmations.remove(index);
+            if index < self.confirmation_phase.len() {
+                self.confirmation_phase.remove(index);
+            }
+        }
+        self.status = translate_with_args(
+            &self.language,
+            "tui-confirm-result",
+            &[("choice", choice)],
+        );
+    }
+
+    /// Apply a `confirmation.respond` result. Returns `true` when another
+    /// pending confirmation should be shown (the caller redraws).
+    fn apply_confirmation_result(
+        &mut self,
+        id: &str,
+        choice: &str,
+        result: Result<Value, ClientError>,
+    ) -> bool {
+        match result {
+            Ok(value) => {
+                let resolved = value
+                    .get("resolved")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(true);
+                if resolved {
+                    self.finish_confirmation(id, choice);
+                } else {
+                    if let Some(index) = self.confirmations.iter().position(|item| item.id == id) {
+                        if index < self.confirmation_phase.len() {
+                            self.confirmation_phase[index] = ConfirmationPhase::Deferred;
+                        }
+                    }
+                    self.status = translate(&self.language, "tui-confirm-deferred");
+                }
+            }
+            Err(error) => self.fail_confirmation(&error),
+        }
+        self.open_next_confirmation()
+    }
+
+    /// Open the first queued pending confirmation, if no modal is open.
+    fn open_next_confirmation(&mut self) -> bool {
+        if self.modal.is_some() {
+            return false;
+        }
+        let next = self
+            .confirmation_phase
+            .iter()
+            .position(|phase| *phase == ConfirmationPhase::Pending);
+        if let Some(index) = next {
+            self.open_host_confirmation(index);
+            return true;
+        }
+        false
+    }
+
+    /// Record a failed `confirmation.respond` without losing the entry.
+    fn fail_confirmation(&mut self, error: &ClientError) {
+        let message = error.to_string();
+        let text = translate_with_args(
+            &self.language,
+            "tui-confirm-error",
+            &[("error", message.as_str())],
+        );
+        self.push_line(&text, Some(LineLevel::Error));
+        self.status = text;
+    }
+
+    /// Whether the periodic confirmation poll is due (about 1s).
+    fn confirmation_poll_due(&self) -> bool {
+        self.connected
+            && !self.confirmations_unsupported
+            && self.modal_purpose != Some(ModalPurpose::HostConfirmation)
+            && self.last_confirmation_refresh_ms == 0
+    }
+
     fn cancel_pending_command(&mut self) {
         self.modal = None;
+        self.modal_purpose = None;
         let Some(command) = self.pending_command.take() else {
             return;
         };
@@ -440,6 +720,7 @@ impl TuiState {
             .shortcut('y'),
         ];
         self.modal = Some(Modal::new(title, [command_line, impact], choices));
+        self.modal_purpose = Some(ModalPurpose::CommandConfirm);
         self.pending_command = Some(command.to_string());
         self.status.clear();
     }
@@ -475,7 +756,7 @@ impl TuiState {
             return TuiAction::None;
         }
         if self.modal.is_some() {
-            return self.handle_modal_key(key);
+            return self.handle_open_modal_key(key);
         }
         if ctrl && code == KeyCode::Char('p') {
             if self.write {
@@ -599,6 +880,15 @@ impl TuiState {
         } else {
             "[read-only]".to_string()
         });
+        let pending = self.pending_confirmation_count();
+        if pending > 0 {
+            let count = pending.to_string();
+            parts.push(translate_with_args(
+                &self.language,
+                "tui-confirm-pending-badge",
+                &[("count", count.as_str())],
+            ));
+        }
         if !self.connected {
             parts.push("[disconnected]".to_string());
         }
@@ -854,6 +1144,77 @@ fn compact_json(value: &Value) -> String {
     serde_json::to_string(value).unwrap_or_else(|_| value.to_string())
 }
 
+/// Parse a `confirmation.list` response into pending confirmations.
+fn confirmations_from_json(value: &Value) -> Option<Vec<PendingConfirmation>> {
+    let items = value.get("confirmations")?.as_array()?;
+    let mut out = Vec::with_capacity(items.len());
+    for item in items {
+        let id = item.get("id")?.as_str()?.trim().to_string();
+        if id.is_empty() {
+            return None;
+        }
+        let title = item
+            .get("title")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        let body_lines = item
+            .get("body_lines")
+            .and_then(Value::as_array)
+            .map(|lines| {
+                lines
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .map(str::to_string)
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default();
+        let mut choices = Vec::new();
+        if let Some(raw_choices) = item.get("choices").and_then(Value::as_array) {
+            for choice in raw_choices {
+                let Some(choice_id) = choice.get("id").and_then(Value::as_str) else {
+                    continue;
+                };
+                let label = choice
+                    .get("label")
+                    .and_then(Value::as_str)
+                    .unwrap_or(choice_id);
+                let style = match choice.get("style").and_then(Value::as_str) {
+                    Some("danger") => ChoiceStyle::Danger,
+                    Some("primary") => ChoiceStyle::Primary,
+                    _ => ChoiceStyle::Default,
+                };
+                let mut modal_choice = ModalChoice::new(choice_id, label, style);
+                match choice_id {
+                    "approve" | "confirm" => modal_choice = modal_choice.shortcut('y'),
+                    "reject" => modal_choice = modal_choice.shortcut('n'),
+                    _ => {}
+                }
+                choices.push(modal_choice);
+            }
+        }
+        out.push(PendingConfirmation {
+            id,
+            kind: item
+                .get("kind")
+                .and_then(Value::as_str)
+                .unwrap_or("host_action")
+                .to_string(),
+            origin: item
+                .get("origin")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string(),
+            title,
+            body_lines,
+            choices,
+            expires_at_ms: item.get("expires_at_ms").and_then(Value::as_u64).unwrap_or(0),
+            danger: item.get("danger").and_then(Value::as_bool).unwrap_or(false),
+        });
+    }
+    Some(out)
+}
+
 fn normalize_command_text(command: &str) -> String {
     command.split_whitespace().collect::<Vec<_>>().join(" ")
 }
@@ -884,42 +1245,6 @@ fn danger_impact_key(command: &str) -> &'static str {
         "plugin rollback" => "tui-confirm-impact-plugin-rollback",
         _ => "tui-confirm-impact-generic",
     }
-}
-
-fn translate(language: &Language, key: &str) -> String {
-    try_translate(&language.0, key)
-}
-
-fn translate_with_args(language: &Language, key: &str, args: &[(&str, &str)]) -> String {
-    let mut fluent_args = fluent::FluentArgs::new();
-    for (name, value) in args {
-        fluent_args.set((*name).to_string(), (*value).to_string());
-    }
-    try_translate_with_args(&language.0, key, &fluent_args)
-}
-
-/// Pick the TUI language from the standard locale environment variables.
-fn client_language() -> Language {
-    for key in ["LC_ALL", "LC_MESSAGES", "LANG"] {
-        if let Ok(value) = std::env::var(key) {
-            if let Some(language) = parse_client_language(&value) {
-                return language;
-            }
-        }
-    }
-    Language::default()
-}
-
-/// Parse a POSIX locale value such as `zh_CN.UTF-8` into a [`Language`].
-/// `C`/`POSIX`/empty values yield `None` so the next variable or the
-/// English default applies.
-fn parse_client_language(value: &str) -> Option<Language> {
-    let trimmed = value.trim();
-    if trimmed.is_empty() || matches!(trimmed, "C" | "POSIX") {
-        return None;
-    }
-    let base = trimmed.split(['.', '@']).next().unwrap_or(trimmed);
-    base.replace('_', "-").parse::<Language>().ok()
 }
 
 fn complete_command(input: &str, commands: &[TuiCommand]) -> Option<String> {
@@ -1075,6 +1400,22 @@ fn command_catalog(value: &Value) -> Option<Vec<TuiCommand>> {
     Some(commands)
 }
 
+/// Fetch pending host confirmations. Older daemons that do not know the
+/// `confirmation.list` RPC are treated as having no pending confirmations.
+async fn refresh_confirmations(client: &mut OpenUdsClient, state: &mut TuiState) -> bool {
+    if state.confirmations_unsupported {
+        return false;
+    }
+    match client.confirmation_list().await {
+        Ok(value) => state.apply_confirmations(&value),
+        Err(error) => {
+            state.mark_confirmations_unsupported();
+            let _ = error;
+            false
+        }
+    }
+}
+
 async fn refresh_snapshot(client: &mut OpenUdsClient, state: &mut TuiState) {
     if let Ok(status) = client.server_status().await {
         state.apply_status(&status);
@@ -1091,10 +1432,30 @@ async fn run_loop(
     client: &mut OpenUdsClient,
     state: &mut TuiState,
     guard: &mut TerminalGuard,
+    mut poll_confirmations: bool,
 ) -> anyhow::Result<()> {
     let mut dirty = true;
     let mut disconnected = false;
+    let mut last_poll = std::time::Instant::now();
+    let mut poll_due = true;
     loop {
+        if poll_confirmations
+            && poll_due
+            && !disconnected
+            && state.confirmation_poll_due()
+            && last_poll.elapsed() >= Duration::from_millis(1000)
+        {
+            state.now_ms = now_ms();
+            if refresh_confirmations(client, state).await {
+                dirty = true;
+            }
+            poll_confirmations = !state.confirmations_unsupported;
+            last_poll = std::time::Instant::now();
+            poll_due = false;
+        }
+        if last_poll.elapsed() >= Duration::from_millis(1000) {
+            poll_due = true;
+        }
         if !disconnected {
             loop {
                 match client.try_next_event() {
@@ -1126,9 +1487,30 @@ async fn run_loop(
             match event::read()? {
                 Event::Key(key) if key.kind != KeyEventKind::Release => {
                     dirty = true;
+                    if key.code == KeyCode::Char('c') || key.code == KeyCode::Char('d') {
+                        state.now_ms = now_ms();
+                    }
                     match state.handle_key(key) {
                         TuiAction::None => {}
                         TuiAction::Detach => return Ok(()),
+                        TuiAction::Respond { id, choice } => {
+                            let result = client.confirmation_respond(&id, &choice).await;
+                            let closed =
+                                matches!(result.as_ref().err(), Some(ClientError::Closed));
+                            dirty = true;
+                            if closed {
+                                state.fail_confirmation(&ClientError::Closed);
+                                state.mark_disconnected(&ClientError::Closed);
+                                disconnected = true;
+                            } else {
+                                if state.apply_confirmation_result(&id, &choice, result) {
+                                    dirty = true;
+                                }
+                                if refresh_confirmations(client, state).await {
+                                    dirty = true;
+                                }
+                            }
+                        }
                         TuiAction::Submit(command) => {
                             state.submit_started(&command);
                             guard.draw(state)?;
@@ -1141,11 +1523,17 @@ async fn run_loop(
                                 disconnected = true;
                             } else if !disconnected {
                                 refresh_snapshot(client, state).await;
+                                if refresh_confirmations(client, state).await {
+                                    dirty = true;
+                                }
                             }
                         }
                     }
                 }
-                Event::Resize(_, _) => dirty = true,
+                Event::Resize(_, _) => {
+                    dirty = true;
+                    poll_due = true;
+                }
                 _ => {}
             }
             if !event::poll(Duration::ZERO)? {
@@ -1180,8 +1568,13 @@ pub async fn run(mut client: OpenUdsClient, options: TuiOptions) -> anyhow::Resu
         .subscribe_events(crate::ui_client::ATTACH_EVENTS)
         .await?;
     state.set_attached();
+    state.now_ms = now_ms();
+    // Initial fetch before entering the alternate screen; an older daemon
+    // without `confirmation.list` is simply ignored.
+    refresh_confirmations(&mut client, &mut state).await;
+    let need_poll = !state.confirmations_unsupported;
     let mut guard = TerminalGuard::enter(capabilities.alternate_screen)?;
-    let result = run_loop(&mut client, &mut state, &mut guard).await;
+    let result = run_loop(&mut client, &mut state, &mut guard, need_poll).await;
     drop(guard);
     result
 }
@@ -1189,6 +1582,8 @@ pub async fn run(mut client: OpenUdsClient, options: TuiOptions) -> anyhow::Resu
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::l10n::Language;
+    use crate::ui_client::parse_client_language;
     use serde_json::json;
 
     fn key(code: KeyCode, modifiers: KeyModifiers) -> KeyEvent {
@@ -2106,6 +2501,372 @@ mod tests {
         compat.handle_key(key(KeyCode::Enter, KeyModifiers::NONE));
         for (width, height) in [(10, 3), (20, 6), (24, 8), (80, 24)] {
             let _ = render_state(&compat, width, height);
+        }
+    }
+
+    #[test]
+    fn host_confirmation_list_is_parsed_and_bad_shapes_ignored() {
+        assert!(confirmations_from_json(&json!({})).is_none());
+        assert!(confirmations_from_json(&json!({"confirmations": [{"title": "x"}]})).is_none());
+        let parsed = confirmations_from_json(&json!({
+            "confirmations": [{
+                "id": "cfm-1",
+                "kind": "plugin_update",
+                "origin": "host:plugin_manager",
+                "title": "Update plugin",
+                "body_lines": ["old -> new"],
+                "choices": [
+                    {"id": "approve", "label": "Approve", "style": "primary"},
+                    {"id": "reject", "label": "Reject", "style": "danger"},
+                    {"id": "later", "label": "Later", "style": "default"}
+                ],
+                "expires_at_ms": 60,
+                "danger": true
+            }],
+            "count": 1
+        }))
+        .expect("parse confirmations");
+        assert_eq!(parsed.len(), 1);
+        assert_eq!(parsed[0].id, "cfm-1");
+        assert_eq!(parsed[0].kind, "plugin_update");
+        assert_eq!(parsed[0].choices[0].shortcut, Some('y'));
+        assert_eq!(parsed[0].choices[1].shortcut, Some('n'));
+        assert_eq!(parsed[0].choices[1].style, ChoiceStyle::Danger);
+        assert_eq!(parsed[0].choices[2].shortcut, None);
+        assert!(parsed[0].danger);
+        // The modal maps approve/reject shortcuts and keeps labels.
+        let modal = Modal::new(
+            "Update plugin",
+            parsed[0].body_lines.clone(),
+            parsed[0].choices.clone(),
+        );
+        assert_eq!(modal.choices().len(), 3);
+        let _ = render_state(&TuiState::new(false, false, false), 20, 6);
+    }
+
+    fn host_confirmation(id: &str, title: &str, expires_at_ms: u64) -> Value {
+        json!({
+            "id": id,
+            "kind": "host_action",
+            "origin": "host:action",
+            "title": title,
+            "body_lines": ["Impact line"],
+            "choices": [
+                {"id": "confirm", "label": "Confirm", "style": "primary"},
+                {"id": "cancel", "label": "Cancel", "style": "default"},
+                {"id": "later", "label": "Later", "style": "default"}
+            ],
+            "created_at_ms": 1,
+            "expires_at_ms": expires_at_ms,
+            "danger": false
+        })
+    }
+
+    #[test]
+    fn host_confirmations_open_modal_and_confirmed_choice_submits_response() {
+        let mut state = TuiState::new(false, false, false);
+        state.set_attached();
+        let changed = state.apply_confirmations(&json!({
+            "confirmations": [host_confirmation("cfm-1", "Host action", 0)],
+            "count": 1
+        }));
+        assert!(changed);
+        assert_eq!(state.pending_confirmation_count(), 1);
+        assert!(state.header_text().contains("[! pending 1]"), "{}", state.header_text());
+        let modal = state.modal.as_ref().expect("host modal");
+        assert_eq!(modal.id(), Some("cfm-1"));
+        assert_eq!(modal.title(), "Host action");
+        assert_eq!(modal.body(), &["Impact line".to_string()]);
+        // Read-only viewers still see and may answer host confirmations
+        // (this does not run server commands); Enter selects the first
+        // choice. The broker owns the actual resolution.
+        assert_eq!(
+            state.handle_key(key(KeyCode::Enter, KeyModifiers::NONE)),
+            TuiAction::Respond {
+                id: "cfm-1".to_string(),
+                choice: "confirm".to_string()
+            }
+        );
+        assert!(state.modal.is_none());
+        // Applying an accepted response removes the entry and its badge.
+        let changed = state.apply_confirmation_result(
+            "cfm-1",
+            "confirm",
+            Ok(json!({"id": "cfm-1", "choice": "confirm", "resolved": true, "status": "approved"})),
+        );
+        assert!(!changed);
+        assert_eq!(state.pending_confirmation_count(), 0);
+        assert!(!state.header_text().contains("[! pending"));
+    }
+
+    #[test]
+    fn host_confirmation_escape_defers_until_expiry_and_never_answers() {
+        let mut state = TuiState::new(false, false, false);
+        state.set_attached();
+        state.now_ms = 100;
+        state.apply_confirmations(&json!({
+            "confirmations": [host_confirmation("cfm-2", "Host action", 200)],
+            "count": 1
+        }));
+        assert!(state.modal.is_some());
+        // Esc picks `later` (the modal never maps Esc to a resolving choice):
+        // the broker response returns resolved=false and keeps it pending.
+        assert_eq!(
+            state.handle_key(key(KeyCode::Esc, KeyModifiers::NONE)),
+            TuiAction::Respond {
+                id: "cfm-2".to_string(),
+                choice: "later".to_string()
+            }
+        );
+        assert!(state.modal.is_none());
+        state.apply_confirmation_result(
+            "cfm-2",
+            "later",
+            Ok(json!({
+                "id": "cfm-2",
+                "choice": "later",
+                "resolved": false,
+                "status": "deferred",
+                "remaining_pending": 1
+            })),
+        );
+        assert!(state.status.contains("Deferred"), "{}", state.status);
+        assert_eq!(state.pending_confirmation_count(), 1);
+        // While deferred, a refresh before expiry does not reopen it.
+        let changed = state.apply_confirmations(&json!({
+            "confirmations": [host_confirmation("cfm-2", "Host action", 200)],
+            "count": 1
+        }));
+        assert!(!changed);
+        assert!(state.modal.is_none());
+        // Once the original deadline passes, the deferred entry is shown
+        // again on the next refresh.
+        state.now_ms = 200;
+        let changed = state.apply_confirmations(&json!({
+            "confirmations": [host_confirmation("cfm-2", "Host action", 200)],
+            "count": 1
+        }));
+        assert!(changed);
+        assert!(state.modal.is_some());
+    }
+
+    #[test]
+    fn multiple_pending_confirmations_are_queued() {
+        let mut state = TuiState::new(false, false, false);
+        state.set_attached();
+        state.apply_confirmations(&json!({
+            "confirmations": [
+                host_confirmation("cfm-a", "First", 0),
+                host_confirmation("cfm-b", "Second", 0)
+            ],
+            "count": 2
+        }));
+        assert_eq!(state.pending_confirmation_count(), 2);
+        assert!(state.header_text().contains("[! pending 2]"));
+        let modal = state.modal.as_ref().expect("first modal");
+        assert_eq!(modal.id(), Some("cfm-a"));
+        assert_eq!(
+            state.handle_key(key(KeyCode::Enter, KeyModifiers::NONE)),
+            TuiAction::Respond {
+                id: "cfm-a".to_string(),
+                choice: "confirm".to_string()
+            }
+        );
+        // Before the broker refresh, answering opens the next one when the
+        // current modal is closed.
+        state.apply_confirmation_result(
+            "cfm-a",
+            "confirm",
+            Ok(json!({
+                "id": "cfm-a",
+                "resolved": true,
+                "status": "approved",
+                "remaining_pending": 1
+            })),
+        );
+        // cfm-b is still Pending; the next refresh opens it.
+        let changed = state.apply_confirmations(&json!({
+            "confirmations": [host_confirmation("cfm-b", "Second", 0)],
+            "count": 1
+        }));
+        assert!(changed);
+        assert_eq!(state.modal.as_ref().and_then(Modal::id), Some("cfm-b"));
+        // y confirms the second.
+        assert_eq!(
+            state.handle_key(key(KeyCode::Char('y'), KeyModifiers::NONE)),
+            TuiAction::Respond {
+                id: "cfm-b".to_string(),
+                choice: "confirm".to_string()
+            }
+        );
+    }
+
+    #[test]
+    fn host_confirmation_later_keeps_entry_and_hides_until_expiry() {
+        let mut state = TuiState::new(false, false, false);
+        state.set_attached();
+        state.now_ms = 10;
+        state.apply_confirmations(&json!({
+            "confirmations": [host_confirmation("cfm-3", "Host action", 100)],
+            "count": 1
+        }));
+        // Down twice to `later`, Enter: goes back to broker for a later answer.
+        assert_eq!(state.handle_key(key(KeyCode::Down, KeyModifiers::NONE)), TuiAction::None);
+        assert_eq!(state.handle_key(key(KeyCode::Down, KeyModifiers::NONE)), TuiAction::None);
+        assert_eq!(
+            state.handle_key(key(KeyCode::Enter, KeyModifiers::NONE)),
+            TuiAction::Respond {
+                id: "cfm-3".to_string(),
+                choice: "later".to_string()
+            }
+        );
+        // Apply deferred response (resolved=false): entry stays listed, status
+        // shows the localized deferred notice, hidden until expiry.
+        state.apply_confirmation_result(
+            "cfm-3",
+            "later",
+            Ok(json!({
+                "id": "cfm-3",
+                "choice": "later",
+                "resolved": false,
+                "status": "deferred",
+                "remaining_pending": 1
+            })),
+        );
+        assert_eq!(state.pending_confirmation_count(), 1);
+        assert!(state.modal.is_none());
+        assert!(state.status.contains("Deferred"), "{}", state.status);
+        state.now_ms = 100;
+        let changed = state.apply_confirmations(&json!({
+            "confirmations": [host_confirmation("cfm-3", "Host action", 100)],
+            "count": 1
+        }));
+        assert!(changed);
+        assert!(state.modal.is_some());
+    }
+
+    #[test]
+    fn host_confirmation_modal_coexists_with_dangerous_command_confirmation() {
+        let mut state = TuiState::new(true, false, false);
+        state.set_commands(full_catalog());
+        state.set_attached();
+        state.input = "exit".to_string();
+        assert_eq!(state.handle_key(key(KeyCode::Enter, KeyModifiers::NONE)), TuiAction::None);
+        assert_eq!(state.modal_purpose, Some(ModalPurpose::CommandConfirm));
+        // While a dangerous-command confirm is open, a host confirmation
+        // arrives: it is queued but does not steal the modal.
+        let changed = state.apply_confirmations(&json!({
+            "confirmations": [host_confirmation("cfm-4", "Host action", 0)],
+            "count": 1
+        }));
+        assert!(changed);
+        assert_eq!(state.modal_purpose, Some(ModalPurpose::CommandConfirm));
+        assert_eq!(state.modal.as_ref().and_then(Modal::id), None);
+        assert!(state.header_text().contains("[! pending 1]"));
+        // Cancel the command confirm: focus returns and the host modal opens.
+        assert_eq!(state.handle_key(key(KeyCode::Esc, KeyModifiers::NONE)), TuiAction::None);
+        assert!(state.modal.is_none());
+        let changed = state.apply_confirmations(&json!({
+            "confirmations": [host_confirmation("cfm-4", "Host action", 0)],
+            "count": 1
+        }));
+        assert!(changed);
+        assert_eq!(state.modal_purpose, Some(ModalPurpose::HostConfirmation));
+        // The earlier pending command confirm is no longer active.
+        assert_eq!(state.pending_command, None);
+    }
+
+    #[test]
+    fn host_confirmation_failure_is_shown_and_entry_kept() {
+        let mut state = TuiState::new(false, false, true);
+        state.set_attached();
+        state.apply_confirmations(&json!({
+            "confirmations": [host_confirmation("cfm-5", "Host action", 0)],
+            "count": 1
+        }));
+        assert_eq!(
+            state.handle_key(key(KeyCode::Enter, KeyModifiers::NONE)),
+            TuiAction::Respond {
+                id: "cfm-5".to_string(),
+                choice: "confirm".to_string()
+            }
+        );
+        let changed = state.apply_confirmation_result(
+            "cfm-5",
+            "confirm",
+            Err(ClientError::Remote {
+                code: "CONFIRM_NOT_FOUND".to_string(),
+                message: "confirmation not found".to_string(),
+            }),
+        );
+        assert!(!changed);
+        assert_eq!(state.pending_confirmation_count(), 1);
+        let texts: Vec<String> = state
+            .log_rows(10, 120)
+            .into_iter()
+            .map(|(text, _)| text)
+            .collect();
+        assert!(texts.iter().any(|line| line.contains("ERROR")), "{texts:?}");
+        assert!(state.status.contains("confirm"), "{}", state.status);
+    }
+
+    #[test]
+    fn older_daemon_without_confirmation_rpc_is_ignored() {
+        let mut state = TuiState::new(true, false, false);
+        state.set_attached();
+        state.mark_confirmations_unsupported();
+        assert!(!state.confirmation_poll_due());
+        assert_eq!(state.pending_confirmation_count(), 0);
+        assert!(!state.header_text().contains("[! pending"));
+    }
+
+    #[test]
+    fn host_confirmation_modal_renders_overlay_and_compat_inline() {
+        let mut state = TuiState::new(false, true, false);
+        state.set_attached();
+        state.apply_confirmations(&json!({
+            "confirmations": [host_confirmation("cfm-6", "Host action", 0)],
+            "count": 1
+        }));
+        let frame = render_state(&state, 100, 30);
+        assert!(frame.contains("Host action"), "frame:\n{frame}");
+        assert!(frame.contains("Impact line"), "frame:\n{frame}");
+        assert!(frame.contains("> Confirm"), "frame:\n{frame}");
+        assert!(frame.contains("Cancel"), "frame:\n{frame}");
+        assert!(frame.contains("[! pending 1]"), "frame:\n{frame}");
+
+        let mut compat = TuiState::new(false, false, true);
+        compat.set_attached();
+        compat.apply_confirmations(&json!({
+            "confirmations": [host_confirmation("cfm-7", "Host action", 0)],
+            "count": 1
+        }));
+        let frame = render_state(&compat, 100, 30);
+        assert!(frame.contains("== Host action =="), "frame:\n{frame}");
+        assert!(frame.contains("> Confirm"), "frame:\n{frame}");
+    }
+
+    #[test]
+    fn host_confirmation_locale_keys_exist_in_all_three_languages() {
+        for tag in ["en-US", "zh-CN", "zh-TW"] {
+            let language = tag.parse::<Language>().expect("language");
+            for key in [
+                "confirm-choice-approve",
+                "confirm-choice-reject",
+                "confirm-choice-confirm",
+                "tui-confirm-host-title",
+                "tui-confirm-pending-badge",
+                "tui-confirm-result",
+                "tui-confirm-error",
+                "tui-confirm-deferred",
+                "pmp-confirm-pending-notice",
+                "pmp-confirm-pending-item",
+                "pmp-confirm-pending-hint",
+            ] {
+                let translated = translate(&language, key);
+                assert_ne!(translated, key, "{tag} is missing locale key {key}");
+                assert!(!translated.is_empty(), "{tag} key {key} is empty");
+            }
         }
     }
 

@@ -167,3 +167,17 @@ tui-confirm-choice-later = Later
 tui-confirm-hint = Up/Down select  Enter confirm  Esc cancel  y/n shortcut
 tui-confirm-cancelled = Cancelled: `{ $command }` was not executed
 tui-palette-danger = [danger]
+
+# ── Host confirmation (confirmation.list / respond) ──
+
+confirm-choice-approve = Approve
+confirm-choice-reject = Reject
+confirm-choice-confirm = Confirm
+tui-confirm-host-title = Pending confirmation
+tui-confirm-pending-badge = [! pending { $count }]
+tui-confirm-result = Handled: { $choice }
+tui-confirm-error = Failed to handle confirmation: { $error }
+tui-confirm-deferred = Deferred; confirmation stays pending
+pmp-confirm-pending-notice = { $count } pending confirmation(s):
+pmp-confirm-pending-item = - { $id } ({ $kind }): { $title }
+pmp-confirm-pending-hint = use `pmp confirm list` / `pmp confirm approve <id>` / `pmp confirm reject <id>`

@@ -22,7 +22,7 @@ use std::sync::Arc;
 /// `req_id` is the optional request ID for correlating responses.
 /// `state` is the PMP server state.
 pub async fn dispatch_command(
-    _session: &Session,
+    session: &Session,
     command: &str,
     params: &Value,
     req_id: Option<&str>,
@@ -30,6 +30,22 @@ pub async fn dispatch_command(
 ) -> Value {
     // 记录 OpenUDS 输入到历史（供面板 `logs.input` 查询；只记方法名，避免泄露参数）。
     crate::history::record_input("openuds", command);
+    // Host confirmations are only reachable from an authenticated host
+    // session. The OpenUDS server already authenticates before dispatch; this
+    // guard keeps direct/in-process callers on the same boundary.
+    if command.starts_with("confirmation.") && !session.is_authenticated() {
+        return Session::error_response(
+            req_id,
+            "COMMAND_ERROR",
+            "authentication required for confirmation commands",
+        );
+    }
+    if command == "confirmation.respond" {
+        return match cmd_confirmation_respond(state, params).await {
+            Ok(data) => Session::success_response(req_id, data),
+            Err(error) => Session::error_response(req_id, error.code(), &error.to_string()),
+        };
+    }
     // Read-only commands are served by the core service registry; mutating
     // commands keep the direct command dispatch below.
     let result = if crate::core_service::openuds::is_readonly_method(command) {
@@ -1133,6 +1149,29 @@ pub fn command_catalog_json(registry: &crate::command_registry::CommandRegistry)
 /// `commands` — daemon console command catalog (read-only).
 pub(crate) async fn cmd_commands(state: &Arc<PlusServerState>) -> Result<Value, String> {
     Ok(command_catalog_json(&state.command_registry))
+}
+
+/// `confirmation.list` — pending host confirmations (read-only).
+pub(crate) async fn cmd_confirmation_list(state: &Arc<PlusServerState>) -> Result<Value, String> {
+    let confirmations = state
+        .confirmations
+        .list()
+        .map_err(|error| error.to_string())?;
+    let items: Vec<Value> = confirmations.iter().map(|item| item.to_json()).collect();
+    Ok(serde_json::json!({
+        "confirmations": items,
+        "count": items.len(),
+    }))
+}
+
+/// `confirmation.respond` — answer a pending host confirmation.
+pub(crate) async fn cmd_confirmation_respond(
+    state: &Arc<PlusServerState>,
+    params: &Value,
+) -> Result<Value, crate::confirmation::ConfirmationError> {
+    let (id, choice) = crate::confirmation::parse_respond_params(params)?;
+    let response = state.confirmations.respond(&id, &choice)?;
+    Ok(response.to_json())
 }
 
 /// `capabilities` — daemon host capability catalog (read-only).

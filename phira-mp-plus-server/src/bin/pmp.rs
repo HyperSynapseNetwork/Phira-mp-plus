@@ -74,6 +74,13 @@ enum ClientCommand {
         #[arg(long)]
         follow: bool,
     },
+    /// Query and answer pending host confirmations (non-interactive).
+    Confirm {
+        /// `list`, `approve <id>` or `reject <id>` (also accepts the
+        /// confirmation-specific choice ids `confirm` / `cancel`).
+        #[arg(required = true, trailing_var_arg = true, allow_hyphen_values = true)]
+        command: Vec<String>,
+    },
 }
 
 #[tokio::main]
@@ -127,8 +134,179 @@ mod client_cli {
                 level,
                 follow,
             } => events(&mut client, limit, level.as_deref(), follow).await?,
+            ClientCommand::Confirm { command } => confirm(&mut client, &command).await?,
         }
         Ok(())
+    }
+
+    /// Map the CLI verbs to broker choice ids. Each confirmation only accepts
+    /// choices from its own allowlist; the daemon rejects the rest.
+    fn confirm_choice(verb: &str) -> Option<&'static str> {
+        match verb {
+            "approve" => Some("approve"),
+            "confirm" => Some("confirm"),
+            "reject" => Some("reject"),
+            "cancel" => Some("cancel"),
+            _ => None,
+        }
+    }
+
+    fn confirm_usage() -> ! {
+        eprintln!("usage: pmp confirm list [--json] | approve <id> | reject <id> [--json]");
+        std::process::exit(2)
+    }
+
+    /// `pmp confirm list [--json] | approve <id> | reject <id> [--json]`.
+    ///
+    /// Never prompts: missing or extra arguments are usage errors (exit 2);
+    /// a daemon-side failure (unknown id, expired, choice not allowed) exits 1.
+    async fn confirm(client: &mut OpenUdsClient, args: &[String]) -> anyhow::Result<()> {
+        let json = args.iter().any(|arg| arg == "--json");
+        let words: Vec<&str> = args
+            .iter()
+            .map(String::as_str)
+            .filter(|arg| *arg != "--json")
+            .collect();
+        let Some((verb, rest)) = words.split_first() else {
+            confirm_usage();
+        };
+        match *verb {
+            "list" => {
+                if !rest.is_empty() {
+                    confirm_usage();
+                }
+                let data = client.confirmation_list().await?;
+                if json {
+                    println!("{}", serde_json::to_string_pretty(&data)?);
+                } else {
+                    print_confirmations_text(&data);
+                }
+                Ok(())
+            }
+            "approve" | "confirm" | "reject" | "cancel" => {
+                let id = rest.first().copied().filter(|id| !id.is_empty());
+                let Some(id) = id else {
+                    confirm_usage();
+                };
+                if rest.len() != 1 {
+                    confirm_usage();
+                }
+                let choice = confirm_choice(verb).expect("handled verbs have a choice");
+                match client.confirmation_respond(id, choice).await {
+                    Ok(data) => {
+                        if json {
+                            println!("{}", serde_json::to_string_pretty(&data)?);
+                        } else {
+                            let status = data
+                                .get("status")
+                                .and_then(Value::as_str)
+                                .unwrap_or("handled");
+                            let remaining = data
+                                .get("remaining_pending")
+                                .and_then(Value::as_u64)
+                                .unwrap_or(0);
+                            println!(
+                                "confirmation {id}: {status} \
+                                 (choice={choice}, remaining_pending={remaining})"
+                            );
+                        }
+                        Ok(())
+                    }
+                    Err(error) => {
+                        if json {
+                            let error_json = serde_json::json!({
+                                "ok": false,
+                                "id": id,
+                                "error": error.to_string(),
+                            });
+                            eprintln!("{error_json}");
+                            std::process::exit(1);
+                        }
+                        anyhow::bail!("confirmation {id} failed: {error}");
+                    }
+                }
+            }
+            _ => confirm_usage(),
+        }
+    }
+
+    /// Text rendering of `confirmation.list` (no secrets beyond the daemon's
+    /// sanitized title/body text).
+    fn print_confirmations_text(data: &Value) {
+        let Some(items) = data.get("confirmations").and_then(Value::as_array) else {
+            println!("no pending confirmations");
+            return;
+        };
+        if items.is_empty() {
+            println!("no pending confirmations");
+            return;
+        }
+        for item in items {
+            let id = item.get("id").and_then(Value::as_str).unwrap_or("?");
+            let kind = item.get("kind").and_then(Value::as_str).unwrap_or("?");
+            let title = item.get("title").and_then(Value::as_str).unwrap_or("");
+            let expires = item.get("expires_at_ms").and_then(Value::as_u64).unwrap_or(0);
+            let choices = item
+                .get("choices")
+                .and_then(Value::as_array)
+                .map(|choices| {
+                    choices
+                        .iter()
+                        .filter_map(|choice| choice.get("id").and_then(Value::as_str))
+                        .collect::<Vec<_>>()
+                        .join("|")
+                })
+                .unwrap_or_default();
+            println!("{id}  {kind}  {title}  choices={choices}  expires_at_ms={expires}");
+            if let Some(lines) = item.get("body_lines").and_then(Value::as_array) {
+                for line in lines.iter().filter_map(Value::as_str) {
+                    println!("  {line}");
+                }
+            }
+        }
+    }
+
+    /// Line-mode/plain attach: show pending confirmations once without
+    /// prompting; older daemons without `confirmation.list` are ignored.
+    async fn print_pending_confirmations(client: &mut OpenUdsClient) {
+        let language = phira_mp_plus_server::ui_client::client_language();
+        let Ok(data) = client.confirmation_list().await else {
+            return;
+        };
+        let items = data
+            .get("confirmations")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        if items.is_empty() {
+            return;
+        }
+        let count = items.len().to_string();
+        println!(
+            "{}",
+            phira_mp_plus_server::ui_client::translate_client_with_args(
+                &language,
+                "pmp-confirm-pending-notice",
+                &[("count", count.as_str())],
+            )
+        );
+        for item in &items {
+            let id = item.get("id").and_then(Value::as_str).unwrap_or("?");
+            let kind = item.get("kind").and_then(Value::as_str).unwrap_or("?");
+            let title = item.get("title").and_then(Value::as_str).unwrap_or("");
+            println!(
+                "{}",
+                phira_mp_plus_server::ui_client::translate_client_with_args(
+                    &language,
+                    "pmp-confirm-pending-item",
+                    &[("id", id), ("kind", kind), ("title", title)],
+                )
+            );
+        }
+        println!(
+            "{}",
+            phira_mp_plus_server::ui_client::translate_client(&language, "pmp-confirm-pending-hint")
+        );
     }
 
     async fn print_capabilities(client: &mut OpenUdsClient, json: bool) -> anyhow::Result<()> {
@@ -318,6 +496,7 @@ mod client_cli {
                 "--- attached (read-only viewer; restart with --write to run commands; `detach` or Ctrl-D to leave) ---"
             );
         }
+        print_pending_confirmations(client).await;
         client.subscribe_logs().await?;
         client.subscribe_events(ATTACH_EVENTS).await?;
 

@@ -390,6 +390,11 @@ idle:
 - 新 Session 可替换旧 Session
 - timeout 后通过 Actor 执行 `remove_user` + 持久化 offline
 
+### 宿主确认与无头处理
+
+- **信任模型不变**：OpenUDS 仍是本地控制面（Unix socket `0700`/`0600` + 同 UID `SO_PEERCRED`；Windows 命名管道 ACL + 客户端进程 token；或 `auth_token` 模式）；同 UID 本机进程已被视为完全可信。`confirmation.*` 不是远程鉴权边界，也不改变默认 full-trust；只是把宿主需要操作员裁决的待确认放到 daemon 内存并经已认证宿主会话查询/应答。仅 host 内部代码可创建待确认，OpenUDS 只暴露列出/应答，插件与 WIT 不可达；适配器可后续接入 `uds_pair`（配对）与 `plugin_update`（插件审批），本次构建不创建这两类确认。
+- **生命周期与无头处理**：pending 仅存在于 daemon 内存，不持久化、不进入备份/PG，重启即清空；每条带 TTL（默认 60 秒，范围 10ms–1h），到期在下次访问（list/respond/创建/显式 sweep）时自动拒绝并记录审计；`later` 仅保留 pending，不自动批准。TUI attach 约每秒轮询 `confirmation.list` 并显示 `[! 待确认 N]` 与通用 modal；`--plain`/非 TTY 在 attach 时打印待确认摘要与命令提示，不弹窗、不读 stdin 确认；无头环境使用 `pmp confirm list`、`pmp confirm approve <id>`、`pmp confirm reject <id>`（`--json` 可脚本化；缺参退出 `2`，daemon 拒绝退出 `1`）。审计/日志只记录 id/kind/origin/action/choice，不记录 title/body 文本；`pmp confirm --json` 只返回 daemon 清洗后的待确认载荷，不包含服务端密钥或 token。
+
 ### 升级与回滚
 
 #### 升级步骤
