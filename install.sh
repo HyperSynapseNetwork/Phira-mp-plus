@@ -95,7 +95,7 @@ GITHUB_PATH_UPDATED=0
 
 # ── output ──────────────────────────────────────────────────────────────
 json_escape() {
-  printf '%s' "$1" | sed -e ':a' -e 'N' -e '$!ba' -e 's/\\/\\\\/g' -e 's/"/\\"/g' -e 's/	/\\t/g' -e 's/\n/\\n/g'
+  printf '%s' "$1" | sed -e ':a' -e '$!N' -e '$!ba' -e 's/\\/\\\\/g' -e 's/"/\\"/g' -e 's/	/\\t/g' -e 's/\n/\\n/g'
 }
 
 say() {
@@ -242,9 +242,9 @@ usage() {
 保持外部模式；否则使用内嵌模式（升级不会因缺少 URL 失败）。--user 模式不会安装
 依赖或 PostgreSQL；默认可使用本机已安装的内嵌 PostgreSQL 服务端二进制，完全找不到
 时退出 5 并给出指引。
-安装完成后会把 $PREFIX/bin 写入当前 shell 的 rc（bash/zsh/fish/sh/ash，
-带 # pmpd 标记；GitHub Actions 写入 $GITHUB_PATH），并打印
-source/新终端提示。发布产物为静态 musl；x86_64 为通用 baseline（不要求 AVX2），
+仅 --user 安装会把 $PREFIX/bin 写入当前 shell 的 rc（bash/zsh/fish/sh/ash，
+带 # pmpd 标记；GitHub Actions 写入 $GITHUB_PATH）。安装完成后会打印适用的
+下一步命令（--json 除外）。发布产物为静态 musl；x86_64 为通用 baseline（不要求 AVX2），
 仅支持 Linux x86_64/aarch64，不支持 macOS/Windows 服务端。
 
 退出码: 0 成功, 2 用法, 3 环境, 4 下载/校验, 5 数据库/依赖, 6 配置,
@@ -1133,25 +1133,98 @@ write_path_entry() {
   esac
 }
 
-print_next_steps() {
-  [ "$USER_MODE" -eq 1 ] || return 0
-  if [ "$NO_MODIFY_PATH" -eq 1 ]; then
-    say "next: export PATH=\"${BIN_DIR}:\$PATH\" (or add it to your shell rc)"
-  else
-    if [ "$GITHUB_PATH_UPDATED" -eq 1 ]; then
-      say "next: PATH is updated for later CI steps via \$GITHUB_PATH"
-    fi
-    if [ -n "$PATH_RC" ] && [ "$PATH_RC_UPDATED" -eq 1 ]; then
-      next_shell=${SHELL:-}
-      case ${next_shell##*/} in
-        fish) say "next: source ${PATH_RC} (or open a new terminal)" ;;
-        *) say "next: . \"${PATH_RC}\" (or open a new terminal)" ;;
-      esac
-    fi
-  fi
-  say "start: cd ${DATA_DIR} && ${BIN_DIR}/pmpd --config ${ETC_DIR}/server_config.yml"
-  say "client: ${BIN_DIR}/pmp (attach over OpenUDS; default socket \$PMP_SOCKET / \$XDG_RUNTIME_DIR/pmp/pmp.sock / /run/pmp/pmp.sock)"
+# Quote a literal value for commands copied into a POSIX shell.
+shell_quote() {
+  printf "'"
+  printf '%s' "$1" | sed "s/'/'\\\\''/g"
+  printf "'"
 }
+
+absolute_path() {
+  case $1 in
+    /*) printf '%s' "$1" ;;
+    *) printf '%s/%s' "$(pwd -P)" "$1" ;;
+  esac
+}
+
+# These commands are suggestions, not actions taken by the installer. Use
+# runuser or su in root-only environments that don't have sudo (e.g. containers).
+print_as_user() {
+  if command -v sudo >/dev/null 2>&1 || [ "$(id -u)" -ne 0 ]; then
+    printf 'sudo -u %s -- %s' "$(shell_quote "$1")" "$2"
+  elif command -v runuser >/dev/null 2>&1; then
+    printf 'runuser -u %s -- %s' "$(shell_quote "$1")" "$2"
+  else
+    printf 'su -s /bin/sh -c %s -- %s' "$(shell_quote "$2")" "$(shell_quote "$1")"
+  fi
+}
+
+print_next_steps() (
+  # Keep human guidance out of NDJSON; preserve the final status record.
+  [ "$JSON" -eq 0 ] || return 0
+  next_bin=$(absolute_path "$BIN_DIR")
+  say ""
+  say "Next steps (sh/bash):"
+  if [ "$USER_MODE" -eq 1 ]; then
+    if [ "$GITHUB_PATH_UPDATED" -eq 1 ]; then
+      say "  PATH is updated for later CI steps via \$GITHUB_PATH."
+    fi
+    if [ "$PATH_RC_UPDATED" -eq 1 ]; then
+      say "  Open a new terminal to load the PATH change, or use the full paths below now."
+    fi
+  else
+    say "  The installer did not change PATH. Use full paths for the installed binaries."
+  fi
+
+  next_run_as=""
+  if [ "$USER_MODE" -eq 0 ] && [ "$NO_SERVICE" -eq 0 ] && [ "$INIT" = "systemd" ]; then
+    next_unit=$(shell_quote "${SERVICE_NAME}.service")
+    next_journal=journalctl
+    command -v sudo >/dev/null 2>&1 && next_journal='sudo journalctl'
+    say "  systemd started ${SERVICE_NAME}.service as ${SERVICE_USER}; do not start a second pmpd."
+    say "  Check the service and its logs:"
+    say "    systemctl status --no-pager -- $next_unit"
+    say "    $next_journal --no-pager -n 50 -u $next_unit"
+    next_run_as=$SERVICE_USER
+    next_socket=/run/pmp/pmp.sock
+  else
+    say "  No service was started by this install."
+    next_user=$(id -un)
+    next_uid=$(id -u)
+    if [ "$next_uid" -eq 0 ] && [ "$USER_MODE" -eq 0 ]; then
+      next_user=$SERVICE_USER
+      next_uid=$(id -u "$next_user")
+      next_run_as=$SERVICE_USER
+    fi
+    if [ "$next_uid" -eq 0 ]; then
+      say "  Start with a non-root account that can access the installed config and data; embedded PostgreSQL cannot run as root."
+      return 0
+    fi
+    if [ "$USER_MODE" -eq 0 ] && [ "$next_user" != "$SERVICE_USER" ]; then
+      say "  Make sure ${next_user} can read the config and write to the data directory before starting."
+    fi
+    next_data=$(absolute_path "$DATA_DIR")
+    next_config=$(absolute_path "$ETC_DIR/server_config.yml")
+    # Give the manually started instance a private, writable socket directory
+    # without depending on systemd's /run/pmp or the caller's session runtime.
+    next_socket="$next_data/run/pmp.sock"
+    next_start="env PMP_SOCKET=$(shell_quote "$next_socket") $(shell_quote "$next_bin/pmpd") --work-dir $(shell_quote "$next_data") --config $(shell_quote "$next_config")"
+    [ -z "$next_run_as" ] || next_start=$(print_as_user "$next_run_as" "$next_start")
+    say "  If no instance is running, start pmpd in the foreground as ${next_user} (not root):"
+    say "    $next_start"
+  fi
+
+  if [ -f "$BIN_DIR/pmp" ] && [ -x "$BIN_DIR/pmp" ]; then
+    next_client="$(shell_quote "$next_bin/pmp") --socket $(shell_quote "$next_socket")"
+    say "  Once pmpd is running, connect from another terminal using the same Unix UID. If the server overrides the socket path, use its actual path:"
+    for next_command in status attach; do
+      next_line="$next_client $next_command"
+      [ -z "$next_run_as" ] || next_line=$(print_as_user "$next_run_as" "$next_line")
+      say "    $next_line"
+    done
+    say "  attach is read-only by default; add --write before attach to enable console command input."
+  fi
+)
 
 write_config() {
   target=$1
@@ -1783,13 +1856,23 @@ self_test() {
   printf '%s' "$dry" | python3 -c 'import json,sys; d=json.loads(sys.stdin.read()); assert d["database_mode"] == "external", d["database_mode"]; assert d["local_postgres"] is False' 2>/dev/null ||
     fail 1 "external dry-run --json is invalid or lost fields"
 
-  run_installer install --local-binary "$fake1" --version v1.0.0 >/dev/null
+  run_installer install --local-binary "$fake1" --version v1.0.0 >"$tmp/manual-install.out"
   [ -x "$prefix/pmpd" ] || fail 1 "install did not place the binary"
   [ -x "$prefix/pmp" ] || fail 1 "install did not place the pmp client"
   [ -x "$prefix/pmp-admin" ] || fail 1 "install did not place pmp-admin"
   "$prefix/pmp-admin" >/dev/null 2>&1 || fail 1 "installed pmp-admin is not executable"
   [ "$(cat "$prefix/VERSION")" = "1.0.0" ] || fail 1 "install version marker"
   [ -f "$etc/server_config.yml" ] || fail 1 "install did not write config"
+  grep -Fq 'No service was started' "$tmp/manual-install.out" || fail 1 "missing --no-service guidance"
+  if [ "$(id -u)" -ne 0 ]; then
+    grep -Fq "env PMP_SOCKET='$data/run/pmp.sock' '$prefix/pmpd' --work-dir '$data' --config '$etc/server_config.yml'" "$tmp/manual-install.out" ||
+      fail 1 "wrong --no-service startup command"
+    grep -Fq "'$prefix/pmp' --socket '$data/run/pmp.sock' status" "$tmp/manual-install.out" ||
+      fail 1 "wrong --no-service client command"
+  else
+    grep -Fq 'embedded PostgreSQL cannot run as root' "$tmp/manual-install.out" ||
+      fail 1 "missing manual root warning"
+  fi
 
   # Re-running install must not destroy the config.
   printf 'sentinel: true
@@ -2277,6 +2360,7 @@ EOF
 printf 'systemctl %s\n' "$*" >>"$USER_TOOL_LOG"
 exit 0
 EOF
+  printf '#!/bin/sh\nexit 1\n' >"$user_tools/sudo"
   for fake_pm in apt-get dnf yum apk; do
     cat >"$user_tools/$fake_pm" <<'EOF'
 #!/bin/sh
@@ -2285,7 +2369,39 @@ exit 0
 EOF
     chmod 0755 "$user_tools/$fake_pm"
   done
-  chmod 0755 "$user_tools/id" "$user_tools/systemctl"
+  chmod 0755 "$user_tools/id" "$user_tools/systemctl" "$user_tools/sudo"
+
+  # Systemd and no-init guidance: exercise the renderer with a local fake
+  # client and deterministic tool detection, without touching system services.
+  (
+    PATH="$user_tools:$PATH"
+    USER_MODE=0 NO_SERVICE=0 INIT=systemd JSON=0
+    SERVICE_NAME=pmpd SERVICE_USER=pmp
+    BIN_DIR="$tmp/managed bin"
+    mkdir -p "$BIN_DIR"
+    cp "$fake_client" "$BIN_DIR/pmp"
+    out=$(print_next_steps)
+    printf '%s\n' "$out" | grep -Fq 'systemd started pmpd.service as pmp' ||
+      fail 1 "default service guidance"
+    printf '%s\n' "$out" | grep -Fq "systemctl status --no-pager -- 'pmpd.service'" ||
+      fail 1 "default systemctl guidance"
+    printf '%s\n' "$out" | grep -Fq "sudo -u 'pmp' -- '$BIN_DIR/pmp' --socket '/run/pmp/pmp.sock' attach" ||
+      fail 1 "default attach must use service UID and socket"
+    printf '%s\n' "$out" | grep -Fq -- '--write before attach' || fail 1 "write-mode guidance"
+    if printf '%s\n' "$out" | grep -Fq -- '--work-dir'; then fail 1 "managed install suggests a second server"; fi
+
+    SERVICE_NAME=pmp-staging SERVICE_USER=staging
+    out=$(print_next_steps)
+    printf '%s\n' "$out" | grep -Fq "journalctl --no-pager -n 50 -u 'pmp-staging.service'" ||
+      fail 1 "custom service journal guidance"
+    printf '%s\n' "$out" | grep -Fq "sudo -u 'staging' -- '$BIN_DIR/pmp' --socket '/run/pmp/pmp.sock' status" ||
+      fail 1 "custom service user guidance"
+    INIT=none
+    DATA_DIR="$tmp/manual data" ETC_DIR="$tmp/manual etc"
+    out=$(print_next_steps)
+    printf '%s\n' "$out" | grep -Fq -- "--work-dir '$DATA_DIR' --config '$ETC_DIR/server_config.yml'" ||
+      fail 1 "missing no-systemd startup guidance"
+  )
 
   user_run_github_path=""
   run_user_installer() {
@@ -2304,7 +2420,7 @@ EOF
 
   user_home="$tmp/user-home"
   mkdir -p "$user_home"
-  run_user_installer "$user_home" /bin/bash install >/dev/null ||
+  run_user_installer "$user_home" /bin/bash install >"$tmp/user-install.out" ||
     fail 1 "user-mode install failed"
   [ -x "$user_home/.local/bin/pmpd" ] || fail 1 "user-mode server binary missing"
   [ -x "$user_home/.local/bin/pmp" ] || fail 1 "user-mode pmp client missing"
@@ -2317,6 +2433,46 @@ EOF
   grep -Fq '# pmpd' "$user_home/.bashrc" || fail 1 "bashrc marker missing"
   grep -Fq "$user_home/.local/bin" "$user_home/.bashrc" || fail 1 "bashrc PATH missing"
   [ "$(grep -c '# pmpd' "$user_home/.bashrc")" = "1" ] || fail 1 "bashrc marker duplicated"
+  grep -Fq 'No service was started' "$tmp/user-install.out" || fail 1 "missing --user guidance"
+  grep -Fq "'$user_home/.local/bin/pmp' --socket '$user_home/.local/share/pmpd/run/pmp.sock' attach" "$tmp/user-install.out" ||
+    fail 1 "wrong --user attach command"
+
+  # Interpret the emitted start command in a POSIX shell with a fake daemon;
+  # spaces and shell metacharacters, including apostrophes, stay literal.
+  weird_dir="$tmp/path with 'quotes', \"double quotes\", \$dollars and \\backslashes"
+  weird_pmpd="$tmp/quoted-pmpd"
+  cat >"$weird_pmpd" <<'EOF'
+#!/bin/sh
+printf '%s\n' "$PMP_SOCKET" "$@"
+EOF
+  chmod 0755 "$weird_pmpd"
+  install_without_client() {
+    HOME="$user_home" PATH="$user_tools:$PATH" USER_TOOL_LOG="$user_tool_log" \
+      /bin/sh "$0" --user --local-binary "$weird_pmpd" --local-admin "$fake_admin" \
+        --prefix "$weird_dir/bin-dir" --data-dir "$weird_dir/data dir" --etc-dir "$weird_dir/config dir" \
+        --db-url 'postgres://u:p@127.0.0.1/db' --skip-db-check --no-modify-path --non-interactive "$@"
+  }
+  install_without_client >"$tmp/no-client.out" 2>"$tmp/no-client.err"
+  [ ! -e "$weird_dir/bin-dir/bin/pmp" ] || fail 1 "daemon-only fixture has a pmp client"
+  if grep -Fq ' --socket ' "$tmp/no-client.out"; then fail 1 "guidance uses missing pmp client"; fi
+  start_cmd=$(sed -n 's/^    \(env PMP_SOCKET=.*\)/\1/p' "$tmp/no-client.out")
+  [ -n "$start_cmd" ] || fail 1 "missing quoted startup command"
+  [ "$(sh -c "$start_cmd")" = "$(printf '%s\n' "$weird_dir/data dir/run/pmp.sock" \
+    --work-dir "$weird_dir/data dir" --config "$weird_dir/config dir/server_config.yml")" ] ||
+    fail 1 "quoted startup command changes paths or arguments"
+
+  install_without_client --json >"$tmp/manual.json" 2>"$tmp/manual.err.json"
+  python3 - "$tmp/manual.json" "$tmp/manual.err.json" <<'PY' || fail 1 "install --json guidance regression"
+import json
+import sys
+
+with open(sys.argv[1]) as stdout, open(sys.argv[2]) as stderr:
+    output = [json.loads(line) for line in stdout]
+    for line in stderr:
+        json.loads(line)
+assert output[-1] == {"status": "ok", "command": "install", "version": "vlocal"}
+assert not any("Next steps" in record.get("msg", "") for record in output)
+PY
 
   # Second install is idempotent and must not call systemctl/package managers.
   run_user_installer "$user_home" /bin/bash install >/dev/null ||

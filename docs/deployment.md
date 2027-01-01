@@ -48,6 +48,21 @@ sh install.sh --user --db-url 'postgres://user:password@host:5432/phira_mp_plus'
 
 发布产物为静态 musl；x86_64 为通用 baseline（不要求 AVX2），安装前会检查 `/proc/cpuinfo` 的 `sse4_2`/`popcnt`，缺失时仅告警、不中止安装。
 
+### 安装完成后
+
+默认系统安装已启动 `pmpd.service`，无需再手动启动守护进程。二进制装在 `/opt/pmpd`，安装器不改系统 `PATH`，所以直接输入 `pmp` 或 `pmpd` 可能提示 `command not found`。默认配置下：
+
+```sh
+systemctl status --no-pager pmpd.service
+sudo journalctl --no-pager -n 50 -u pmpd.service
+sudo -u pmp /opt/pmpd/pmp --socket /run/pmp/pmp.sock status
+sudo -u pmp /opt/pmpd/pmp --socket /run/pmp/pmp.sock attach
+```
+
+OpenUDS 只接受与 `pmpd` **同一 Unix UID** 的客户端，不要放宽 socket 权限。如果修改了 `openuds.socket_path` 或服务环境中的 socket 路径，请用实际路径。`attach` 默认只读；需要输入管理命令时，在 `attach` 前加 `--write`。自定义服务名、账号和目录时，以安装器打印的命令为准。
+
+`--user`、`--no-service` 或没有 systemd 时，安装器**没有启动服务**。确认没有实例在运行后，复制安装器打印的前台启动命令：使用能访问配置和数据的非 root 账号（内嵌 PostgreSQL 不能以 root 运行），通过 `--work-dir` 和 `--config` 指向安装的数据与配置目录。手动启动示例通过 `PMP_SOCKET` 使用数据目录下的私有 `run/pmp.sock`，不依赖 systemd 创建 `/run/pmp`。启动后，在另一个终端以相同 UID 连接；离线安装未提供 `pmp` 时，先取得对应版本的客户端。`--json` 不输出这些面向人的命令。
+
 ## Windows 安装与 Windows 服务
 
 Windows x86_64 使用发布页的 `install.ps1`（PowerShell 5.1+；Windows 10/11 或 Server 2019+）。安装器**不会**自动安装 PostgreSQL：请先准备可访问的 PostgreSQL，并用 `-DbUrl` 或 `-DbUrlFile` 传入连接串（首次安装必填）；注册/启动 Windows 服务需要管理员 PowerShell。

@@ -100,7 +100,7 @@ jobs:
             --port 22346 \
             --http-port 22347 \
             --db-url "$db_url" \
-            --no-deps; then
+            --no-deps | tee "$RUNNER_TEMP/pmp-install.out"; then
             echo "::group::systemd diagnostics"
             sudo systemd-analyze verify /etc/systemd/system/pmp-ci.service || true
             sudo systemctl status pmp-ci --no-pager -l || true
@@ -125,6 +125,11 @@ jobs:
           sudo test -x /opt/pmp-ci/pmp
           sudo test -x /opt/pmp-ci/pmp-admin
           sudo /opt/pmp-ci/pmp-admin --help >/dev/null
+          grep -Fq 'systemd started pmp-ci.service as pmpci' "$RUNNER_TEMP/pmp-install.out"
+          grep -Fxq "    systemctl status --no-pager -- 'pmp-ci.service'" "$RUNNER_TEMP/pmp-install.out"
+          systemctl status --no-pager -- pmp-ci.service >/dev/null
+          grep -Fxq "    sudo -u 'pmpci' -- '/opt/pmp-ci/pmp' --socket '/run/pmp/pmp.sock' status" "$RUNNER_TEMP/pmp-install.out"
+          sudo -u pmpci -- /opt/pmp-ci/pmp --socket /run/pmp/pmp.sock status | grep -F 'running=true'
       - name: Run installer doctor
         shell: bash
         run: |
