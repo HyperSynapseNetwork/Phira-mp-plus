@@ -171,7 +171,9 @@ async fn openuds_readonly_commands_keep_their_response_shape() {
 
 #[tokio::test]
 async fn confirmation_rpcs_are_host_scoped_and_keep_the_response_envelope() {
-    use phira_mp_plus_server::confirmation::{ConfirmationKind, NewConfirmation, ORIGIN_HOST_ACTION};
+    use phira_mp_plus_server::confirmation::{
+        ConfirmationKind, NewConfirmation, ORIGIN_HOST_ACTION,
+    };
 
     let (_sandbox, state) = state_with_room().await;
     let (session, _rx) = Session::new(64);
@@ -210,8 +212,14 @@ async fn confirmation_rpcs_are_host_scoped_and_keep_the_response_envelope() {
     )
     .await;
     assert_eq!(list["data"]["count"], json!(1));
-    assert_eq!(list["data"]["confirmations"][0]["id"], json!(confirmation.id));
-    assert_eq!(list["data"]["confirmations"][0]["kind"], json!("host_action"));
+    assert_eq!(
+        list["data"]["confirmations"][0]["id"],
+        json!(confirmation.id)
+    );
+    assert_eq!(
+        list["data"]["confirmations"][0]["kind"],
+        json!("host_action")
+    );
 
     // Missing/unknown/expired answers use dedicated error codes, not the
     // generic COMMAND_ERROR.
@@ -257,7 +265,10 @@ async fn confirmation_rpcs_are_host_scoped_and_keep_the_response_envelope() {
 
     // The mutating method must not be registered as a read query.
     let error = registry
-        .query("confirmation.respond", &[json!({"id": "x", "choice": "confirm"})])
+        .query(
+            "confirmation.respond",
+            &[json!({"id": "x", "choice": "confirm"})],
+        )
         .await
         .expect_err("confirmation.respond must not be a read-only query");
     assert!(matches!(error, CoreError::UnknownMethod { .. }));

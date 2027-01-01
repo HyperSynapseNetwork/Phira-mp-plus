@@ -245,7 +245,10 @@ mod client_cli {
             let id = item.get("id").and_then(Value::as_str).unwrap_or("?");
             let kind = item.get("kind").and_then(Value::as_str).unwrap_or("?");
             let title = item.get("title").and_then(Value::as_str).unwrap_or("");
-            let expires = item.get("expires_at_ms").and_then(Value::as_u64).unwrap_or(0);
+            let expires = item
+                .get("expires_at_ms")
+                .and_then(Value::as_u64)
+                .unwrap_or(0);
             let choices = item
                 .get("choices")
                 .and_then(Value::as_array)
@@ -305,7 +308,10 @@ mod client_cli {
         }
         println!(
             "{}",
-            phira_mp_plus_server::ui_client::translate_client(&language, "pmp-confirm-pending-hint")
+            phira_mp_plus_server::ui_client::translate_client(
+                &language,
+                "pmp-confirm-pending-hint"
+            )
         );
     }
 

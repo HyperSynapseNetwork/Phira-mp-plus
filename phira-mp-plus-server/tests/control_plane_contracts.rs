@@ -120,10 +120,8 @@ fn confirmation_commands_are_host_only_and_never_registered_as_plugin_capabiliti
         !capabilities.contains("confirmation"),
         "confirmation.* must not become a plugin capability"
     );
-    let wit = std::fs::read_to_string(
-        workspace_root().join("wit").join("phira-plugin.wit"),
-    )
-    .expect("read wit");
+    let wit = std::fs::read_to_string(workspace_root().join("wit").join("phira-plugin.wit"))
+        .expect("read wit");
     assert!(
         !wit.contains("confirmation"),
         "confirmation.* must not enter the plugin WIT surface"
@@ -138,7 +136,10 @@ fn confirmation_commands_are_host_only_and_never_registered_as_plugin_capabiliti
         "confirmation commands must require an authenticated session"
     );
     let core = std::fs::read_to_string(src.join("core_service/openuds.rs")).expect("core");
-    assert!(core.contains("\"confirmation.list\""), "confirmation.list is read-only");
+    assert!(
+        core.contains("\"confirmation.list\""),
+        "confirmation.list is read-only"
+    );
     let lib = std::fs::read_to_string(src.join("lib.rs")).expect("lib");
     assert!(
         lib.contains("pub mod confirmation;"),

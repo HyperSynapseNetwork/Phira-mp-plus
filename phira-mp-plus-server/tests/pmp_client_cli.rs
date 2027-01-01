@@ -631,8 +631,15 @@ fn confirm_list_and_respond_are_non_interactive() {
     let server = StubServer::start();
     let list = run_pmp(Some(&server), &["confirm", "list"], "");
     let stdout = text(&list.stdout);
-    assert!(list.status.success(), "pmp confirm list failed: {stdout}\n{}", text(&list.stderr));
-    assert!(stdout.contains("cfm-1"), "confirmation id missing:\n{stdout}");
+    assert!(
+        list.status.success(),
+        "pmp confirm list failed: {stdout}\n{}",
+        text(&list.stderr)
+    );
+    assert!(
+        stdout.contains("cfm-1"),
+        "confirmation id missing:\n{stdout}"
+    );
     assert!(stdout.contains("host_action"), "kind missing:\n{stdout}");
     assert!(stdout.contains("Host action"), "title missing:\n{stdout}");
     assert!(stdout.contains("  Body line"), "body missing:\n{stdout}");
@@ -645,9 +652,16 @@ fn confirm_list_and_respond_are_non_interactive() {
 
     let approved = run_pmp(Some(&server), &["confirm", "approve", "cfm-1"], "");
     let stdout = text(&approved.stdout);
-    assert!(approved.status.success(), "approve failed: {stdout}\n{}", text(&approved.stderr));
+    assert!(
+        approved.status.success(),
+        "approve failed: {stdout}\n{}",
+        text(&approved.stderr)
+    );
     assert!(stdout.contains("approved"), "status missing:\n{stdout}");
-    assert!(stdout.contains("remaining_pending=1"), "remaining missing:\n{stdout}");
+    assert!(
+        stdout.contains("remaining_pending=1"),
+        "remaining missing:\n{stdout}"
+    );
 
     // Daemon-side failures exit non-zero with the daemon's message.
     let missing = run_pmp(Some(&server), &["confirm", "reject", "cfm-missing"], "");
@@ -671,7 +685,11 @@ fn plain_attach_prints_pending_confirmations_without_prompting() {
     let server = StubServer::start();
     let output = run_pmp(Some(&server), &["--plain"], "detach\n");
     let stdout = text(&output.stdout);
-    assert!(output.status.success(), "pmp failed: {stdout}\n{}", text(&output.stderr));
+    assert!(
+        output.status.success(),
+        "pmp failed: {stdout}\n{}",
+        text(&output.stderr)
+    );
     assert!(stdout.contains("cfm-1"), "pending id missing:\n{stdout}");
     assert!(
         stdout.contains("pmp confirm list"),

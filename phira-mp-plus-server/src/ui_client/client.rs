@@ -278,11 +278,8 @@ impl OpenUdsClient {
         id: &str,
         choice: &str,
     ) -> Result<Value, ClientError> {
-        self.request(
-            "confirmation.respond",
-            json!({"id": id, "choice": choice}),
-        )
-        .await
+        self.request("confirmation.respond", json!({"id": id, "choice": choice}))
+            .await
     }
 
     /// Execute an administrative console command through `cli.execute`.

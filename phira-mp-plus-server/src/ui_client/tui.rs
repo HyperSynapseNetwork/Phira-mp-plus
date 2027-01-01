@@ -181,10 +181,7 @@ pub enum TuiAction {
     None,
     Detach,
     Submit(String),
-    Respond {
-        id: String,
-        choice: String,
-    },
+    Respond { id: String, choice: String },
 }
 
 /// Pure TUI state: snapshot, log ring, input, palette, modal and key handling.
@@ -597,11 +594,8 @@ impl TuiState {
                 self.confirmation_phase.remove(index);
             }
         }
-        self.status = translate_with_args(
-            &self.language,
-            "tui-confirm-result",
-            &[("choice", choice)],
-        );
+        self.status =
+            translate_with_args(&self.language, "tui-confirm-result", &[("choice", choice)]);
     }
 
     /// Apply a `confirmation.respond` result. Returns `true` when another
@@ -1208,7 +1202,10 @@ fn confirmations_from_json(value: &Value) -> Option<Vec<PendingConfirmation>> {
             title,
             body_lines,
             choices,
-            expires_at_ms: item.get("expires_at_ms").and_then(Value::as_u64).unwrap_or(0),
+            expires_at_ms: item
+                .get("expires_at_ms")
+                .and_then(Value::as_u64)
+                .unwrap_or(0),
             danger: item.get("danger").and_then(Value::as_bool).unwrap_or(false),
         });
     }
@@ -1495,8 +1492,7 @@ async fn run_loop(
                         TuiAction::Detach => return Ok(()),
                         TuiAction::Respond { id, choice } => {
                             let result = client.confirmation_respond(&id, &choice).await;
-                            let closed =
-                                matches!(result.as_ref().err(), Some(ClientError::Closed));
+                            let closed = matches!(result.as_ref().err(), Some(ClientError::Closed));
                             dirty = true;
                             if closed {
                                 state.fail_confirmation(&ClientError::Closed);
@@ -2572,7 +2568,11 @@ mod tests {
         }));
         assert!(changed);
         assert_eq!(state.pending_confirmation_count(), 1);
-        assert!(state.header_text().contains("[! pending 1]"), "{}", state.header_text());
+        assert!(
+            state.header_text().contains("[! pending 1]"),
+            "{}",
+            state.header_text()
+        );
         let modal = state.modal.as_ref().expect("host modal");
         assert_eq!(modal.id(), Some("cfm-1"));
         assert_eq!(modal.title(), "Host action");
@@ -2711,8 +2711,14 @@ mod tests {
             "count": 1
         }));
         // Down twice to `later`, Enter: goes back to broker for a later answer.
-        assert_eq!(state.handle_key(key(KeyCode::Down, KeyModifiers::NONE)), TuiAction::None);
-        assert_eq!(state.handle_key(key(KeyCode::Down, KeyModifiers::NONE)), TuiAction::None);
+        assert_eq!(
+            state.handle_key(key(KeyCode::Down, KeyModifiers::NONE)),
+            TuiAction::None
+        );
+        assert_eq!(
+            state.handle_key(key(KeyCode::Down, KeyModifiers::NONE)),
+            TuiAction::None
+        );
         assert_eq!(
             state.handle_key(key(KeyCode::Enter, KeyModifiers::NONE)),
             TuiAction::Respond {
@@ -2751,7 +2757,10 @@ mod tests {
         state.set_commands(full_catalog());
         state.set_attached();
         state.input = "exit".to_string();
-        assert_eq!(state.handle_key(key(KeyCode::Enter, KeyModifiers::NONE)), TuiAction::None);
+        assert_eq!(
+            state.handle_key(key(KeyCode::Enter, KeyModifiers::NONE)),
+            TuiAction::None
+        );
         assert_eq!(state.modal_purpose, Some(ModalPurpose::CommandConfirm));
         // While a dangerous-command confirm is open, a host confirmation
         // arrives: it is queued but does not steal the modal.
@@ -2764,7 +2773,10 @@ mod tests {
         assert_eq!(state.modal.as_ref().and_then(Modal::id), None);
         assert!(state.header_text().contains("[! pending 1]"));
         // Cancel the command confirm: focus returns and the host modal opens.
-        assert_eq!(state.handle_key(key(KeyCode::Esc, KeyModifiers::NONE)), TuiAction::None);
+        assert_eq!(
+            state.handle_key(key(KeyCode::Esc, KeyModifiers::NONE)),
+            TuiAction::None
+        );
         assert!(state.modal.is_none());
         let changed = state.apply_confirmations(&json!({
             "confirmations": [host_confirmation("cfm-4", "Host action", 0)],

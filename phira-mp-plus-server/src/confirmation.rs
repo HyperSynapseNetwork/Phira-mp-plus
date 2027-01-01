@@ -830,9 +830,10 @@ fn normalize_choices(
             style: choice_style(id),
         });
     }
-    if !choices.iter().any(|choice| {
-        matches!(choice.id, "approve" | "reject" | "confirm")
-    }) {
+    if !choices
+        .iter()
+        .any(|choice| matches!(choice.id, "approve" | "reject" | "confirm"))
+    {
         return Err(ConfirmationError::InvalidInput(
             "confirmations need a resolving choice (approve/confirm/reject)".to_string(),
         ));
@@ -999,7 +1000,10 @@ mod tests {
 
         let unknown_choice = host_action("Title").with_choices(vec!["look"]);
         let error = broker.create(unknown_choice).expect_err("unknown choice");
-        assert!(matches!(error, ConfirmationError::InvalidChoice(_)), "{error}");
+        assert!(
+            matches!(error, ConfirmationError::InvalidChoice(_)),
+            "{error}"
+        );
 
         let duplicate = host_action("Title").with_choices(vec!["confirm", "confirm"]);
         let error = broker.create(duplicate).expect_err("duplicate choice");
@@ -1036,10 +1040,7 @@ mod tests {
                 .create(host_action("Huge ttl").with_ttl_ms(u64::MAX))
                 .expect("create huge ttl"),
         );
-        assert_eq!(
-            huge_ttl.expires_at_ms - huge_ttl.created_at_ms,
-            MAX_TTL_MS
-        );
+        assert_eq!(huge_ttl.expires_at_ms - huge_ttl.created_at_ms, MAX_TTL_MS);
     }
 
     #[test]
@@ -1080,7 +1081,9 @@ mod tests {
         assert_eq!(deferred.remaining_pending, 1);
         assert_eq!(broker.list().expect("list").len(), 1);
 
-        let approved = broker.respond(&confirmation.id, "confirm").expect("confirm");
+        let approved = broker
+            .respond(&confirmation.id, "confirm")
+            .expect("confirm");
         assert!(approved.resolved);
         assert_eq!(approved.status, "approved");
         assert_eq!(approved.remaining_pending, 0);
@@ -1097,7 +1100,9 @@ mod tests {
         assert!(error.to_string().contains("already handled"), "{error}");
 
         // Unknown ids are distinct.
-        let error = broker.respond("cfm-missing", "confirm").expect_err("unknown");
+        let error = broker
+            .respond("cfm-missing", "confirm")
+            .expect_err("unknown");
         assert!(matches!(error, ConfirmationError::NotFound), "{error}");
         assert!(broker.respond("", "confirm").is_err());
         assert!(broker.respond("cfm-missing", " ").is_err());
@@ -1115,13 +1120,7 @@ mod tests {
             .collect();
         assert_eq!(
             actions,
-            vec![
-                "created",
-                "deferred",
-                "approved",
-                "created",
-                "rejected"
-            ]
+            vec!["created", "deferred", "approved", "created", "rejected"]
         );
     }
 
@@ -1192,7 +1191,9 @@ mod tests {
             .body_lines
             .iter()
             .any(|line| line.contains("482913")));
-        broker.respond(&confirmation.id, "confirm").expect("confirm");
+        broker
+            .respond(&confirmation.id, "confirm")
+            .expect("confirm");
         for index in 0..(MAX_AUDIT_ENTRIES + 40) {
             let request = host_action(&format!("Cycle {index}"));
             let item = created(broker.create(request).expect("create"));
@@ -1204,11 +1205,7 @@ mod tests {
     #[test]
     fn concurrent_respond_has_one_winner() {
         let broker = Arc::new(ConfirmationBroker::new());
-        let confirmation = created(
-            broker
-                .create(host_action("Race"))
-                .expect("create"),
-        );
+        let confirmation = created(broker.create(host_action("Race")).expect("create"));
         let barrier = Arc::new(Barrier::new(2));
         let mut handles = Vec::new();
         for _ in 0..2 {
