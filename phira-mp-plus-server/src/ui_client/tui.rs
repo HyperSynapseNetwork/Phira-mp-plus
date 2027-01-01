@@ -421,8 +421,11 @@ impl TuiState {
 
     fn open_command_confirm(&mut self, command: &str, base: &str) {
         let title = translate(&self.language, "tui-confirm-title");
-        let command_line =
-            translate_with_args(&self.language, "tui-confirm-command", &[("command", command)]);
+        let command_line = translate_with_args(
+            &self.language,
+            "tui-confirm-command",
+            &[("command", command)],
+        );
         let impact = translate(&self.language, danger_impact_key(base));
         let choices = vec![
             ModalChoice::default_choice(
@@ -726,8 +729,7 @@ impl TuiState {
             );
             let log_inner = inner(panels[1]);
             let mut log_lines: Vec<Line> = Vec::new();
-            for (text, level) in
-                self.log_rows(log_inner.height as usize, log_inner.width as usize)
+            for (text, level) in self.log_rows(log_inner.height as usize, log_inner.width as usize)
             {
                 log_lines.push(Line::from(Span::styled(text, level.style(self.colors))));
             }
@@ -1797,8 +1799,16 @@ mod tests {
                 .modal
                 .as_ref()
                 .unwrap_or_else(|| panic!("{command}: expected confirmation modal"));
-            assert!(modal.title().contains("Confirm"), "{command}: {}", modal.title());
-            assert!(modal.body()[0].contains(command), "{command}: {}", modal.body()[0]);
+            assert!(
+                modal.title().contains("Confirm"),
+                "{command}: {}",
+                modal.title()
+            );
+            assert!(
+                modal.body()[0].contains(command),
+                "{command}: {}",
+                modal.body()[0]
+            );
             assert!(modal.body().len() >= 2, "{command}: impact summary missing");
             assert_eq!(modal.selected(), 0);
             assert_eq!(
@@ -1826,8 +1836,14 @@ mod tests {
         state.set_commands(full_catalog());
         state.set_attached();
         state.input = "room close 7".to_string();
-        assert_eq!(state.handle_key(key(KeyCode::Enter, KeyModifiers::NONE)), TuiAction::None);
-        assert_eq!(state.handle_key(key(KeyCode::Down, KeyModifiers::NONE)), TuiAction::None);
+        assert_eq!(
+            state.handle_key(key(KeyCode::Enter, KeyModifiers::NONE)),
+            TuiAction::None
+        );
+        assert_eq!(
+            state.handle_key(key(KeyCode::Down, KeyModifiers::NONE)),
+            TuiAction::None
+        );
         assert_eq!(state.modal.as_ref().map(Modal::selected), Some(1));
         assert_eq!(
             state.handle_key(key(KeyCode::Enter, KeyModifiers::NONE)),
@@ -1839,7 +1855,10 @@ mod tests {
         state.set_attached();
         state.input = "exit".to_string();
         state.handle_key(key(KeyCode::Enter, KeyModifiers::NONE));
-        assert_eq!(state.handle_key(key(KeyCode::Enter, KeyModifiers::NONE)), TuiAction::None);
+        assert_eq!(
+            state.handle_key(key(KeyCode::Enter, KeyModifiers::NONE)),
+            TuiAction::None
+        );
         assert!(state.modal.is_none());
         assert_eq!(state.input, "exit");
         assert!(state.status.contains("Cancelled"));
@@ -1923,13 +1942,25 @@ mod tests {
         // confirmation instead of submitting.
         assert_eq!(state.handle_key(ctrl('p')), TuiAction::None);
         assert!(state.palette_open);
-        assert_eq!(state.handle_key(key(KeyCode::Down, KeyModifiers::NONE)), TuiAction::None);
-        assert_eq!(state.handle_key(key(KeyCode::Enter, KeyModifiers::NONE)), TuiAction::None);
+        assert_eq!(
+            state.handle_key(key(KeyCode::Down, KeyModifiers::NONE)),
+            TuiAction::None
+        );
+        assert_eq!(
+            state.handle_key(key(KeyCode::Enter, KeyModifiers::NONE)),
+            TuiAction::None
+        );
         assert!(!state.palette_open);
         assert_eq!(state.input, "exit");
-        assert_eq!(state.handle_key(key(KeyCode::Enter, KeyModifiers::NONE)), TuiAction::None);
+        assert_eq!(
+            state.handle_key(key(KeyCode::Enter, KeyModifiers::NONE)),
+            TuiAction::None
+        );
         assert!(state.modal.is_some());
-        assert_eq!(state.handle_key(key(KeyCode::Esc, KeyModifiers::NONE)), TuiAction::None);
+        assert_eq!(
+            state.handle_key(key(KeyCode::Esc, KeyModifiers::NONE)),
+            TuiAction::None
+        );
         assert!(state.modal.is_none());
 
         // Tab completion reaches the same confirmation path.
@@ -1939,7 +1970,10 @@ mod tests {
         }
         state.handle_key(key(KeyCode::Tab, KeyModifiers::NONE));
         assert_eq!(state.input, "exit");
-        assert_eq!(state.handle_key(key(KeyCode::Enter, KeyModifiers::NONE)), TuiAction::None);
+        assert_eq!(
+            state.handle_key(key(KeyCode::Enter, KeyModifiers::NONE)),
+            TuiAction::None
+        );
         assert!(state.modal.is_some());
 
         // Ctrl-B d still detaches while the modal is open and never submits.
@@ -1966,7 +2000,10 @@ mod tests {
         // Even with a pre-filled input, read-only mode neither opens a modal
         // nor submits the command.
         state.input = "exit".to_string();
-        assert_eq!(state.handle_key(key(KeyCode::Enter, KeyModifiers::NONE)), TuiAction::None);
+        assert_eq!(
+            state.handle_key(key(KeyCode::Enter, KeyModifiers::NONE)),
+            TuiAction::None
+        );
         assert!(state.modal.is_none());
         assert_eq!(state.input, "exit");
         assert_eq!(state.handle_key(ctrl('p')), TuiAction::None);
@@ -1980,7 +2017,10 @@ mod tests {
         state.set_commands(full_catalog());
         state.set_attached();
         state.input = "exit".to_string();
-        assert_eq!(state.handle_key(key(KeyCode::Enter, KeyModifiers::NONE)), TuiAction::None);
+        assert_eq!(
+            state.handle_key(key(KeyCode::Enter, KeyModifiers::NONE)),
+            TuiAction::None
+        );
         let modal = state.modal.as_ref().expect("modal");
         assert_eq!(modal.title(), "确认执行命令");
         assert!(modal.body()[0].contains("exit"));
@@ -1992,7 +2032,10 @@ mod tests {
             .collect();
         assert_eq!(labels, vec!["取消", "执行"]);
         assert!(state.footer_text().contains("选择"));
-        assert_eq!(state.handle_key(key(KeyCode::Esc, KeyModifiers::NONE)), TuiAction::None);
+        assert_eq!(
+            state.handle_key(key(KeyCode::Esc, KeyModifiers::NONE)),
+            TuiAction::None
+        );
         assert!(state.status.contains("已取消"));
     }
 

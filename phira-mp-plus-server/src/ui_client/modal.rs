@@ -182,7 +182,9 @@ impl Modal {
                     .choices
                     .iter()
                     .find(|choice| {
-                        choice.shortcut.is_some_and(|shortcut| shortcut.eq_ignore_ascii_case(&ch))
+                        choice
+                            .shortcut
+                            .is_some_and(|shortcut| shortcut.eq_ignore_ascii_case(&ch))
                     })
                     .map(|choice| choice.id.clone());
                 match matched {
@@ -416,17 +418,29 @@ mod tests {
         assert_eq!(modal.handle_key(key(KeyCode::Down)), ModalInput::Updated);
         assert_eq!(modal.selected(), 0);
         // Enter activates the selected choice.
-        assert_eq!(modal.handle_key(key(KeyCode::Enter)), ModalInput::Chosen("cancel".to_string()));
+        assert_eq!(
+            modal.handle_key(key(KeyCode::Enter)),
+            ModalInput::Chosen("cancel".to_string())
+        );
         // y/n shortcuts match case-insensitively.
-        assert_eq!(modal.handle_key(char_key('Y')), ModalInput::Chosen("confirm".to_string()));
-        assert_eq!(modal.handle_key(char_key('n')), ModalInput::Chosen("cancel".to_string()));
+        assert_eq!(
+            modal.handle_key(char_key('Y')),
+            ModalInput::Chosen("confirm".to_string())
+        );
+        assert_eq!(
+            modal.handle_key(char_key('n')),
+            ModalInput::Chosen("cancel".to_string())
+        );
         // Unknown characters are ignored and leave the modal unchanged.
         assert_eq!(modal.handle_key(char_key('x')), ModalInput::Ignored);
         // Control-modified characters are not treated as shortcuts.
         let ctrl_y = KeyEvent::new(KeyCode::Char('y'), KeyModifiers::CONTROL);
         assert_eq!(modal.handle_key(ctrl_y), ModalInput::Ignored);
         // Esc chooses cancel when no later choice exists.
-        assert_eq!(modal.handle_key(key(KeyCode::Esc)), ModalInput::Chosen("cancel".to_string()));
+        assert_eq!(
+            modal.handle_key(key(KeyCode::Esc)),
+            ModalInput::Chosen("cancel".to_string())
+        );
     }
 
     #[test]
@@ -437,7 +451,10 @@ mod tests {
             ModalChoice::default_choice("later", "Later"),
         ];
         let mut modal = Modal::new("Host request", ["Body"], choices);
-        assert_eq!(modal.handle_key(key(KeyCode::Esc)), ModalInput::Chosen("later".to_string()));
+        assert_eq!(
+            modal.handle_key(key(KeyCode::Esc)),
+            ModalInput::Chosen("later".to_string())
+        );
         // Without later/cancel, Esc dismisses without picking any choice.
         let mut no_dismiss = Modal::new(
             "Host request",
@@ -447,7 +464,10 @@ mod tests {
                 ModalChoice::danger("reject", "Reject"),
             ],
         );
-        assert_eq!(no_dismiss.handle_key(key(KeyCode::Esc)), ModalInput::Dismissed);
+        assert_eq!(
+            no_dismiss.handle_key(key(KeyCode::Esc)),
+            ModalInput::Dismissed
+        );
         // Enter on a preselected choice is clamped and works with one choice.
         let choices = vec![ModalChoice::primary("approve", "Approve")];
         let single = Modal::new("One", ["Body"], choices);
