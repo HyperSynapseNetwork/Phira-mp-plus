@@ -2823,7 +2823,9 @@ mod tests {
             .map(|(text, _)| text)
             .collect();
         assert!(
-            texts.iter().any(|line| line.contains("Failed to handle confirmation")),
+            texts
+                .iter()
+                .any(|line| line.contains("Failed to handle confirmation")),
             "{texts:?}"
         );
         assert!(
