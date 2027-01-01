@@ -9,6 +9,7 @@
 | 项目门面与最短上手 | [README](../../README.md) | 只保留“是什么 + 最短安装/启动路径 + 文档入口 + 性能参考”；细节下沉到 `docs/` |
 | 文档总索引 | [docs/README.md](../README.md) | 按角色阅读路径、全部文档清单与维护约定摘要 |
 | 功能与行为总览 | [features.md](../features.md) | PMP 相对官方 phira-mp 的新增能力、数据存储总览 |
+| 消息显示契约 | [message-display.md](../message-display.md) | 系统聊天前缀/触发/范围/历史回放/频率/长度/本地化键与去重策略 |
 | 部署、升级、备份、运行行为 | [deployment.md](../deployment.md) | 安装/升级/备份/恢复/内嵌 PG/自动更新/运行时重载/关闭与排障入口 |
 | 配置参考 | [reference/config.md](../reference/config.md)（+ [config-schema.json](../operations/config-schema.json)） | 加载规则、最小/完整示例、全量配置项与 `compatibility`/`welcome`/`runtime`/`idle` 等分组；机器可读定义在 schema |
 | 排障与事故 | [operations/troubleshooting.md](../operations/troubleshooting.md) | 容量参考、排障指南、事故处理 |

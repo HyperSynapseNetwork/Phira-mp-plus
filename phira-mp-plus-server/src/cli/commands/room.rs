@@ -213,6 +213,9 @@ impl CliHandler {
                                                 &args,
                                             )
                                         };
+                                        let detail = crate::message_display::system_message(
+                                            &lang, &detail,
+                                        );
                                         target
                                             .try_send(
                                                 phira_mp_common::ServerCommand::Message(

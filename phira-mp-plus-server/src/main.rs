@@ -589,6 +589,7 @@ async fn run(mut args: Args) -> Result<()> {
             "server-shutting-down",
             &fluent::FluentArgs::new(),
         );
+        let content = phira_mp_plus_server::message_display::system_message(&lang, &content);
         session
             .try_send(
                 phira_mp_common::ServerCommand::Message(phira_mp_common::Message::Chat {

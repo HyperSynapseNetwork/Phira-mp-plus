@@ -257,18 +257,32 @@ pub async fn create_room(
                         user.try_send(
                             ServerCommand::Message(Message::Chat {
                                 user: 0,
-                                content: "[CLI] 已暂存续行；下一条命令需以 -- 开头".to_string(),
+                                content: crate::message_display::cli_message(
+                                    &user.lang,
+                                    &crate::l10n::translate_system(
+                                        &user.lang,
+                                        "cli-continuation-pending",
+                                        &fluent::FluentArgs::new(),
+                                    ),
+                                ),
                             }),
                             None,
                         )
                         .await;
                         bail!("admin CLI command pending");
                     }
-                    Err(err) => {
+                    Err(_err) => {
                         user.try_send(
                             ServerCommand::Message(Message::Chat {
                                 user: 0,
-                                content: format!("[CLI] {err}"),
+                                content: crate::message_display::cli_message(
+                                    &user.lang,
+                                    &crate::l10n::translate_system(
+                                        &user.lang,
+                                        "cli-continuation-error",
+                                        &fluent::FluentArgs::new(),
+                                    ),
+                                ),
                             }),
                             None,
                         )
@@ -281,7 +295,14 @@ pub async fn create_room(
                 user.try_send(
                     ServerCommand::Message(Message::Chat {
                         user: 0,
-                        content: "[CLI] 空命令".to_string(),
+                        content: crate::message_display::cli_message(
+                            &user.lang,
+                            &crate::l10n::translate_system(
+                                &user.lang,
+                                "cli-empty-command",
+                                &fluent::FluentArgs::new(),
+                            ),
+                        ),
                     }),
                     None,
                 )
@@ -291,19 +312,12 @@ pub async fn create_room(
             crate::history::record_input("admin", &command);
             let lines =
                 crate::cli::execute_cli_once(Arc::clone(&user.server), command.clone()).await;
-            user.try_send(
-                ServerCommand::Message(Message::Chat {
-                    user: 0,
-                    content: format!("[CLI] > {command}"),
-                }),
-                None,
-            )
-            .await;
-            for line in lines {
+            for content in crate::message_display::cli_chat_messages(&user.lang, &command, &lines)
+            {
                 user.try_send(
                     ServerCommand::Message(Message::Chat {
                         user: 0,
-                        content: format!("[CLI] {line}"),
+                        content,
                     }),
                     None,
                 )
@@ -689,7 +703,14 @@ pub async fn join_room(
                     let _ = origin
                         .try_send(ServerCommand::Message(Message::Chat {
                             user: 0,
-                            content: tl!("join-game-ongoing-warning"),
+                            content: crate::message_display::system_message(
+                                &user.lang,
+                                &crate::l10n::translate_system(
+                                    &user.lang,
+                                    "join-game-ongoing-warning",
+                                    &fluent::FluentArgs::new(),
+                                ),
+                            ),
                         }))
                         .await;
                     bail!("{}", tl!("join-game-ongoing"));
@@ -1329,7 +1350,10 @@ pub async fn select_chart(
                     args.set("level", &level);
                     args.set("rating", &rating_part);
                     args.set("updated", &updated_part);
-                    let content = crate::l10n::translate_system(&lang, "chart-info-line", &args);
+                    let content = crate::message_display::chart_info_message(
+                        &lang,
+                        &crate::l10n::translate_system(&lang, "chart-info-line", &args),
+                    );
                     user.try_send(
                         ServerCommand::Message(Message::Chat { user: 0, content }),
                         room_seq,

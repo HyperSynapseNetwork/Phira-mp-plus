@@ -118,7 +118,8 @@ impl User {
     /// Send a localized system message (Message::Chat { user: 0 }) to this user.
     /// Translates `key` with `args` into the user's language.
     pub async fn send_system_msg(&self, key: &str, args: &FluentArgs<'_>) {
-        let content = crate::l10n::translate_system(&self.lang, key, args);
+        let body = crate::l10n::translate_system(&self.lang, key, args);
+        let content = crate::message_display::system_message(&self.lang, &body);
         self.try_send(
             ServerCommand::Message(phira_mp_common::Message::Chat { user: 0, content }),
             // 系统消息非状态事件，cutover 不适用。
@@ -131,6 +132,17 @@ impl User {
     pub async fn send_system_msg_simple(&self, key: &str) {
         let args = FluentArgs::new();
         self.send_system_msg(key, &args).await;
+    }
+
+    /// Send a localized admin direct message to this user.
+    pub async fn send_admin_message(&self, message: &str) {
+        let content = crate::message_display::admin_message_content(&self.lang, message);
+        self.try_send(
+            ServerCommand::Message(phira_mp_common::Message::Chat { user: 0, content }),
+            // 管理员消息非状态事件，cutover 不适用。
+            None,
+        )
+        .await;
     }
 
     /// Atomically bind `session` as the current transport. Bumps the generation

@@ -24,10 +24,11 @@
 - **开赛**：`RequestStart`（房主）、管理员强开、`CancelStart`；全员 Ready / 强开 → Playing
 - **准备倒计时**（默认 60s）：超时自动开赛，未 Ready 标记 aborted
 - **对局超时**（默认 `playing_timeout_offset_secs`=60）：基础 deadline = **谱面时长 + offset**（时长来自选谱解析，未解析/解析中/失败时回退 10000s，避免提前强制放弃）；开赛后首个完成者将 deadline **顺延一个 offset**（给其余玩家追赶）；无论是否有人完成，到达 deadline 即 `force_end_playing`：**所有未完成且未 abort 的玩家标记 aborted → 结算**——即无人完成时到点全体 aborted 结算；该 deadline 由正常开赛（`set_playing_deadline`）与倒计时强开（`force_start_playing`）两条路径各自计算一次（双冗余）
-- **结算**：全员完成/abort → PostgreSQL 单事务持久化 RoundCompleted（提交成功后确认）→ 广播 StartRound + **本地化结算排行**（成绩/准确率/std/FC/判定/弃权）→ GameEnd → 回 SelectChart
+- **结算**：全员完成/abort → PostgreSQL 单事务持久化 RoundCompleted（提交成功后确认）→ 广播 StartRound + **本地化结算排行**（成绩/准确率/std/FC/判定/弃权）→ GameEnd → 回 SelectChart。结算聊天合并为 `[结算]` 多行消息（标题 + 每位玩家两行；每条 ≤20 行且 ≤1500 字符，超长拆为最多 2 条并在第二条带 `[结算]` 续行前缀；再放不下时附“另有 N 名玩家未显示”说明；赛事模式仍抑制结算广播）
 - **循环模式**：整局结束房主按用户列表轮转
 - **房主管理**：`SetHost`、首个非 monitor 加入者成为房主、系统房主（host=-1）
 - **消息显示去重（房主/开局）**：真实用户房主变更（`SetHost`、房主踢出、离开、`RemoveUser` 自动转移）只广播官方 `NewHost`，不再追加 `user-became-host`/`host-transferred-to` 系统聊天；管理员 `StartRoom` 只广播官方 `GameStart { user: 0 }`，不再追加 `admin-started-game` 聊天。**系统房主**（`NewHost { user: -1 }`）保留一条 `host-set-to-system` 说明聊天（官方 `NewHost` 无真实用户名可渲染）。官方客户端本地渲染对应的本地化提示；插件 `send_chat` 行为不变
+- **系统消息显示契约**：系统聊天统一带短前缀（`[欢迎]`/`[谱面]`/`[进度]`/`[结算]`/`[系统]`/`[CLI]` 与广播 `[系统广播]`/`[房间广播]`/`[管理员消息]`，三语本地化、纯文本无 ANSI/控制字符）；详细触发/范围/历史回放/频率/长度与去重规则见[消息显示契约](message-display.md)
 - **监视者**：房间 monitor（接收 RoomEvent/UserVisit）、游戏 monitor（实时 Touches/Judges）；绕过锁定/人数/状态门槛
 - **隐藏房间**：`-` 前缀默认隐藏、`SetHidden` 动态切换；不出现在公开列表
 - **持久空房间**：`create_empty_room`、`set_persistent_empty`；快照 debounce 500ms 持久化；启动恢复
@@ -55,14 +56,14 @@
 - **命令权限**：Normal/Console/Monitor 权限区分，拒绝映射官方错误响应
 - **速率限制**：Chat 10 突发、3/s；RoomOp 20 突发、6/s；Api 12 突发、3/s
 - **会话容量**：`max_sessions`（4096）+ `max_pending_auth`（256）
-- **欢迎语**：本地化欢迎消息（en-US/zh-CN/zh-TW **三语键集一致**，按用户语言渲染；**单文件配置** = `server_config.yml` 的 `welcome` 段，缺省回落内置国际化且随版本更新）。占位符含 `[user_name]`、`[user_id]`、`[server_name]`（未配置时回退 `Phira-mp+`）、`[player-count]`/`[players]`、`[playtime]`、`[playtime <id>]`、`[top_playtime]`（Top 10）、`[active_rooms]`（最多 10 个）、`[time]`（本地时间，`show_time=true` 时按 `welcome.time_format` 渲染）、`[greeting]`（按本地时段的内置问候：早/午/下午/晚/深夜，三语）、`[random]`（每次连接随机一句；优先 `welcome.random_messages[lang]`，缺省内置三语）。**人文化**：`welcome.humanize` 默认 `true`——某用户语言未配置 `messages`（回落内置默认欢迎语）时自动前置 `[greeting]`、末尾追加 `[random]`；该语言的自定义 `messages` 不自动装饰但可显式使用新占位符；`humanize: false` 恢复旧输出（按字面保留 `[greeting]`/`[random]`）。欢迎语/聊天为纯文本、无 ANSI/动画；完整清单与规则见[配置参考](reference/config.md)的「欢迎语」
+- **欢迎语**：本地化欢迎消息（en-US/zh-CN/zh-TW **三语键集一致**，按用户语言渲染；**单文件配置** = `server_config.yml` 的 `welcome` 段，缺省回落内置国际化且随版本更新）。占位符含 `[user_name]`、`[user_id]`、`[server_name]`（未配置时回退 `Phira-mp+`）、`[player-count]`/`[players]`、`[playtime]`、`[playtime <id>]`、`[top_playtime]`（Top 10）、`[active_rooms]`（最多 10 个）、`[time]`（本地时间，`show_time=true` 时按 `welcome.time_format` 渲染）、`[greeting]`（按本地时段的内置问候：早/午/下午/晚/深夜，三语）、`[random]`（每次连接随机一句；优先 `welcome.random_messages[lang]`，缺省内置三语）。**人文化**：`welcome.humanize` 默认 `true`——某用户语言未配置 `messages`（回落内置默认欢迎语）时自动前置 `[greeting]`、末尾追加 `[random]`；该语言的自定义 `messages` 不自动装饰但可显式使用新占位符；`humanize: false` 恢复旧输出（按字面保留 `[greeting]`/`[random]`）。首条非空欢迎消息带本地化 `[欢迎]` 前缀（其余行保持原有独立消息）；欢迎语/聊天为纯文本、无 ANSI/动画；完整清单与规则见[配置参考](reference/config.md)的「欢迎语」与[消息显示契约](message-display.md)
 - **登录统计**：`mp_user_visits`（幂等）、playtime 累计、login_count 对账
 
 ---
 
 ## 四、游戏内 CLI 命令
 
-- **`_` 房间名快捷方式**：管理员在房间名输入框创建名为 `_<command>` 的房间执行 CLI：`_`→空格（`_room_info`→`room info`）、`__` 转义字面量；结果以 `[CLI]` 前缀 Chat 消息回显
+- **`_` 房间名快捷方式**：管理员在房间名输入框创建名为 `_<command>` 的房间执行 CLI：`_`→空格（`_room_info`→`room info`）、`__` 转义字面量；结果以本地化 `[CLI]` 前缀 Chat 回显：首条 `[CLI] > 命令`，输出聚合/截断为一条（最多 20 行且 ≤1500 字符，超出附本地化截断说明含总行数；完整输出仍见控制台/日志；`pmp exec`/OpenUDS `cli.execute` 的 512 行 API 上限不变）
 - **多行续行**：命令 `--` 结尾暂存，下一条 `--` 开头续接
 - 支持全部管理 CLI 命令
 
@@ -73,7 +74,7 @@
 **核心/生命周期**：`exit`、`help`、`check-config`（含活跃会话/房间数）、`config reload`
 **用户**：`users`、`kick`、`admin-id list/add/remove/set`
 **封禁**：`ban [ip] <user_id|IP> [reason]`、`unban [ip]`、`banlist [ip]`、`ip-history`
-**广播**：`broadcast all|room|user`
+**广播**：`broadcast all|room|user`（发送到客户端的 Chat 使用本地化前缀 `[系统广播]`/`[房间广播]`/`[管理员消息]`；房间广播写入 `chat_history` 的内容与发送内容一致；CLI 与 OpenUDS 共用同一构造）
 **房间**：`rooms`、`room create-empty`、`room info`、`room start/ready/cancel/kick`、`room force-move`、`room close`、`room set <field>`（lock/cycle/hidden/persistent/degraded/host/chart-id/phira_api_endpoint/tournament/live）、`room history/rounds/round/uuid`、`room ban/unban/banlist`、`room whitelist add/remove/list/clear`
 **插件**：`plugin list/enable/disable/remove/reload/info/call`（WASM 插件可动态注册 CLI 命令）
 **扩展**：`extension list/get`

@@ -261,6 +261,8 @@ PMP 以未修改的官方 Phira 客户端为兼容目标；`compatibility.*` 控
 
 **人文化（`humanize`，默认 `true`）**：**该用户语言未配置 `welcome.messages[lang]`**（回落内置默认欢迎语）时，发送的模板自动在首条前插入一条 `[greeting]`（按本地时段的内置问候），并在末尾追加一条 `[random]`（每次连接随机取一句）；该语言配置了非空 `welcome.messages[lang]` 时**不会自动增删**模板，但模板里可显式写 `[greeting]`/`[random]`。`humanize: false` 完全恢复旧输出：不自动加句，`[greeting]`/`[random]` 按普通文本原样保留（`[server_name]`/`[time]` 的修复仍生效）。内置欢迎语、问候与随机句均为纯文本，不含 ANSI/控制字符；欢迎语/聊天不做动画（TUI 动画/`--no-anim`/`PMP_REDUCED_MOTION` 属于客户端 CFG-3/UX-4，不影响 daemon 欢迎语）。
 
+欢迎消息按模板列表逐条发送为独立 Chat；**第一条非空消息**会加上本地化前缀 `[欢迎]`（en-US `[Welcome]`、zh-TW `[歡迎]`），其余消息保持原样（不重复加前缀）。消息显示契约见[消息显示文档](../message-display.md)。
+
 | 配置项 | 默认值 | 说明 |
 |---|---:|---|
 | `welcome.messages` | 内置国际化默认 | `语言 → 模板列表`；占位符见下表；自定义模板按用户语言匹配，未命中回落内置国际化。 |

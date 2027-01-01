@@ -68,21 +68,7 @@ impl CliHandler {
 
 impl CliHandler {
     pub(crate) async fn broadcast_all(&self, message: &str) {
-        let users = {
-            let users = self.state.users.read().await;
-            users.values().cloned().collect::<Vec<_>>()
-        };
-        let content = format!("[系统广播] {}", message);
-        let msg = phira_mp_common::ServerCommand::Message(phira_mp_common::Message::Chat {
-            user: 0,
-            content,
-        });
-        let mut sent = 0usize;
-        for user in &users {
-            // 系统广播消息非房间状态事件，cutover 不适用。
-            user.try_send(msg.clone(), None).await;
-            sent += 1;
-        }
+        let sent = self.state.broadcast_system_message(message).await;
         info!(sent, message = %message, "broadcast to all");
         self.state
             .dispatch_plugin_event(PluginEvent::RoomModify {
@@ -108,9 +94,7 @@ impl CliHandler {
                 return;
             }
         };
-        let content = format!("[房间广播] {}", message);
-        room.send(phira_mp_common::Message::Chat { user: 0, content })
-            .await;
+        room.send_room_broadcast(message).await;
         let users = room.users().await.len();
         info!(room = room_id, message = %message, "broadcast to room");
         self.state
@@ -135,16 +119,7 @@ impl CliHandler {
             users.get(&user_id).cloned()
         };
         if let Some(user) = user {
-            let content = format!("[管理员消息] {}", message);
-            // 管理员消息非房间状态事件，cutover 不适用。
-            user.try_send(
-                phira_mp_common::ServerCommand::Message(phira_mp_common::Message::Chat {
-                    user: 0,
-                    content,
-                }),
-                None,
-            )
-            .await;
+            user.send_admin_message(message).await;
             info!(user = user_id, message = %message, "message to user");
             self.out(format!("  {} 已发送给用户 {}", c::green("✓"), user_id));
         } else {

@@ -32,7 +32,10 @@ const MAX_CHART_AUDIO_BYTES: usize = 32 * 1024 * 1024;
 /// and is not backed by a real fixture yet.
 const CHART_AUDIO_EXTS: [&str; 7] = [".mp3", ".flac", ".wav", ".ogg", ".oga", ".opus", ".m4a"];
 
-pub const PHIRA_RETRY_NOTICE: &str = "Phira服务器太烂了，我们正在重试以保证你的流畅体验";
+/// Default-language fallback for retry notices sent on a raw stream before a
+/// user language is available. Must match the en-US `phira-retry-notice` text.
+pub const PHIRA_RETRY_NOTICE: &str =
+    "Phira server connection is unstable, retrying for a smooth experience";
 pub const PHIRA_LEGACY_502_MARKER: &str = "认证失败 502错误";
 pub const PHIRA_LEGACY_502_TEXT: &str =
     "认证失败 502错误 Phira服务器太烂了，我们正在重试以保证你的流畅体验 /拜谢";
@@ -1636,9 +1639,15 @@ impl PhiraRetryClient {
             }
             PhiraRetryNoticeTarget::Stream(sender) => {
                 self.counters.retry_notices.fetch_add(1, Ordering::Relaxed);
+                let lang = crate::l10n::Language::default();
+                let body = crate::l10n::translate_system(
+                    &lang,
+                    "phira-retry-notice",
+                    &fluent::FluentArgs::new(),
+                );
                 let cmd = ServerCommand::Message(Message::Chat {
                     user: 0,
-                    content: PHIRA_RETRY_NOTICE.to_string(),
+                    content: crate::message_display::system_message(&lang, &body),
                 });
                 if let Err(err) = sender.send(cmd).await {
                     warn!("failed to send Phira retry notice: {err:?}");
@@ -1652,6 +1661,7 @@ impl PhiraRetryClient {
                     "phira-retry-notice",
                     &fluent::FluentArgs::new(),
                 );
+                let content = crate::message_display::system_message(&lang, &content);
                 let cmd = ServerCommand::Message(Message::Chat { user: 0, content });
                 // 重试通知非房间状态事件，cutover 不适用。
                 user.try_send(cmd, None).await;
@@ -2374,6 +2384,17 @@ mod tests {
         let policy = cfg.into_policy();
         assert!(policy.timeout.as_millis() >= 5000, "default timeout >= 5s");
         assert!(policy.max_retries >= 1, "default retries >= 1");
+    }
+
+    #[test]
+    fn retry_notice_constant_matches_default_locale_text() {
+        let lang = crate::l10n::Language::default();
+        let translated = crate::l10n::translate_system(
+            &lang,
+            "phira-retry-notice",
+            &fluent::FluentArgs::new(),
+        );
+        assert_eq!(PHIRA_RETRY_NOTICE, translated);
     }
 
     /// `StreamLogOnly` 只递增重试计数并记录日志，绝不向任何

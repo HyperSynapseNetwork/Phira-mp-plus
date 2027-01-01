@@ -237,13 +237,11 @@ impl PlusServerState {
         };
         let mut sent = 0usize;
         for user in recipients {
-            let empty_args = fluent::FluentArgs::new();
-            let prefix =
-                crate::l10n::translate_system(&user.lang, "system-broadcast-prefix", &empty_args);
+            let content = crate::message_display::broadcast_all_content(&user.lang, message);
             user.try_send(
                 ServerCommand::Message(phira_mp_common::Message::Chat {
                     user: 0,
-                    content: format!("{prefix} {message}"),
+                    content,
                 }),
                 // 系统广播消息非房间状态事件，cutover 不适用。
                 None,

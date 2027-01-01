@@ -49,7 +49,7 @@ cargo test --locked -p phira-mp-plus-server --all-features --test <target> <test
 | `core_service_adapters` | OpenUDS 只读方法经 CoreService 分发与 parity（含 `capabilities`/`commands`） | — |
 | `docs_contracts` | README、`docs/`、`server_config.yml`、`config-schema.json` 与代码契约（含负对照） | — |
 | `embedded_postgres_tests` | 内嵌 PostgreSQL 子进程启动/复用/迁移/停止 | 系统 `initdb`/`pg_ctl`/`createdb`（见下文） |
-| `message_display_tests` | 房主变更/管理员开局只广播官方协议消息（不重复追加系统聊天）；系统房主保留说明聊天 | — |
+| `message_display_tests` | 房主变更/管理员开局只广播官方协议消息（不重复追加系统聊天）；系统房主保留说明聊天；三语消息前缀、清洗、欢迎语首行前缀、结算合并/上限/续条/溢出、赛事抑制、`_`/`/` CLI 输出摘要与 512 行 API 上限、广播前缀入口统一与房间历史一致性、三语 FTL 键集 | — |
 | `persistence_contracts` | PG JSONB/迁移/留存、直接 PostgreSQL 权威（commit-then-ack/原子回滚/降级恢复）、遗留 WAL/DLQ fail-closed | `PM_TEST_DATABASE_URL`（部分用例）；见下文 |
 | `phira_http_contracts` | 扫描 Phira HTTP 客户端源码路径与禁用模式 | — |
 | `plugin_timeout_tests` | 插件调用超时/取消语义 | — |

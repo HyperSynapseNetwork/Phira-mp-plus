@@ -169,9 +169,9 @@ Windows 客户端（`pmp`）与服务端（`pmpd`）使用同一解析规则。�
 
 | 命令 | 参数 | 说明 |
 |------|------|------|
-| `broadcast.all` | `{message}` | 全服广播 |
-| `broadcast.room` | `{room_id, message}` | 房间广播 |
-| `broadcast.user` | `{user_id, message}` | 私信 |
+| `broadcast.all` | `{message}` | 全服广播（按每个接收者语言加 `[系统广播]` 前缀，与 CLI 共用同一构造） |
+| `broadcast.room` | `{room_id, message}` | 房间广播（按房间首位接收成员语言加 `[房间广播]` 前缀；发送内容与写入 `chat_history` 的内容一致） |
+| `broadcast.user` | `{user_id, message}` | 私信（按目标用户语言加 `[管理员消息]` 前缀） |
 
 ### 插件
 

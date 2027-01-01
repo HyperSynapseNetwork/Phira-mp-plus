@@ -786,71 +786,12 @@ async fn check_all_ready(
                             let mut sorted = last.results.clone();
                             sorted.sort_by(|a, b| b.score.cmp(&a.score));
                             for user in lc.users().await.into_iter().chain(lc.monitors().await) {
-                                let lang = user.lang.clone();
-                                // 标题行
-                                {
-                                    let mut args = fluent::FluentArgs::new();
-                                    args.set("chart_name", &last.chart_name);
-                                    let content = crate::l10n::translate_system(
-                                        &lang,
-                                        "result-ranking-title",
-                                        &args,
-                                    );
-                                    user.try_send(
-                                        ServerCommand::Message(Message::Chat { user: 0, content }),
-                                        room_seq(lc),
-                                    )
-                                    .await;
-                                }
-                                // 每位玩家两行
-                                for (i, rr) in sorted.iter().enumerate() {
-                                    let status_str = if rr.aborted {
-                                        crate::l10n::translate_system(
-                                            &lang,
-                                            "result-aborted",
-                                            &fluent::FluentArgs::new(),
-                                        )
-                                    } else {
-                                        String::new()
-                                    };
-                                    let fc_str = if rr.full_combo {
-                                        crate::l10n::translate_system(
-                                            &lang,
-                                            "result-fc",
-                                            &fluent::FluentArgs::new(),
-                                        )
-                                    } else {
-                                        String::new()
-                                    };
-                                    let mut args = fluent::FluentArgs::new();
-                                    args.set("rank", (i + 1) as i64);
-                                    args.set("name", &rr.user_name);
-                                    args.set("score", rr.score);
-                                    args.set("accuracy", format!("{:.2}", rr.accuracy * 100.0));
-                                    args.set("std", format!("{:.1}", rr.std * 1000.0));
-                                    args.set("fc", &fc_str);
-                                    args.set("status", &status_str);
-                                    let content = crate::l10n::translate_system(
-                                        &lang,
-                                        "result-player-line",
-                                        &args,
-                                    );
-                                    user.try_send(
-                                        ServerCommand::Message(Message::Chat { user: 0, content }),
-                                        room_seq(lc),
-                                    )
-                                    .await;
-                                    let mut args2 = fluent::FluentArgs::new();
-                                    args2.set("perfect", rr.perfect);
-                                    args2.set("good", rr.good);
-                                    args2.set("bad", rr.bad);
-                                    args2.set("miss", rr.miss);
-                                    args2.set("max_combo", rr.max_combo);
-                                    let content = crate::l10n::translate_system(
-                                        &lang,
-                                        "result-detail-line",
-                                        &args2,
-                                    );
+                                let messages = crate::message_display::result_chat_messages(
+                                    &user.lang,
+                                    &last.chart_name,
+                                    &sorted,
+                                );
+                                for content in messages {
                                     user.try_send(
                                         ServerCommand::Message(Message::Chat { user: 0, content }),
                                         room_seq(lc),

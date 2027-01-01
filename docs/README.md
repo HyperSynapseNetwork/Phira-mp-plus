@@ -63,6 +63,7 @@
 | 文件 | 内容 | 何时看 |
 |---|---|---|
 | [features.md](features.md) | PMP 相对官方 phira-mp 的功能/行为总览（协议/数据模型见对应参考页） | 想知道“PMP 多了什么” |
+| [message-display.md](message-display.md) | 系统聊天消息显示契约：前缀、触发点、范围、聊天历史回放、频率、长度、本地化键与去重策略 | 改消息文案/前缀、排查 `?：` 显示或历史回放 |
 | [deployment.md](deployment.md) | 安装/升级/回滚/备份恢复/内嵌 PG/自动更新/运行行为 | 部署、升级、备份 |
 | [reference/config.md](reference/config.md) | 全量配置参考：最小/完整示例、配置项表、compatibility/welcome/runtime/idle 等 | 改配置、查默认值/范围 |
 | [reference/protocol.md](reference/protocol.md) | wire 协议命令/消息/状态枚举 | 看协议语义 |
