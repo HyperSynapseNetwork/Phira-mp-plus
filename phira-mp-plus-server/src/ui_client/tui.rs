@@ -579,7 +579,6 @@ impl TuiState {
         self.modal = Some(Modal::new(title, body, choices).with_id(confirmation.id.clone()));
         self.modal_purpose = Some(ModalPurpose::HostConfirmation);
         self.pending_command = None;
-        self.status.clear();
     }
 
     /// Number of pending confirmations shown in the header badge.
@@ -2830,7 +2829,7 @@ mod tests {
         );
         assert!(
             state.status.contains("Failed to handle confirmation"),
-            "{}",
+            "failure status must stay visible: {}",
             state.status
         );
     }
