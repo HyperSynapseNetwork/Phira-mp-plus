@@ -31,13 +31,14 @@ use ratatui::{Frame, Terminal};
 use serde_json::Value;
 use std::collections::VecDeque;
 use std::io::{self, Stdout};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use unicode_width::UnicodeWidthChar;
 
 /// How many daemon log lines are replayed when attaching.
 const HISTORY_LIMIT: usize = 200;
 /// Upper bound for the in-memory log view.
 const MAX_LOG_LINES: usize = 2000;
+const CONFIRMATION_POLL_INTERVAL: Duration = Duration::from_secs(1);
 
 /// Attach options for the TUI.
 #[derive(Debug, Clone, Copy, Default)]
@@ -208,7 +209,7 @@ pub struct TuiState {
     confirmations: Vec<PendingConfirmation>,
     confirmation_phase: Vec<ConfirmationPhase>,
     confirmations_unsupported: bool,
-    last_confirmation_refresh_ms: u64,
+    last_confirmation_poll: Option<Instant>,
     now_ms: u64,
     ctrl_b: bool,
     connected: bool,
@@ -238,7 +239,7 @@ impl TuiState {
             confirmations: Vec::new(),
             confirmation_phase: Vec::new(),
             confirmations_unsupported: false,
-            last_confirmation_refresh_ms: 0,
+            last_confirmation_poll: None,
             now_ms: now_ms(),
             ctrl_b: false,
             connected: false,
@@ -457,36 +458,33 @@ impl TuiState {
 
     /// Handle a key while a host confirmation modal is open.
     fn handle_host_confirmation_key(&mut self, key: KeyEvent) -> TuiAction {
+        if key.kind != KeyEventKind::Press {
+            return TuiAction::None;
+        }
         let outcome = match self.modal.as_mut() {
             Some(modal) => modal.handle_key(key),
             None => return TuiAction::None,
         };
-        match outcome {
-            ModalInput::Ignored | ModalInput::Updated => TuiAction::None,
-            ModalInput::Dismissed => {
-                // No later/cancel choice: close the modal and keep the entry
-                // hidden in this attach session without answering.
-                if let Some(index) = self.modal_confirmation_index() {
-                    self.confirmation_phase[index] = ConfirmationPhase::Deferred;
-                }
-                self.modal = None;
-                self.modal_purpose = None;
-                TuiAction::None
-            }
-            ModalInput::Chosen(choice) => {
-                let Some(index) = self.modal_confirmation_index() else {
-                    self.modal = None;
-                    self.modal_purpose = None;
-                    return TuiAction::None;
-                };
-                let id = self.confirmations[index].id.clone();
-                self.modal = None;
-                self.modal_purpose = None;
-                // approve/reject/confirm/cancel/later all go back to the
-                // broker; the run loop sends `confirmation.respond`, shows
-                // the result and refreshes the queue.
-                TuiAction::Respond { id, choice }
-            }
+        let choice = match outcome {
+            ModalInput::Ignored | ModalInput::Updated => return TuiAction::None,
+            ModalInput::Chosen(choice) if key.code != KeyCode::Esc => choice,
+            ModalInput::Chosen(_) | ModalInput::Dismissed => "later".to_string(),
+        };
+        let index = self.modal_confirmation_index();
+        self.modal = None;
+        self.modal_purpose = None;
+        let Some(index) = index else {
+            return TuiAction::None;
+        };
+        let item = &self.confirmations[index];
+        if choice == "later" && !item.choices.iter().any(|choice| choice.id == "later") {
+            self.confirmation_phase[index] = ConfirmationPhase::Deferred;
+            self.status = translate(&self.language, "tui-confirm-deferred");
+            return TuiAction::None;
+        }
+        TuiAction::Respond {
+            id: item.id.clone(),
+            choice,
         }
     }
 
@@ -502,10 +500,12 @@ impl TuiState {
     /// opened or closed so the caller redraws.
     fn apply_confirmations(&mut self, value: &Value) -> bool {
         self.confirmations_unsupported = false;
-        self.last_confirmation_refresh_ms = self.now_ms;
         let existed =
             self.modal_purpose == Some(ModalPurpose::HostConfirmation) && self.modal.is_some();
-        let parsed = confirmations_from_json(value).unwrap_or_default();
+        let Some(mut parsed) = confirmations_from_json(value) else {
+            return false;
+        };
+        parsed.retain(|item| item.expires_at_ms == 0 || item.expires_at_ms > self.now_ms);
         let old_ids: Vec<String> = self
             .confirmations
             .iter()
@@ -524,23 +524,9 @@ impl TuiState {
                     .unwrap_or(ConfirmationPhase::Pending)
             })
             .collect();
-        let old_phase_snapshot = self.confirmation_phase.clone();
         self.confirmations = parsed;
 
-        let now = self.now_ms;
-        for (index, confirmation) in self.confirmations.iter().enumerate() {
-            // A deferred confirmation becomes visible again once its original
-            // deadline passes; it stays in the list while the daemon keeps
-            // sending it.
-            if self.confirmation_phase[index] == ConfirmationPhase::Deferred
-                && confirmation.expires_at_ms > 0
-                && confirmation.expires_at_ms <= now
-            {
-                self.confirmation_phase[index] = ConfirmationPhase::Pending;
-            }
-        }
-
-        let changed = old_ids != new_ids || old_phase_snapshot != self.confirmation_phase;
+        let changed = old_ids != new_ids;
         if existed {
             let still_present = self
                 .modal
@@ -559,7 +545,6 @@ impl TuiState {
     /// Mark confirmations as unsupported (older daemon without the RPC).
     fn mark_confirmations_unsupported(&mut self) {
         self.confirmations_unsupported = true;
-        self.last_confirmation_refresh_ms = self.now_ms;
     }
 
     fn open_host_confirmation(&mut self, index: usize) {
@@ -572,11 +557,22 @@ impl TuiState {
             confirmation.title.clone()
         };
         let body: Vec<String> = confirmation.body_lines.clone();
-        let choices = confirmation.choices.clone();
-        if choices.is_empty() {
-            return;
-        }
-        self.modal = Some(Modal::new(title, body, choices).with_id(confirmation.id.clone()));
+        let mut modal = Modal::new(title.clone(), body.clone(), confirmation.choices);
+        let selected = if let Some(index) = modal.choices().iter().position(|c| c.id == "later") {
+            index
+        } else if let Some(index) = modal.choices().iter().position(|c| c.id == "cancel") {
+            index
+        } else {
+            let mut choices = modal.choices().to_vec();
+            let index = choices.len();
+            choices.push(ModalChoice::default_choice(
+                "later",
+                translate(&self.language, "tui-confirm-choice-later"),
+            ));
+            modal = Modal::new(title, body, choices);
+            index
+        };
+        self.modal = Some(modal.with_selected(selected).with_id(confirmation.id));
         self.modal_purpose = Some(ModalPurpose::HostConfirmation);
         self.pending_command = None;
     }
@@ -623,7 +619,10 @@ impl TuiState {
                     self.status = translate(&self.language, "tui-confirm-deferred");
                 }
             }
-            Err(error) => self.fail_confirmation(&error),
+            Err(error) => {
+                self.fail_confirmation(&error);
+                return false;
+            }
         }
         self.open_next_confirmation()
     }
@@ -657,11 +656,12 @@ impl TuiState {
     }
 
     /// Whether the periodic confirmation poll is due (about 1s).
-    fn confirmation_poll_due(&self) -> bool {
+    fn confirmation_poll_due(&self, now: Instant) -> bool {
         self.connected
             && !self.confirmations_unsupported
-            && self.modal_purpose != Some(ModalPurpose::HostConfirmation)
-            && self.last_confirmation_refresh_ms == 0
+            && self.last_confirmation_poll.is_none_or(|last| {
+                now.saturating_duration_since(last) >= CONFIRMATION_POLL_INTERVAL
+            })
     }
 
     fn cancel_pending_command(&mut self) {
@@ -1403,13 +1403,16 @@ async fn refresh_confirmations(client: &mut OpenUdsClient, state: &mut TuiState)
     if state.confirmations_unsupported {
         return false;
     }
-    match client.confirmation_list().await {
+    let result = client.confirmation_list().await;
+    state.last_confirmation_poll = Some(Instant::now());
+    state.now_ms = now_ms();
+    match result {
         Ok(value) => state.apply_confirmations(&value),
-        Err(error) => {
+        Err(ClientError::Remote { code, .. }) if code == "UNKNOWN_COMMAND" => {
             state.mark_confirmations_unsupported();
-            let _ = error;
             false
         }
+        Err(_) => false,
     }
 }
 
@@ -1429,29 +1432,12 @@ async fn run_loop(
     client: &mut OpenUdsClient,
     state: &mut TuiState,
     guard: &mut TerminalGuard,
-    mut poll_confirmations: bool,
 ) -> anyhow::Result<()> {
     let mut dirty = true;
     let mut disconnected = false;
-    let mut last_poll = std::time::Instant::now();
-    let mut poll_due = true;
     loop {
-        if poll_confirmations
-            && poll_due
-            && !disconnected
-            && state.confirmation_poll_due()
-            && last_poll.elapsed() >= Duration::from_millis(1000)
-        {
-            state.now_ms = now_ms();
-            if refresh_confirmations(client, state).await {
-                dirty = true;
-            }
-            poll_confirmations = !state.confirmations_unsupported;
-            last_poll = std::time::Instant::now();
-            poll_due = false;
-        }
-        if last_poll.elapsed() >= Duration::from_millis(1000) {
-            poll_due = true;
+        if !disconnected && state.confirmation_poll_due(Instant::now()) {
+            dirty |= refresh_confirmations(client, state).await;
         }
         if !disconnected {
             loop {
@@ -1484,9 +1470,6 @@ async fn run_loop(
             match event::read()? {
                 Event::Key(key) if key.kind != KeyEventKind::Release => {
                     dirty = true;
-                    if key.code == KeyCode::Char('c') || key.code == KeyCode::Char('d') {
-                        state.now_ms = now_ms();
-                    }
                     match state.handle_key(key) {
                         TuiAction::None => {}
                         TuiAction::Detach => return Ok(()),
@@ -1526,10 +1509,7 @@ async fn run_loop(
                         }
                     }
                 }
-                Event::Resize(_, _) => {
-                    dirty = true;
-                    poll_due = true;
-                }
+                Event::Resize(_, _) => dirty = true,
                 _ => {}
             }
             if !event::poll(Duration::ZERO)? {
@@ -1564,13 +1544,11 @@ pub async fn run(mut client: OpenUdsClient, options: TuiOptions) -> anyhow::Resu
         .subscribe_events(crate::ui_client::ATTACH_EVENTS)
         .await?;
     state.set_attached();
-    state.now_ms = now_ms();
     // Initial fetch before entering the alternate screen; an older daemon
     // without `confirmation.list` is simply ignored.
     refresh_confirmations(&mut client, &mut state).await;
-    let need_poll = !state.confirmations_unsupported;
     let mut guard = TerminalGuard::enter(capabilities.alternate_screen)?;
-    let result = run_loop(&mut client, &mut state, &mut guard, need_poll).await;
+    let result = run_loop(&mut client, &mut state, &mut guard).await;
     drop(guard);
     result
 }
@@ -2576,11 +2554,13 @@ mod tests {
         assert_eq!(modal.id(), Some("cfm-1"));
         assert_eq!(modal.title(), "Host action");
         assert_eq!(modal.body(), &["Impact line".to_string()]);
-        // Read-only viewers still see and may answer host confirmations
-        // (this does not run server commands); Enter selects the first
-        // choice. The broker owns the actual resolution.
         assert_eq!(
-            state.handle_key(key(KeyCode::Enter, KeyModifiers::NONE)),
+            modal.selected_choice().map(|choice| choice.id.as_str()),
+            Some("later")
+        );
+        // Approval requires an explicit choice.
+        assert_eq!(
+            state.handle_key(key(KeyCode::Char('y'), KeyModifiers::NONE)),
             TuiAction::Respond {
                 id: "cfm-1".to_string(),
                 choice: "confirm".to_string()
@@ -2599,7 +2579,7 @@ mod tests {
     }
 
     #[test]
-    fn host_confirmation_escape_defers_until_expiry_and_never_answers() {
+    fn host_confirmation_escape_defers_and_expiry_removes_entry() {
         let mut state = TuiState::new(false, false, false);
         state.set_attached();
         state.now_ms = 100;
@@ -2638,15 +2618,15 @@ mod tests {
         }));
         assert!(!changed);
         assert!(state.modal.is_none());
-        // Once the original deadline passes, the deferred entry is shown
-        // again on the next refresh.
+        // A stale snapshot cannot make an expired deferred entry reappear.
         state.now_ms = 200;
         let changed = state.apply_confirmations(&json!({
             "confirmations": [host_confirmation("cfm-2", "Host action", 200)],
             "count": 1
         }));
         assert!(changed);
-        assert!(state.modal.is_some());
+        assert!(state.modal.is_none());
+        assert_eq!(state.pending_confirmation_count(), 0);
     }
 
     #[test]
@@ -2665,7 +2645,7 @@ mod tests {
         let modal = state.modal.as_ref().expect("first modal");
         assert_eq!(modal.id(), Some("cfm-a"));
         assert_eq!(
-            state.handle_key(key(KeyCode::Enter, KeyModifiers::NONE)),
+            state.handle_key(key(KeyCode::Char('y'), KeyModifiers::NONE)),
             TuiAction::Respond {
                 id: "cfm-a".to_string(),
                 choice: "confirm".to_string()
@@ -2711,15 +2691,7 @@ mod tests {
             "confirmations": [host_confirmation("cfm-3", "Host action", 100)],
             "count": 1
         }));
-        // Down twice to `later`, Enter: goes back to broker for a later answer.
-        assert_eq!(
-            state.handle_key(key(KeyCode::Down, KeyModifiers::NONE)),
-            TuiAction::None
-        );
-        assert_eq!(
-            state.handle_key(key(KeyCode::Down, KeyModifiers::NONE)),
-            TuiAction::None
-        );
+        // Enter on the safe default sends later, not approval.
         assert_eq!(
             state.handle_key(key(KeyCode::Enter, KeyModifiers::NONE)),
             TuiAction::Respond {
@@ -2744,12 +2716,9 @@ mod tests {
         assert!(state.modal.is_none());
         assert!(state.status.contains("Deferred"), "{}", state.status);
         state.now_ms = 100;
-        let changed = state.apply_confirmations(&json!({
-            "confirmations": [host_confirmation("cfm-3", "Host action", 100)],
-            "count": 1
-        }));
-        assert!(changed);
-        assert!(state.modal.is_some());
+        assert!(state.apply_confirmations(&json!({"confirmations": []})));
+        assert!(state.modal.is_none());
+        assert_eq!(state.pending_confirmation_count(), 0);
     }
 
     #[test]
@@ -2798,7 +2767,7 @@ mod tests {
             "count": 1
         }));
         assert_eq!(
-            state.handle_key(key(KeyCode::Enter, KeyModifiers::NONE)),
+            state.handle_key(key(KeyCode::Char('y'), KeyModifiers::NONE)),
             TuiAction::Respond {
                 id: "cfm-5".to_string(),
                 choice: "confirm".to_string()
@@ -2808,13 +2777,17 @@ mod tests {
             "cfm-5",
             "confirm",
             Err(ClientError::Remote {
-                code: "CONFIRM_NOT_FOUND".to_string(),
-                message: "confirmation not found".to_string(),
+                code: "CONFIRM_UNAVAILABLE".to_string(),
+                message: "temporarily unavailable".to_string(),
             }),
         );
-        // The failed entry stays pending and is shown again.
-        assert!(changed);
+        // Wait for a fresh snapshot before offering the failed item again.
+        assert!(!changed);
+        assert!(state.modal.is_none());
         assert_eq!(state.pending_confirmation_count(), 1);
+        assert!(state.apply_confirmations(&json!({
+            "confirmations": [host_confirmation("cfm-5", "Host action", 0)]
+        })));
         assert_eq!(state.modal.as_ref().and_then(Modal::id), Some("cfm-5"));
         let texts: Vec<String> = state
             .log_rows(10, 120)
@@ -2835,11 +2808,64 @@ mod tests {
     }
 
     #[test]
+    fn confirmation_poll_repeats_while_a_modal_is_open() {
+        let mut state = TuiState::new(false, false, false);
+        state.set_attached();
+        let first = Instant::now();
+        assert!(state.confirmation_poll_due(first));
+        let snapshot = json!({"confirmations": [host_confirmation("cfm-1", "Test", 0)]});
+        assert!(state.apply_confirmations(&snapshot));
+        for round in 0..3 {
+            let last = first + Duration::from_secs(round);
+            state.last_confirmation_poll = Some(last);
+            assert!(!state.confirmation_poll_due(last + Duration::from_millis(999)));
+            assert!(state.confirmation_poll_due(last + Duration::from_secs(1)));
+            assert!(!state.apply_confirmations(&snapshot));
+            assert!(state.modal.is_some());
+        }
+    }
+
+    #[test]
+    fn expired_active_confirmation_closes_and_advances_the_queue() {
+        let mut state = TuiState::new(false, false, false);
+        state.set_attached();
+        state.now_ms = 100;
+        let snapshot = json!({"confirmations": [
+            host_confirmation("cfm-old", "Old", 200),
+            host_confirmation("cfm-next", "Next", 300)
+        ]});
+        assert!(state.apply_confirmations(&snapshot));
+        assert_eq!(state.modal.as_ref().and_then(Modal::id), Some("cfm-old"));
+        state.now_ms = 200;
+        assert!(state.apply_confirmations(&snapshot));
+        assert_eq!(state.modal.as_ref().and_then(Modal::id), Some("cfm-next"));
+        state.now_ms = 300;
+        assert!(state.apply_confirmations(&snapshot));
+        assert!(state.modal.is_none());
+        assert_eq!(state.pending_confirmation_count(), 0);
+    }
+
+    #[test]
+    fn host_confirmation_without_later_has_a_safe_default() {
+        let mut state = TuiState::new(false, false, false);
+        state.set_attached();
+        let mut item = host_confirmation("cfm-1", "Test", 0);
+        item["choices"] = json!([{"id": "approve", "label": "Approve"}]);
+        assert!(state.apply_confirmations(&json!({"confirmations": [item]})));
+        assert_eq!(
+            state.handle_key(key(KeyCode::Enter, KeyModifiers::NONE)),
+            TuiAction::None
+        );
+        assert!(state.modal.is_none());
+        assert_eq!(state.pending_confirmation_count(), 1);
+    }
+
+    #[test]
     fn older_daemon_without_confirmation_rpc_is_ignored() {
         let mut state = TuiState::new(true, false, false);
         state.set_attached();
         state.mark_confirmations_unsupported();
-        assert!(!state.confirmation_poll_due());
+        assert!(!state.confirmation_poll_due(Instant::now()));
         assert_eq!(state.pending_confirmation_count(), 0);
         assert!(!state.header_text().contains("[! pending"));
     }
@@ -2855,7 +2881,7 @@ mod tests {
         let frame = render_state(&state, 100, 30);
         assert!(frame.contains("Host action"), "frame:\n{frame}");
         assert!(frame.contains("Impact line"), "frame:\n{frame}");
-        assert!(frame.contains("> Confirm"), "frame:\n{frame}");
+        assert!(frame.contains("> Later"), "frame:\n{frame}");
         assert!(frame.contains("Cancel"), "frame:\n{frame}");
         assert!(frame.contains("[! pending 1]"), "frame:\n{frame}");
 
@@ -2867,7 +2893,7 @@ mod tests {
         }));
         let frame = render_state(&compat, 100, 30);
         assert!(frame.contains("== Host action =="), "frame:\n{frame}");
-        assert!(frame.contains("> Confirm"), "frame:\n{frame}");
+        assert!(frame.contains("> Later"), "frame:\n{frame}");
     }
 
     #[test]
