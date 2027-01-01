@@ -52,6 +52,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "room kick <room_id> <user_id>",
         )
         .advanced()
+        .dangerous()
         .handler(room_sub("kick")),
         CommandSpec::new(
             "room force-move",
@@ -60,6 +61,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "room force-move <room_id> <user_id> [monitor]",
         )
         .advanced()
+        .dangerous()
         .handler(room_sub("force-move")),
         CommandSpec::new(
             "room ready",
@@ -71,6 +73,7 @@ pub fn specs() -> Vec<CommandSpec> {
         .example("room ready my-room 12345")
         .handler(room_sub("ready")),
         CommandSpec::new("room close", "rooms", "解散房间。", "room close <room_id>")
+            .dangerous()
             .handler(room_sub("close")),
         CommandSpec::new(
             "room set",

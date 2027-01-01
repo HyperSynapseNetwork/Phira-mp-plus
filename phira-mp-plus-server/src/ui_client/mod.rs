@@ -11,6 +11,9 @@
 mod client;
 
 #[cfg(any(unix, windows))]
+pub mod modal;
+
+#[cfg(any(unix, windows))]
 pub mod tui;
 
 #[cfg(any(unix, windows))]

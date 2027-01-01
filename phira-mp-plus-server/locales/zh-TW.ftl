@@ -142,3 +142,29 @@ user-not-in-room = 你不在這個房間裡
 user-not-found-in-room = 該用戶不在房間裡
 round-start-failed = 對局開始失敗
 room-degraded = 房間正在恢復中，請稍後再試
+
+# ── TUI 確認彈窗 ──
+
+tui-confirm-title = 確認執行命令
+tui-confirm-command = 命令：{ $command }
+tui-confirm-impact-generic = 該操作可能不可撤銷或影響大量使用者。
+tui-confirm-impact-exit = 將優雅關閉伺服器並中斷所有玩家的連線。
+tui-confirm-impact-room-close = 將解散該房間並移出其中所有玩家。
+tui-confirm-impact-kick = 將立即把目標使用者踢下線。
+tui-confirm-impact-room-kick = 將把目標使用者移出該房間。
+tui-confirm-impact-room-force-move = 將強制把目標使用者遷移到指定房間。
+tui-confirm-impact-ban = 將封禁目標使用者或 IP，解封前無法重新連線。
+tui-confirm-impact-broadcast-all = 將向所有線上使用者廣播訊息，發送後無法撤回。
+tui-confirm-impact-broadcast-room = 將向該房間內所有使用者廣播訊息，發送後無法撤回。
+tui-confirm-impact-update-apply = 將替換正在執行的程式並退出，需要由服務管理員或容器負責重啟。
+tui-confirm-impact-update-force = 將略過線上玩家檢查立即替換正在執行的程式並退出，需要由服務管理員或容器負責重啟。
+tui-confirm-impact-update-schedule = 將預約更新；玩家離開後替換程式並退出，需要由服務管理員或容器負責重啟。
+tui-confirm-impact-plugin-remove = 將刪除外掛檔案及其資料；非互動環境下 daemon 仍要求 -y 才會真正刪除。
+tui-confirm-impact-plugin-update = 將安裝暫存的外掛更新；新增敏感能力在批准前保持待審批。
+tui-confirm-impact-plugin-rollback = 將把外掛切換到上一個備份版本。
+tui-confirm-choice-execute = 執行
+tui-confirm-choice-cancel = 取消
+tui-confirm-choice-later = 稍後
+tui-confirm-hint = ↑/↓ 選擇  Enter 確認  Esc 取消  y/n 快捷
+tui-confirm-cancelled = 已取消：未執行 `{ $command }`
+tui-palette-danger = [危險]

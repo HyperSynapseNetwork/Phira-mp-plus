@@ -141,3 +141,29 @@ user-not-in-room = You are not in this room
 user-not-found-in-room = User not in room
 round-start-failed = Round start failed
 room-degraded = Room is recovering, try again later
+
+# ── TUI confirmation modal ──
+
+tui-confirm-title = Confirm command
+tui-confirm-command = Command: { $command }
+tui-confirm-impact-generic = This operation may be irreversible or affect many users.
+tui-confirm-impact-exit = This will gracefully shut down the server and disconnect all players.
+tui-confirm-impact-room-close = This dissolves the room and removes every player from it.
+tui-confirm-impact-kick = This kicks the target user out immediately.
+tui-confirm-impact-room-kick = This removes the target user from the room.
+tui-confirm-impact-room-force-move = This forces the target user into the specified room.
+tui-confirm-impact-ban = This bans the target user or IP; they cannot reconnect until unbanned.
+tui-confirm-impact-broadcast-all = This broadcasts a message to every online user; it cannot be recalled.
+tui-confirm-impact-broadcast-room = This broadcasts a message to everyone in the room; it cannot be recalled.
+tui-confirm-impact-update-apply = This replaces the running binary and exits; your service manager or container must restart it.
+tui-confirm-impact-update-force = This replaces the running binary immediately, skipping the online-player check, and then exits; your service manager or container must restart it.
+tui-confirm-impact-update-schedule = This schedules an update; after players leave it replaces the binary and exits, and your service manager or container must restart it.
+tui-confirm-impact-plugin-remove = This removes the plugin files and its data; non-interactive daemon prompts still require -y.
+tui-confirm-impact-plugin-update = This installs the staged plugin update; new sensitive capabilities stay pending until approved.
+tui-confirm-impact-plugin-rollback = This switches the plugin back to its previous backup version.
+tui-confirm-choice-execute = Execute
+tui-confirm-choice-cancel = Cancel
+tui-confirm-choice-later = Later
+tui-confirm-hint = Up/Down select  Enter confirm  Esc cancel  y/n shortcut
+tui-confirm-cancelled = Cancelled: `{ $command }` was not executed
+tui-palette-danger = [danger]

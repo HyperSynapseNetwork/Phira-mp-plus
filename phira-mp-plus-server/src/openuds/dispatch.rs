@@ -1108,8 +1108,9 @@ pub(crate) async fn cmd_server_status(state: &Arc<PlusServerState>) -> Result<Va
 /// Build the console command catalog served by the `commands` RPC.
 ///
 /// The catalog comes from the daemon's [`CommandRegistry`] and is sorted by
-/// command name. Each entry carries `name`, `group`, `description`, `usage`
-/// and `audience` (`primary` / `advanced` / `developer`).
+/// command name. Each entry carries `name`, `group`, `description`, `usage`,
+/// `audience` (`primary` / `advanced` / `developer`) and the additive
+/// `dangerous` flag that tells clients to confirm before running the command.
 ///
 /// [`CommandRegistry`]: crate::command_registry::CommandRegistry
 pub fn command_catalog_json(registry: &crate::command_registry::CommandRegistry) -> Value {
@@ -1123,6 +1124,7 @@ pub fn command_catalog_json(registry: &crate::command_registry::CommandRegistry)
             "description": spec.description,
             "usage": spec.usage,
             "audience": spec.audience.as_str(),
+            "dangerous": spec.dangerous,
         }));
     }
     serde_json::json!({ "commands": commands })

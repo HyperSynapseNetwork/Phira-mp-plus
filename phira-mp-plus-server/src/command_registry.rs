@@ -77,6 +77,10 @@ pub struct CommandSpec {
     pub args: Vec<CommandArgSpec>,
     pub examples: Vec<String>,
     pub audience: CommandAudience,
+    /// Commands that stop the server, close rooms, kick/ban users, broadcast
+    /// to many users, replace the binary or remove plugin data are marked
+    /// dangerous so the TUI can require confirmation before running them.
+    pub dangerous: bool,
     /// Optional handler for executing this command via the registry.
     pub handler: Option<CommandHandler>,
 }
@@ -96,6 +100,7 @@ impl CommandSpec {
             args: Vec::new(),
             examples: Vec::new(),
             audience: CommandAudience::Primary,
+            dangerous: false,
             handler: None,
         }
     }
@@ -117,6 +122,14 @@ impl CommandSpec {
 
     pub fn developer(mut self) -> Self {
         self.audience = CommandAudience::Developer;
+        self
+    }
+
+    /// Mark this command as dangerous: the TUI write mode asks for
+    /// confirmation before executing it. The flag is metadata only and does
+    /// not change command behaviour or `pmp exec`.
+    pub fn dangerous(mut self) -> Self {
+        self.dangerous = true;
         self
     }
 

@@ -87,7 +87,8 @@ pmp [OPTIONS] [COMMAND]
 - **跨平台**：Windows 上 `pmp` 同样提供 TUI/行式 attach 与全部子命令，经命名管道连接 `pmpd`；前台 `pmpd` 按当前用户 SID 生成管道名，Windows 服务模式按服务账户 SID 生成（管理员客户端设置 `PMP_SOCKET` 指向服务管道）。
 - `pmp` 是 `pmpd` 的视图：断开/关闭/崩溃客户端不影响服务端与其他已连接客户端；重新 attach 重新读取当前快照与日志历史。
 - 管理控制台命令由 `pmpd` 经 `cli.execute` 执行；`pmp` 只负责输入/渲染，不直接改状态。
-- **目录以 daemon 为准**：`pmp capabilities [--json]` 经 OpenUDS 只读 RPC `capabilities` 查询 daemon 宿主能力目录（daemon 不可达或 RPC 失败时报错并退出非 0，不会回退到本地目录）；TUI 的 `Ctrl-P` 命令面板与 `Tab` 补全经只读 RPC `commands` 读取 daemon 控制台命令目录（来自 `state.command_registry`），客户端不硬编码命令列表。`capabilities` 文本输出与 JSON 排序契约保持不变（JSON 为按 `name` 排序的数组；文本每项为 `name`（敏感项加 `[sensitive]`）、缩进的 `description` 与 `wit:` 列表）。
+- **目录以 daemon 为准**：`pmp capabilities [--json]` 经 OpenUDS 只读 RPC `capabilities` 查询 daemon 宿主能力目录（daemon 不可达或 RPC 失败时报错并退出非 0，不会回退到本地目录）；TUI 的 `Ctrl-P` 命令面板与 `Tab` 补全经只读 RPC `commands` 读取 daemon 控制台命令目录（来自 `state.command_registry`），客户端不硬编码命令列表。`capabilities` 文本输出与 JSON 排序契约保持不变（JSON 为按 `name` 排序的数组；文本每项为 `name`（敏感项加 `[sensitive]`）、缩进的 `description` 与 `wit:` 列表）。`commands` 每项在既有 `name`/`group`/`description`/`usage`/`audience` 外新增 additive 的 `dangerous: bool`，客户端可忽略。
+- **危险命令确认**：`dangerous: true` 覆盖 `exit`、`room close`、`kick`、`room kick`、`room force-move`、`ban`（含 `ban ip`）、`broadcast all`/`broadcast room`、`update apply/force/schedule`、`plugin remove/update/rollback`。TUI 写模式执行这些命令前在客户端本地弹出确认 modal（标题、完整命令与影响摘要，默认选中“取消”；`↑/↓` 选择、`Enter` 确认、`Esc` 取消、`y/n` 快捷），确认后才经 `cli.execute` 执行；取消/`Esc` 不执行且焦点回到输入框。只读模式不弹不执行。`pmp exec <命令...>` 是显式调用，**不二次确认**（显式 exec 即确认，脚本兼容）；`--plain`/非 TTY 行式不弹窗、不读取 stdin 确认（显式 `--write`/`exec` 即确认，非交互模式绝不阻塞在确认提示上）。`plugin remove` 仍按 daemon 既有 `-y` 语义（确认 modal 不改变其行为）；`config reload`、`room set`、`room ready/start`、`admin-id`、`unban`/`room unban`、`broadcast user` 以及 `detach`/`logout` 等视图操作不确认。
 - `pmp ui`/`pmp serve` 已移除：`pmpd` 恒为 headless，`pmp` 恒为客户端。
 - 多客户端：每个 `pmp` 使用独立 OpenUDS 连接（受 `openuds.max_connections` 限制，默认 4）；广播日志/事件同时送达所有已订阅客户端，一个客户端 detach 不影响其他客户端。
 - `--plain`/非 TTY 行式：打印状态快照 + 最近日志（按时间正序），随后同时接收实时日志/事件与 stdin 命令；`detach`/`:detach`/`exit`/`quit`/Ctrl-D 退出。
@@ -98,7 +99,8 @@ pmp [OPTIONS] [COMMAND]
 
 - **attach 回放**：进入 TUI 前先拉取 `server.status`/`room.list`/`users.list` 当前快照，经 `commands` RPC 获取 daemon 控制台命令目录（用于命令面板与 `Tab` 补全），并回放 daemon 日志环最近 200 条（`logs.history`，含 WARN/ERROR/INFO 等，按时间正序）；随后订阅 `logs` 流与 `user.*`/`room.*`/`round.*` 事件，事件触发房间/用户快照刷新。若 `commands` RPC 失败，attach 在进入终端界面前直接报错退出，不会静默回退到客户端内置列表。
 - **布局**：顶部状态行（版本、running、房间/用户数、`[read-only]`/`[write]` 模式、断线标记）；左侧房间面板（room_id/state/玩家数/谱面）；右侧日志/事件面板（ERROR 红、WARN 黄、DEBUG 灰、事件青、命令绿；`NO_COLOR` 或保守终端关闭颜色）；底部命令输入框（只读时显示 viewer 提示）与状态/按键提示行。
-- **按键**：`Ctrl-P` 打开/关闭命令面板（条目来自 daemon 控制台命令目录，面板可滚动；`↑/↓` 选择，`Enter` 填入输入框，`Esc` 关闭）；`Tab` 补全唯一前缀（同样基于 daemon 命令目录）；`Enter` 执行；`Backspace` 删除；`Ctrl-U` 清空输入；`Esc` 清空输入；`PgUp/PgDn` 滚动日志（只读模式另有 `↑/↓` 与 `q` 退出）；`Ctrl-B d` detach；`Ctrl-C` 退出；`Ctrl-D`（输入为空时）退出。
+- **按键**：`Ctrl-P` 打开/关闭命令面板（条目来自 daemon 控制台命令目录，面板可滚动，危险命令带 `[danger]` 标记；`↑/↓` 选择，`Enter` 填入输入框，`Esc` 关闭）；`Tab` 补全唯一前缀（同样基于 daemon 命令目录）；`Enter` 执行（危险命令先弹确认 modal）；`Backspace` 删除；`Ctrl-U` 清空输入；`Esc` 清空输入；`PgUp/PgDn` 滚动日志（只读模式另有 `↑/↓` 与 `q` 退出）；`Ctrl-B d` detach；`Ctrl-C` 退出；`Ctrl-D`（输入为空时）退出。
+- **确认弹窗**：写模式提交目录中标记为 `dangerous` 的命令（输入、命令面板或 `Tab` 补全路径一致）前，先在客户端本地打开通用确认 modal，显示命令与影响摘要，默认选中“取消”；`↑/↓` 选择、`Enter` 确认、`Esc` 取消（不执行）、`y` 执行/`n` 取消快捷。确认后才发送 `cli.execute`；取消后 modal 关闭、焦点回到命令输入框并保留原命令。完整 TUI 为居中 overlay（`Clear` + 边框）；保守终端/Compat 在日志主区内联 ASCII panel（无边框、无颜色，相同键位）。modal 打开时 `Ctrl-B d`/`Ctrl-C` 仍直接 detach 而不执行命令。
 - **断线与崩溃隔离**：`pmpd` 不可达/退出时 TUI 显示 `disconnected` 与错误行并等待退出按键；`pmp` 崩溃/被杀不会影响 `pmpd` 或其他客户端。终端被异常终止时，panic hook 会恢复 raw mode 与备用屏幕。
 - **终端降级**：普通终端（tmux、xterm、WezTerm、iTerm、Kitty 等）使用完整 TUI；GNU Screen、Linux console、`ansi`/`cons25` 等保守环境不启用备用屏幕/鼠标捕获/Bracketed Paste，并改用无边框布局；`NO_COLOR` 关闭颜色；非 TTY/重定向自动使用行式模式。
 

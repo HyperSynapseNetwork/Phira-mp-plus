@@ -77,6 +77,7 @@
 **广播**：`broadcast all|room|user`（发送到客户端的 Chat 使用本地化前缀 `[系统广播]`/`[房间广播]`/`[管理员消息]`；房间广播写入 `chat_history` 的内容与发送内容一致；CLI 与 OpenUDS 共用同一构造）
 **房间**：`rooms`、`room create-empty`、`room info`、`room start/ready/cancel/kick`、`room force-move`、`room close`、`room set <field>`（lock/cycle/hidden/persistent/degraded/host/chart-id/phira_api_endpoint/tournament/live）、`room history/rounds/round/uuid`、`room ban/unban/banlist`、`room whitelist add/remove/list/clear`
 **插件**：`plugin list/enable/disable/remove/reload/info/call`（WASM 插件可动态注册 CLI 命令）
+**危险命令确认（TUI）**：`CommandSpec.dangerous` 标记 `exit`、`room close`、`kick`、`room kick`、`room force-move`、`ban`（含 `ban ip`）、`broadcast all`/`broadcast room`、`update apply/force/schedule`、`plugin remove/update/rollback`，经 `commands` RPC 的 additive `dangerous` 字段下发；`pmp` TUI 写模式执行前弹出确认 modal（命令与影响摘要、默认取消、`↑/↓` 选择、`Enter` 确认、`Esc` 取消不执行、`y/n` 快捷，取消后焦点回到输入并保留命令；完整 TUI 居中 overlay，保守终端内联 panel，`[danger]` 标记在命令面板），确认后才 `cli.execute`；只读模式不弹不执行；`pmp exec` 与 `--plain` 行式保持显式调用不二次确认（非交互绝不读 stdin）；`config reload`/`room set`/`room ready/start`/`admin-id`/`unban`/`broadcast user`/`detach`/`logout` 不标记；插件命令语义与 `-y` 行为不变。
 **扩展**：`extension list/get`
 **杂项**：`roomcreation on|off`
 > `roomcreation` / `connections` 是**运行时开关**（config reload 不重置，YAML 对应项仅启动时生效）——语义统一：运行时开关 = reload 免疫。`update auto` 不是 reload 免疫：它同时写 `live_config.auto_update.enabled`，`config reload` 会按 YAML 重新应用。
@@ -167,7 +168,7 @@
 
 - **高频遥测**：Touch/Judge 独立通道批量写 PG；慢 monitor 有界 broadcast 不阻塞热路径
 - **基准测试**：进程内沙箱压测（两模式：fixed 维持会话/游玩房间上限、ramp 加压直到 CPU/RAM 触顶）；独立 `PlusServerState`（负数虚拟用户 + `__pmp_bench_` 房间、独立 mailbox/配额/round store/EventBus/SSE、空插件管理器、no-op 持久化），生产 `state.users` / `state.rooms` / PostgreSQL / 插件零污染，结束或取消后沙箱清空；一次性入口为无界面 JSON 输出（`pmpd benchmark run ... --output json --headless`）；报告指标（会话/房间/CPU/RSS/速率）
-- **OpenUDS（本地控制面：Unix UDS / Windows Named Pipe）**：唯一本地控制面，默认启用；Unix 路径 `$PMP_SOCKET` → `$XDG_RUNTIME_DIR/pmp/pmp.sock` → `/run/pmp/pmp.sock`（0700/0600 + 同 UID `SO_PEERCRED`）；Windows 命名管道 `\\.\pipe\pmp-<user-sid>-<hash>`（默认管道 ACL + `PIPE_REJECT_REMOTE_CLIENTS` + 客户端进程 token 校验：同用户或 Administrators）；命令（room/player/server/broadcast/plugin/runtime）+ 事件流（user.online/offline、room.*、round.*、touches/judges/logs）；`pmpd` 为 headless 守护进程，`pmp` 客户端（TUI/CLI）经 OpenUDS 连接；Windows 服务模式由 `pmpd --service` 托管（SCM）
+- **OpenUDS（本地控制面：Unix UDS / Windows Named Pipe）**：唯一本地控制面，默认启用；Unix 路径 `$PMP_SOCKET` → `$XDG_RUNTIME_DIR/pmp/pmp.sock` → `/run/pmp/pmp.sock`（0700/0600 + 同 UID `SO_PEERCRED`）；Windows 命名管道 `\\.\pipe\pmp-<user-sid>-<hash>`（默认管道 ACL + `PIPE_REJECT_REMOTE_CLIENTS` + 客户端进程 token 校验：同用户或 Administrators）；命令（room/player/server/broadcast/plugin/runtime）+ 事件流（user.online/offline、room.*、round.*、touches/judges/logs）；`pmpd` 为 headless 守护进程，`pmp` 客户端（TUI/CLI）经 OpenUDS 连接；只读 `commands` 目录每项含 `name`/`group`/`description`/`usage`/`audience` 与 additive 的 `dangerous: bool`（TUI 写模式据此确认危险命令）；Windows 服务模式由 `pmpd --service` 托管（SCM）
 - **备份/恢复**（pmp-admin）：backup create/verify/restore（config、extensions、plugins、PostgreSQL dump、SHA-256 manifest）；restore 默认拒绝覆盖与运行中恢复
 - **ServerStats / Web 快照**：房间/用户富快照（状态、ready/finished/aborted、当前轮、历史）
 

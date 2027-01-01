@@ -194,6 +194,31 @@ fn commands_catalog_matches_the_runtime_registry() {
             matches!(audience, "primary" | "advanced" | "developer"),
             "unexpected audience: {audience}"
         );
+        // `dangerous` is additive: every entry carries a boolean and the
+        // original five fields are unchanged.
+        assert!(
+            command["dangerous"].is_boolean(),
+            "missing dangerous flag on {}",
+            command["name"]
+        );
+        let mut keys: Vec<&str> = command
+            .as_object()
+            .expect("command object")
+            .keys()
+            .map(String::as_str)
+            .collect();
+        keys.sort_unstable();
+        assert_eq!(
+            keys,
+            vec![
+                "audience",
+                "dangerous",
+                "description",
+                "group",
+                "name",
+                "usage"
+            ]
+        );
     }
     let banlist = commands
         .iter()
@@ -201,6 +226,22 @@ fn commands_catalog_matches_the_runtime_registry() {
         .expect("banlist command");
     assert_eq!(banlist["group"], json!("security"));
     assert_eq!(banlist["audience"], json!("primary"));
+    assert_eq!(banlist["dangerous"], json!(false));
+    let exit = commands
+        .iter()
+        .find(|command| command["name"].as_str() == Some("exit"))
+        .expect("exit command");
+    assert_eq!(exit["dangerous"], json!(true));
+    let broadcast_user = commands
+        .iter()
+        .find(|command| command["name"].as_str() == Some("broadcast user"))
+        .expect("broadcast user command");
+    assert_eq!(broadcast_user["dangerous"], json!(false));
+    // The catalog envelope keeps its single `commands` key.
+    assert_eq!(
+        catalog.as_object().map(|object| object.keys().count()),
+        Some(1)
+    );
 }
 
 #[tokio::test]
