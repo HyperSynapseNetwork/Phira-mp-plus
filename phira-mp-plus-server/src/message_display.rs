@@ -119,11 +119,8 @@ fn truncate_chars(text: &str, max_chars: usize) -> String {
 }
 
 fn single_line(text: &str) -> String {
-    clean_chat_text(text)
-        .replace('\n', " ")
-        .replace('\r', " ")
-        .trim()
-        .to_string()
+    let cleaned = clean_chat_text(text).replace('\n', " ");
+    cleaned.trim().to_string()
 }
 
 /// Build the Chat messages for an admin CLI command run from the game client.
@@ -191,7 +188,7 @@ pub fn cli_chat_messages(lang: &Language, command: &str, lines: &[String]) -> Ve
 }
 
 fn result_metrics(header: &str, blocks: &[[String; 2]], footer: Option<&str>) -> (usize, usize) {
-    let mut lines = 1 + blocks.len() * 2 + usize::from(footer.is_some());
+    let lines = 1 + blocks.len() * 2 + usize::from(footer.is_some());
     let mut chars = header.chars().count();
     if !blocks.is_empty() || footer.is_some() {
         chars += 1;
@@ -205,8 +202,7 @@ fn result_metrics(header: &str, blocks: &[[String; 2]], footer: Option<&str>) ->
     if let Some(footer) = footer {
         chars += footer.chars().count();
     }
-    lines = lines.max(1);
-    (lines, chars)
+    (lines.max(1), chars)
 }
 
 fn can_add_result_block(
