@@ -312,13 +312,9 @@ pub async fn create_room(
             crate::history::record_input("admin", &command);
             let lines =
                 crate::cli::execute_cli_once(Arc::clone(&user.server), command.clone()).await;
-            for content in crate::message_display::cli_chat_messages(&user.lang, &command, &lines)
-            {
+            for content in crate::message_display::cli_chat_messages(&user.lang, &command, &lines) {
                 user.try_send(
-                    ServerCommand::Message(Message::Chat {
-                        user: 0,
-                        content,
-                    }),
+                    ServerCommand::Message(Message::Chat { user: 0, content }),
                     None,
                 )
                 .await;

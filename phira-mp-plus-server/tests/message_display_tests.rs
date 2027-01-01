@@ -10,7 +10,7 @@ use phira_mp_plus_server::benchmark::sandbox::BenchmarkSandbox;
 use phira_mp_plus_server::l10n::Language;
 use phira_mp_plus_server::message_display::{
     admin_message_content, broadcast_all_content, broadcast_room_content, chart_info_message,
-    cli_chat_messages, cli_message, clean_chat_text, decorate_welcome_messages,
+    clean_chat_text, cli_chat_messages, cli_message, decorate_welcome_messages,
     message_with_prefix, result_chat_messages, system_message, CLI_CHAT_MAX_CHARS,
     CLI_CHAT_MAX_LINES,
 };
@@ -229,10 +229,8 @@ fn localized_prefixes_are_consistent_across_three_languages() {
             format!("{chart_prefix} info")
         );
         assert_eq!(cli_message(&language, "line"), format!("{cli_prefix} line"));
-        let decorated = decorate_welcome_messages(
-            &language,
-            vec!["first".to_string(), "second".to_string()],
-        );
+        let decorated =
+            decorate_welcome_messages(&language, vec!["first".to_string(), "second".to_string()]);
         assert_eq!(
             decorated,
             vec![format!("{welcome_prefix} first"), "second".to_string()]
@@ -245,15 +243,17 @@ fn localized_prefixes_are_consistent_across_three_languages() {
             results[0]
         );
         assert!(results[0].contains("chart"));
-        assert!(translated(tag, "room-progress-unavailable").starts_with(&format!(
-            "{}{}",
-            match tag {
-                "zh-CN" => "[进度]",
-                "zh-TW" => "[進度]",
-                _ => "[Progress]",
-            },
-            " "
-        )));
+        assert!(
+            translated(tag, "room-progress-unavailable").starts_with(&format!(
+                "{}{}",
+                match tag {
+                    "zh-CN" => "[进度]",
+                    "zh-TW" => "[進度]",
+                    _ => "[Progress]",
+                },
+                " "
+            ))
+        );
     }
 }
 
@@ -288,13 +288,17 @@ fn welcome_prefix_only_marks_first_non_empty_message() {
     );
     assert_eq!(
         messages,
-        vec!["  ".to_string(), "[Welcome] already".to_string(), "rest".to_string()]
+        vec![
+            "  ".to_string(),
+            "[Welcome] already".to_string(),
+            "rest".to_string()
+        ]
     );
-    let messages = decorate_welcome_messages(
-        &en,
-        vec!["hello".to_string(), "rest".to_string()],
+    let messages = decorate_welcome_messages(&en, vec!["hello".to_string(), "rest".to_string()]);
+    assert_eq!(
+        messages,
+        vec!["[Welcome] hello".to_string(), "rest".to_string()]
     );
-    assert_eq!(messages, vec!["[Welcome] hello".to_string(), "rest".to_string()]);
 }
 
 #[test]
@@ -304,18 +308,28 @@ fn cli_output_chat_is_bounded_and_keeps_command_header() {
         .collect();
     for tag in ["zh-CN", "en-US", "zh-TW"] {
         let chats = cli_chat_messages(&lang(tag), "rooms", &lines);
-        assert_eq!(chats.len(), 2, "{tag} CLI output must be aggregated/truncated");
+        assert_eq!(
+            chats.len(),
+            2,
+            "{tag} CLI output must be aggregated/truncated"
+        );
         assert_eq!(chats[0], "[CLI] > rooms");
         assert!(chats[1].lines().count() <= CLI_CHAT_MAX_LINES);
         assert!(chats[1].chars().count() <= CLI_CHAT_MAX_CHARS);
-        assert!(chats[1].contains("300"), "{tag} note must carry total line count");
+        assert!(
+            chats[1].contains("300"),
+            "{tag} note must carry total line count"
+        );
     }
     let short = cli_chat_messages(
         &lang("zh-CN"),
         "room info",
         &["第一行".to_string(), "第二行".to_string()],
     );
-    assert_eq!(short, vec!["[CLI] > room info", "[CLI] 第一行\n[CLI] 第二行"]);
+    assert_eq!(
+        short,
+        vec!["[CLI] > room info", "[CLI] 第一行\n[CLI] 第二行"]
+    );
 }
 
 #[tokio::test]
@@ -324,11 +338,19 @@ async fn settlement_merges_into_one_multiline_chat_per_recipient() {
     harness.set_host(Some(1));
     harness.set_chart(7, "chart-7");
     let phase = harness.execute(TestRoomCommand::EnterReadyPhase).await;
-    assert!(phase.is_ok(), "EnterReadyPhase failed: {:?}", phase.error_message());
+    assert!(
+        phase.is_ok(),
+        "EnterReadyPhase failed: {:?}",
+        phase.error_message()
+    );
     let ready = harness
         .execute(TestRoomCommand::SetReady { user_id: 2 })
         .await;
-    assert!(ready.is_ok(), "SetReady failed: {:?}", ready.error_message());
+    assert!(
+        ready.is_ok(),
+        "SetReady failed: {:?}",
+        ready.error_message()
+    );
     assert!(harness.is_playing());
     for user_id in [1, 2] {
         let submit = harness
@@ -350,7 +372,10 @@ async fn settlement_merges_into_one_multiline_chat_per_recipient() {
         "2-player settlement must be one merged Chat per recipient: {chats:?}"
     );
     for content in &chats {
-        assert!(content.starts_with("[Results] "), "missing result prefix: {content}");
+        assert!(
+            content.starts_with("[Results] "),
+            "missing result prefix: {content}"
+        );
         assert!(content.lines().count() <= 20, "too many lines: {content}");
         assert!(content.chars().count() <= 1500, "too long: {content}");
         assert!(content.contains("chart-7"));
@@ -383,7 +408,9 @@ async fn settlement_remains_suppressed_in_tournament_mode() {
     }
     let chats = chat_contents(&harness);
     assert!(
-        chats.iter().all(|content| !content.starts_with("[Results]")),
+        chats
+            .iter()
+            .all(|content| !content.starts_with("[Results]")),
         "tournament mode must suppress settlement chat: {chats:?}"
     );
 }

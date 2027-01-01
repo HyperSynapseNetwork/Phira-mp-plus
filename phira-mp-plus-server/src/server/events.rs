@@ -239,10 +239,7 @@ impl PlusServerState {
         for user in recipients {
             let content = crate::message_display::broadcast_all_content(&user.lang, message);
             user.try_send(
-                ServerCommand::Message(phira_mp_common::Message::Chat {
-                    user: 0,
-                    content,
-                }),
+                ServerCommand::Message(phira_mp_common::Message::Chat { user: 0, content }),
                 // 系统广播消息非房间状态事件，cutover 不适用。
                 None,
             )

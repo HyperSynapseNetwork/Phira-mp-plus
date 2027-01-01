@@ -2389,11 +2389,8 @@ mod tests {
     #[test]
     fn retry_notice_constant_matches_default_locale_text() {
         let lang = crate::l10n::Language::default();
-        let translated = crate::l10n::translate_system(
-            &lang,
-            "phira-retry-notice",
-            &fluent::FluentArgs::new(),
-        );
+        let translated =
+            crate::l10n::translate_system(&lang, "phira-retry-notice", &fluent::FluentArgs::new());
         assert_eq!(PHIRA_RETRY_NOTICE, translated);
     }
 

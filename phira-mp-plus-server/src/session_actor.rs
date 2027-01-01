@@ -673,10 +673,7 @@ async fn handle_chat(
             let lines = crate::cli::execute_cli_once(Arc::clone(&user.server), cmd.clone()).await;
             for content in crate::message_display::cli_chat_messages(&user.lang, &cmd, &lines) {
                 user.try_send(
-                    ServerCommand::Message(phira_mp_common::Message::Chat {
-                        user: 0,
-                        content,
-                    }),
+                    ServerCommand::Message(phira_mp_common::Message::Chat { user: 0, content }),
                     None,
                 )
                 .await;
