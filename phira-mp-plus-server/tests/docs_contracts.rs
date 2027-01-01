@@ -660,8 +660,10 @@ fn embedded_postgres_is_default_in_templates_and_reference_docs() {
         "README must present embedded PostgreSQL as the default database mode"
     );
     assert!(
-        readme.contains("一键安装脚本") && readme.contains("后续版本"),
-        "README must state the installer's current external behavior and embedded follow-up"
+        readme.contains("一键安装脚本")
+            && readme.contains("默认使用内嵌 PostgreSQL")
+            && readme.contains("不创建系统角色/数据库"),
+        "README must state the installer defaults to embedded PostgreSQL without creating system roles/databases"
     );
     let config_ref = read_doc_required("reference/config.md");
     for needle in [

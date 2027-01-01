@@ -23,7 +23,7 @@
 > GitHub 主仓库：<https://github.com/HyperSynapseNetwork/Phira-mp-plus> · Gitee 镜像仓库：<https://gitee.com/HyperSynapse-Network/Phira-mp-plus>（分支/tag 自动同步）
 
 > [!TIP]
-> 第一次来？直接看[一键安装](#一键安装)（当前脚本默认准备本机外部 PostgreSQL）；想直接用**默认内嵌 PostgreSQL**（无需建库/建角色）看[其他部署方式](#其他部署方式)与[部署文档](docs/deployment.md)；想先了解文档全貌看[文档地图](docs/README.md)。
+> 第一次来？直接看[一键安装](#一键安装)（默认使用内嵌 PostgreSQL，无需建库/建角色）；想手动部署（含外部 PostgreSQL）看[其他部署方式](#其他部署方式)与[部署文档](docs/deployment.md)；想先了解文档全貌看[文档地图](docs/README.md)。
 
 ## 简介
 
@@ -65,12 +65,12 @@ curl -fsSL https://github.com/HyperSynapseNetwork/Phira-mp-plus/releases/latest/
 sudo sh install.sh
 ```
 
-脚本通过 HTTPS 下载发布二进制并用 `SHA256SUMS` 校验（缺失或不匹配退出 `4`），自动安装缺失的 `curl`、`ca-certificates` 与本机 PostgreSQL，创建 `pmp` 角色和 `phira_mp_plus` 数据库（随机密码写入 `/etc/pmpd/database_url`，`0600`），并注册 systemd 服务。国内网络在 GitHub 版本查询/下载失败时会自动回退 [Gitee 镜像](https://gitee.com/HyperSynapse-Network/Phira-mp-plus)，也可用 `PMP_BASE_URL` 指向自建 HTTPS 镜像。
+脚本通过 HTTPS 下载发布二进制并用 `SHA256SUMS` 校验（缺失或不匹配退出 `4`），自动安装缺失的 `curl`、`ca-certificates` 与 PostgreSQL 服务端包，并注册 systemd 服务。默认使用内嵌 PostgreSQL：探测 `initdb`/`pg_ctl`/`createdb`/`postgres` 并写入内嵌配置，**不启动系统 PostgreSQL 服务、不创建系统角色/数据库、不写 `/etc/pmpd/database_url`**。国内网络在 GitHub 版本查询/下载失败时会自动回退 [Gitee 镜像](https://gitee.com/HyperSynapse-Network/Phira-mp-plus)，也可用 `PMP_BASE_URL` 指向自建 HTTPS 镜像。
 
 - **默认数据库**：`pmpd` 本身默认使用内嵌 PostgreSQL（未配置外部 `database_url`/`PM_DATABASE_URL` 时自动管理本机集群）；手动部署或 `pmpd --init-config` 生成的默认模板即内嵌 PG（需非 root + 系统 PostgreSQL 服务端二进制）。外部 PostgreSQL 为可选/大服方案：设置 `database_url`/`PM_DATABASE_URL` 即优先使用，或 `pmpd --init-config --external` 生成外部模板。
-- **一键安装脚本**：当前版本默认仍自动准备本机**外部** PostgreSQL（上述建角色/建库）；安装器切换为默认内嵌（仅安装服务端二进制、写入内嵌配置，不创建系统库/角色）将在后续版本提供，现有 `--db-url` 与升级路径保持兼容。Linux 安装器与内嵌模式的手动步骤见[部署文档](docs/deployment.md)。
-- 外部数据库：传 `--db-url` / `--db-url-file`；跳过自动依赖：`--no-deps`（仍须显式传 `--db-url`/`--db-url-file`）；用户级安装（无需 root、不创建 systemd、当前需自备外部 PostgreSQL）：`sh install.sh --user --db-url 'postgres://user:password@host:5432/phira_mp_plus'`。
-- 升级、回滚、卸载、`doctor`、离线校验与完整选项见[部署文档](docs/deployment.md)；Windows 使用 `install.ps1`，见[部署文档](docs/deployment.md)的 Windows 安装与服务一节。
+- **一键安装脚本**：默认使用内嵌 PostgreSQL（安装 PostgreSQL 服务端包并写入 `embedded_postgres` 配置；systemd unit 不依赖 `postgresql.service`）。显式传 `--db-url`/`--db-url-file`（或环境变量、已有配置/`database_url` 文件中的外部 URL）时走外部 PostgreSQL，配置保留 `database_url` 且 unit 保留 `postgresql.service` 依赖；升级对已有外部配置保持外部模式、对内嵌配置保持内嵌模式。Linux 安装器与内嵌模式的手动步骤见[部署文档](docs/deployment.md)。
+- 外部数据库：传 `--db-url` / `--db-url-file`；跳过自动依赖：`--no-deps`（仍须显式传 `--db-url`/`--db-url-file`）；用户级安装（无需 root、不创建 systemd、不自动安装依赖；默认内嵌需本机已有 PostgreSQL 服务端二进制，否则退出 5 并提示自备外部 URL）：`sh install.sh --user` 或 `sh install.sh --user --db-url 'postgres://user:password@host:5432/phira_mp_plus'`。
+- 升级、回滚、卸载、`doctor`、离线校验与完整选项见[部署文档](docs/deployment.md)；Windows 使用 `install.ps1`（当前仍要求外部 `-DbUrl`，默认内嵌为后续独立 PR），见[部署文档](docs/deployment.md)的 Windows 安装与服务一节。
 
 ## 其他部署方式
 
