@@ -25,11 +25,8 @@ fn read_schema() -> Value {
 }
 
 /// PlusConfig fields skipped by serde; they are not config-schema properties.
-const SKIPPED_SERDE_FIELDS: &[&str] = &[
-    "config_path",
-    "ignore_legacy_wal",
-    "cli_monitors_override",
-];
+const SKIPPED_SERDE_FIELDS: &[&str] =
+    &["config_path", "ignore_legacy_wal", "cli_monitors_override"];
 
 /// `runtime.phira_http` fields are nullable overrides resolved by
 /// `PhiraHttpPolicy::default()`; the serialized default is `null`, so the
@@ -90,13 +87,7 @@ fn check_property_default(
                 }
                 match actual_obj.get(child_name) {
                     Some(child_actual) => {
-                        check_property_default(
-                            &child_path,
-                            child_spec,
-                            child_actual,
-                            skip,
-                            issues,
-                        );
+                        check_property_default(&child_path, child_spec, child_actual, skip, issues);
                     }
                     None => issues.push(format!(
                         "schema key '{child_path}' is missing from PlusConfig serialization"
@@ -230,7 +221,9 @@ fn parse_summary_rows(main_rs: &str) -> Vec<(String, String)> {
         .find("const CONFIG_SUMMARY_ROWS")
         .expect("main.rs must define CONFIG_SUMMARY_ROWS");
     let block = &main_rs[start..];
-    let end = block.find("];").expect("CONFIG_SUMMARY_ROWS must terminate");
+    let end = block
+        .find("];")
+        .expect("CONFIG_SUMMARY_ROWS must terminate");
     let mut rows = Vec::new();
     for line in block[..end].lines() {
         let Some(open) = line.find("(\"") else {
